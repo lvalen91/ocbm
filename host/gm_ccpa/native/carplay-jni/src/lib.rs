@@ -312,18 +312,20 @@ impl MfiSigner for RemoteMfiSigner {
     }
 
     fn create_signature(&mut self, digest: &[u8]) -> io::Result<Vec<u8>> {
-        if digest.len() != mfi::DIGEST_LEN {
-            return Err(io::Error::new(
+        let signature_len = match digest.len() {
+            mfi::DIGEST_LEN => mfi::SIG_LEN,
+            32 => 64, // AuthV3: SHA-256 digest, fixed-width P-256 r || s.
+            len => return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                format!("digest must be {} bytes, got {}", mfi::DIGEST_LEN, digest.len()),
-            ));
-        }
+                format!("MFi digest must be 20 or 32 bytes, got {len}"),
+            )),
+        };
         let m = if self.fast { "createSignatureFast" } else { "createSignature" };
         let sig = self.call(m, "([B)[B", Some(digest))?;
-        if sig.len() != mfi::SIG_LEN {
+        if sig.len() != signature_len {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
-                format!("signature must be {} bytes, got {}", mfi::SIG_LEN, sig.len()),
+                format!("signature must be {signature_len} bytes, got {}", sig.len()),
             ));
         }
         println!("[jni] MFi signature via OCBM relay: {} bytes", sig.len());
@@ -568,33 +570,7 @@ pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativeInit<'l>(
         // feature array the phone PROPOSES while diagnosing the -16720 activation failure; that is
         // settled, and the same information is now in the SETUP phase2 log lines.
         let peers = AppPeers::load(std::path::PathBuf::from(peer_path));
-        // Give the iAP2 metadata tunnel the SAME relay the control server uses.
-        //
-        // In this deployment the gminfo37 head unit owns the CarPlay session and the CCPA box is only
-        // the Bluetooth radio and the MFi coprocessor — so every chip operation, for /auth-setup and
-        // for the tunnel alike, has to cross OCBM `CH_MFI` to the box. The tunnel used to call
-        // /dev/i2c-1 directly and fail on every attempt, which cost the metadata/controls channel
-        // entirely (gm_ccpa docs/12 Failure Point 6, docs/11 T5.3).
-        // Installed once the CORE slot above is HELD, and deliberately not generation-gated —
-        // `REMOTE_SIGNER` is a bare process-global in the receiver crate with no notion of our
-        // generation token. That is safe ONLY because every generation's signer reaches the SAME
-        // live relay: the GlobalRef is a per-connection `CarPlayRx.TracedRelay` (and
-        // `OcbmProbe.mfiRelay()` allocates a fresh object per call), but both are thin wrappers that
-        // delegate every chip op to the one process-scoped `ProcessMfiRelay`
-        // (SessionCoreParts.kt), which resolves the CURRENT probe's client per call — so a superseded
-        // generation's wrapper and the current one still sign through the same object. (Corrected
-        // 2026-10-08, A-F3: this used to claim `mfiRelay()` itself returned a singleton.)
-        //
-        // IF THAT EVER CHANGES — a per-Activity or per-connection relay — this becomes a real
-        // cross-wiring bug with nothing here to catch it: a hijacking reconnect would install a new
-        // signer while the incumbent's in-flight `ControlServer::feed` still holds an Arc to the old
-        // one, and the tunnel would sign against a relay belonging to a dead session. The fix then
-        // is to key the signer by generation and have the receiver reject a stale one, not to add a
-        // lock here. Flagged rather than pre-built because the receiver-side API does not exist yet
-        // and inventing one for a hazard that is currently unreachable is the wrong trade.
-        receiver::iap_tunnel::set_remote_signer(std::sync::Arc::new(std::sync::Mutex::new(
-            RemoteMfiSigner { relay: relay.clone(), fast: true },
-        )));
+        let tunnel_relay = relay.clone();
         let server = ControlServer::new(
             identity(&pi, seed),
             b"3939".to_vec(),   // the accessory setup code, as carplayd bakes it in
@@ -634,6 +610,11 @@ pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativeInit<'l>(
         // just an integer that no longer matches the slot.
         let gen = NEXT_GEN.fetch_add(1, Ordering::SeqCst);
         *slot = Some((gen, Native { server }));
+        // The incumbent's drop resets the tunnel. Install the new relay after that reset,
+        // while CORE still excludes the new session's first request.
+        receiver::iap_tunnel::set_remote_signer(std::sync::Arc::new(std::sync::Mutex::new(
+            RemoteMfiSigner { relay: tunnel_relay, fast: true },
+        )));
         drop(slot);
         println!("[jni] ControlServer ready — pi={pi} (AvSession attached, gen {gen})");
         Ok(gen as jlong)

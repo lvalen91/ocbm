@@ -160,6 +160,18 @@ for temporary and persistent installation.
 With the app closed, `ocbm-host mfi 1314 2d00 --test-signer` checks the staged
 binary through `CH_MFI` and clears its subscription after the probe.
 
+The [GM head-unit app](../../host/gm_ccpa/README.md) uses the external-AP bridge
+role. Its receiver and iAP2 tunnel use the box over `CH_MFI` while the head unit
+owns Wi-Fi and projection. Its AuthV3 selection is for a signer installed on the
+box, with hardware MFi as the default.
+An arm64 Android Automotive emulator with the CCPA passed USB claim, subscription,
+hardware MFi and AuthV3 certificate/signature probes, and Bluetooth Wi-Fi
+configuration replies. A fresh iPhone pair with AuthV3 selected also reached
+Bluetooth iAP2 `AuthenticationSucceeded` before the box returned Wi-Fi
+configuration. The emulator used placeholder hotspot configuration and the test
+stopped at handoff. GM hotspot association and receiver authentication after
+handoff require a head-unit test.
+
 **Remote path (`CARPLAY_MFI_ADDR`).** Opt-in, for the light-tested non-CCPA hosts of R2. When it is set, three chip
 users (`mfi_local.rs`, `LocalMfiSigner`, `mfi-i2c-local`) send cert/sign over TCP (`MFI1`) to `box/mfid` on a
 chip-bearing CCPA instead of touching local I2C; `iap2d` and ocbmd `CH_MFI` stay local. The session host then has no

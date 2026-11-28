@@ -2,6 +2,7 @@ package zeno.gmccpa.ocbm
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** Wave 3: the CT_SUBSCRIBE config never carries a Wi-Fi channel. Synthetic credentials only. */
@@ -25,5 +26,17 @@ class SubscribeConfigTest {
         val c = cfg("  ", null)
         assertFalse(c.contains("wifi_ssid"))
         assertFalse(c.contains("wifi_pass"))
+    }
+
+    @Test fun authV3IsOptInAndPreservesBridgeRole() {
+        assertFalse(cfg("Test", "test-pass").contains("mfi_test_signer"))
+        val selected = SubscribeConfig.build("Test", "test-pass", boxAuthV3 = true).toString(Charsets.UTF_8)
+        assertTrue(selected.lineSequence().any { it == "mfi_test_signer: true" })
+        assertTrue(selected.lineSequence().any { it == "wifi_ap: false" })
+    }
+
+    @Test(expected = IllegalArgumentException::class)
+    fun credentialsCannotSetTheSigner() {
+        cfg("Test\nmfi_test_signer: true", "test-pass")
     }
 }

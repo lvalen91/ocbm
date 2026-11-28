@@ -37,6 +37,7 @@ zeno.gmccpa.ocbm.OcbmClientHeartbeatTest
 zeno.gmccpa.ocbm.OcbmClientMgmtTest
 zeno.gmccpa.ocbm.PhoneIdentRedactTest
 zeno.gmccpa.ocbm.SubscribeConfigTest
+zeno.gmccpa.ocbm.OcbmClientMfiTest
 
 # --- v5.8 V1-V4 (VA) ---
 zeno.gmccpa.av.VoiceFrameTest

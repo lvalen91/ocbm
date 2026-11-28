@@ -75,6 +75,8 @@ class LauncherUi(private val act: Activity) {
     var onCredentials: (ssid: String, pass: String) -> Unit = { _, _ -> }
     /** Fired by the "Adapter & logs" sheet's adapter items, after the sheet is dismissed (MA confirms). */
     var onBoxAction: (BoxAction) -> Unit = {}
+    var boxAuthV3Preferred: () -> Boolean = { false }
+    var onBoxAuthV3Preferred: (Boolean) -> Unit = {}
     /** Fired by the sheet's "Export logs" (D003: the scope/status pills went; their verbs stay). */
     var onExportLogs: () -> Unit = {}
 
@@ -457,6 +459,16 @@ class LauncherUi(private val act: Activity) {
                 topMargin = if (i == 0) 0 else act.dp(SHEET_GAP_DP)
             })
         }
+        body.addView(android.widget.CheckBox(act).apply {
+            text = "Use adapter AuthV3 test signer"
+            setTextColor(Palette.TEXT)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, DIALOG_TEXT_SP)
+            minHeight = act.dp(DIALOG_BUTTON_DP)
+            isChecked = boxAuthV3Preferred()
+            setOnCheckedChangeListener { _, checked -> onBoxAuthV3Preferred(checked) }
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(SHEET_GAP_DP) })
+        body.addView(dialogText("Applies after Restart Session. Requires a signer installed on the adapter.",
+            Palette.TEXT_DIM), LinearLayout.LayoutParams(-1, -2))
         body.addView(dialogText("Last message", Palette.TEXT_DIM),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(SHEET_GAP_DP) })
         // R15: the full engineering sentence, capped at 3 lines so the sheet stays one screen.

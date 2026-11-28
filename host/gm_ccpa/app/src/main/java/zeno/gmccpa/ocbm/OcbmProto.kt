@@ -320,6 +320,7 @@ object Ocbm {
     const val CAP_CONSOLE: Int = 0x0000_0001
     const val CAP_ECHO: Int = 0x0000_0002
     const val CAP_MFI: Int = 0x0000_0004
+    const val CAP_MFI_TEST_SIGNER: Int = 0x0000_0080
     const val CAP_IP: Int = 0x0000_0008
     const val CAP_FILE: Int = 0x0000_0010
     const val CAP_ETH: Int = 0x0000_0020
@@ -342,6 +343,7 @@ object Ocbm {
         if (caps and CAP_CONSOLE != 0) bits.add("CONSOLE")
         if (caps and CAP_ECHO != 0) bits.add("ECHO")
         if (caps and CAP_MFI != 0) bits.add("MFI")
+        if (caps and CAP_MFI_TEST_SIGNER != 0) bits.add("MFI_TEST_SIGNER")
         if (caps and CAP_IP != 0) bits.add("IP")
         if (caps and CAP_FILE != 0) bits.add("FILE")
         if (caps and CAP_ETH != 0) bits.add("ETH")
@@ -564,8 +566,16 @@ object Mfi {
     const val DIGEST_LEN: Int = 20 // SHA-1
     const val SIG_LEN: Int = 128 // RSA-1024
 
-    /** Observed certificate length on real hardware. */
-    const val EXPECTED_CERT_LEN: Int = 945
+    const val AUTH_V3_DIGEST_LEN: Int = 32
+    const val AUTH_V3_SIG_LEN: Int = 64
+    // Match the receiver's MFi-SAP digest selection.
+    const val AUTH_V3_CERT_MAX_LEN: Int = 0x280
+
+    fun signatureLength(digestLength: Int): Int? = when (digestLength) {
+        DIGEST_LEN -> SIG_LEN
+        AUTH_V3_DIGEST_LEN -> AUTH_V3_SIG_LEN
+        else -> null
+    }
 
     /** `01 00 00` — a bare opcode with no length is silently dropped by the box. */
     fun certRequest(tag: Byte? = null): ByteArray =
@@ -575,7 +585,7 @@ object Mfi {
             byteArrayOf(OP_COPY_CERTIFICATE, 0, 0, tag)
         }
 
-    /** `02 00 14 <20-byte SHA-1 digest>`. */
+    /** `02 <u16 digest length> <20-byte SHA-1 or 32-byte SHA-256 digest>`. */
     fun signRequest(digest: ByteArray, tag: Byte? = null): ByteArray {
         require(digest.isNotEmpty() && digest.size <= 0xFFFF) { "bad digest length ${digest.size}" }
         val out = ByteArray(HDR_LEN + digest.size + if (tag == null) 0 else TAG_LEN)

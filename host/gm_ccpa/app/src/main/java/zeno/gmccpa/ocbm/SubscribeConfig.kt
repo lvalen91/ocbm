@@ -13,7 +13,10 @@ package zeno.gmccpa.ocbm
  * stock channel. A channel an older build saved in HotspotPrefs is never passed in here.
  */
 object SubscribeConfig {
-    fun build(ssid: String?, pass: String?): ByteArray {
+    fun build(ssid: String?, pass: String?, boxAuthV3: Boolean = false): ByteArray {
+        require(listOfNotNull(ssid, pass).none { '\r' in it || '\n' in it }) {
+            "Hotspot credentials must each fit on one line"
+        }
         val sb = StringBuilder()
         sb.append("name: gm_ccpa netprobe\n")
         sb.append("version: 1\n")
@@ -21,6 +24,7 @@ object SubscribeConfig {
         sb.append("pairing: just_works\n")
         // The box is the Bluetooth radio and the MFi coprocessor only — it raises no AP of its own.
         sb.append("wifi_ap: false\n")
+        if (boxAuthV3) sb.append("mfi_test_signer: true\n")
         ssid?.takeIf { it.isNotBlank() }?.let { sb.append("wifi_ssid: ").append(it).append('\n') }
         pass?.takeIf { it.isNotBlank() }?.let { sb.append("wifi_pass: ").append(it).append('\n') }
         return sb.toString().toByteArray(Charsets.UTF_8)

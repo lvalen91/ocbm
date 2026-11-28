@@ -50,6 +50,23 @@ app closed. The remaining bench checks are listed in
 
 ## Build and run
 
+### Adapter MFi source
+
+**Box hardware MFi** is the default. To test with an AuthV3 signer installed on
+the adapter, select **Adapter & logs → Use adapter AuthV3 test signer**, then
+choose **Restart Session**. The setting applies to the next session. Both
+MFi-SAP and the iAP2 tunnel use the selected OCBM `CH_MFI` relay. Turn off the
+option and restart to return to hardware MFi.
+
+The adapter must advertise `CAP_MFI_TEST_SIGNER` for the opt-in. A missing
+capability stops subscription and reports the missing signer. Install the box
+build at `/opt/ocbm/bin/authv3-sign` on the adapter. The APK carries no signer
+executable or test identity. The Android app still owns the hotspot and CarPlay
+receiver. See the
+[signer installation guide](../../box/software-authv3/README.md).
+
+### Build the APK
+
 Gradle-free: `kotlinc → d8 → aapt2 → zipalign → apksigner`, plus a cargo cross-build of the JNI core; needs the
 Android SDK and NDK. The Gradle files are for Android Studio indexing only (a Gradle APK lacks the native
 `.so`). Build output goes to `$OCBM_CACHE`, never into the tree (`ocbm/CLAUDE.md`; rationale in
@@ -68,6 +85,19 @@ adb shell "am start -n android.car.usb.handler/zeno.gmccpa.MainActivity"   # the
 Hotspot credentials are entered once in the app (none are compiled in). Everything else (logging revival, USB
 permission grant, scripted verbs, bring-up of a full A/V session, troubleshooting):
 [`docs/06_BRINGUP_RUNBOOK.md`](docs/06_BRINGUP_RUNBOOK.md) §4 and §7.1.
+
+### Arm64 emulator bench test
+
+Build with `GMCCPA_ANDROID_ABI=arm64-v8a GMCCPA_BENCH=1 bash tools/build_apk.sh`.
+The arm64 APK installs as `zeno.gmccpa` alongside the emulator's system USB
+handler. Use the printed install command, launch the app, and grant it USB
+access to the box. Supply placeholder hotspot settings for a Bluetooth-only
+test on an emulator without the GM soft AP.
+
+This setup verified both `CH_MFI` backends and a fresh iPhone pair using the box's
+AuthV3 signer. The phone accepted Bluetooth iAP2 authentication and the box sent
+the Wi-Fi configuration reply. Wi-Fi association, the receiver's MFi-SAP and
+iAP2 tunnel, and first video after handoff still require a GM head-unit test.
 
 ## Layout
 

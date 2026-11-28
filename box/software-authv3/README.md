@@ -16,10 +16,18 @@ From this directory, run:
 | `arm` | Apple Silicon macOS |
 | `mac-x86_64` | Intel macOS |
 | `x86_64` | x86-64 Linux musl |
+| `android-x86_64` | Android x86-64 |
+| `android-arm64` | Android arm64-v8a |
 | `imx` or `imux` | CCPA i.MX6UL/i.MX6ULL ARMv7 hard-float Linux musl |
 | `risc` | C2Air V821 32-bit RISC-V Linux musl |
 
 Explicit targets produce `authv3-sign-<target-triple>` in this directory. The build uses Rust and OpenSSL. Linux x86-64 and ARMv7 use Zig and cargo-zigbuild. C2Air uses Zig and nightly Rust with the `rust-src` component.
+
+The Android targets produce standalone executables for bench testing. They use
+the Android NDK and default to API 32, matching the GM head-unit build. Install
+the Rust targets with `rustup target add --toolchain stable x86_64-linux-android aarch64-linux-android`.
+Set `ANDROID_NDK_HOME` to your NDK directory if it differs from the default SDK
+installation, or `ANDROID_API_LEVEL` if the bench device needs another API level.
 
 ## Signer interface
 
@@ -54,3 +62,8 @@ tools/ocbm_overlay.sh --full --out /path/outside/repo/bench-overlay.img \
 Transfer the image into `/tmp` on the box and use `ocbm-overlay write /tmp/bench-overlay.img <sha256>` with the printed image SHA-256, following the [overlay deploy procedure](../../docs/ops/00_BUILD_AND_DEPLOY.md). Reboot and verify that `/opt/ocbm/bin/authv3-sign` was restored with mode `0700`. The image contains the embedded key. Keep it private, remove temporary copies after deployment, and include the signer again when replacing the overlay. The overlay procedure above is specific to mainline CCPA. A C2Air cross-build target alone does not establish an equivalent installation procedure.
 
 In the macOS host select **Settings → Adapter → MFi Authentication → Use AuthV3 test signer**, save, and reconnect. Hardware MFi is the default. The host checks the box capability before selecting the binary for that subscription. The signer is available to `CH_MFI` and the projection daemons as described in the [MFi source documentation](../../docs/ocbm/01_ROLES_AND_MFI_SOURCE.md).
+
+In `gm_ccpa`, select **Adapter & logs → Use adapter AuthV3 test signer** and
+choose **Restart Session**. The app uses the signer installed on the box over
+`CH_MFI`. The standalone Android builds are separate bench tools. See the
+[GM app guide](../../host/gm_ccpa/README.md#adapter-mfi-source).

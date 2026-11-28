@@ -71,6 +71,7 @@ class OcbmClient(
      * Injected so the JVM tests run with no android.os.
      */
     private val monoMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
+    private val boxAuthV3: Boolean = false,
 ) {
     private val reasm = Reassembler()
     private val seq = AtomicInteger(0)
@@ -86,7 +87,10 @@ class OcbmClient(
      * The transport is gone (read loop died): no CT_HELLO_ACK stands any more. [helloAcked] is
      * otherwise only ever set, and OcbmProbe.hasLink() gates every self-provoked connect-out on it.
      */
-    fun markLinkDead() { helloAcked = false }
+    fun markLinkDead() {
+        helloAcked = false
+        mfiEpoch.incrementAndGet()
+    }
     @Volatile var caps = 0; private set
     @Volatile var activeMode: Byte = Ocbm.MODE_PROJECTION; private set
     @Volatile var subscribed = false; private set
@@ -133,6 +137,12 @@ class OcbmClient(
     @Volatile var bytesIn = 0L; private set
 
     val hasMfi: Boolean get() = (caps and Ocbm.CAP_MFI) != 0
+    val hasTestSigner: Boolean get() = (caps and Ocbm.CAP_MFI_TEST_SIGNER) != 0
+    // HELLO alone preserves the previous host's configuration. On a signer-capable box,
+    // even hardware mode must establish its own configuration before reading a certificate.
+    val mfiNeedsSubscription: Boolean get() = hasTestSigner || boxAuthV3
+    private fun mfiReady(): Boolean = running.get() && helloAcked &&
+        (!mfiNeedsSubscription || subscribed) && (if (boxAuthV3) hasTestSigner else hasMfi)
 
     /** Config blob last sent with CT_SUBSCRIBE; re-sent verbatim if the box drops us. */
     @Volatile private var configBlob: ByteArray = ByteArray(0)
@@ -446,6 +456,7 @@ class OcbmClient(
                             return
                         }
                         subscribed = false
+                        mfiEpoch.incrementAndGet()
                         // A fault, not a warning: the box's 10 s watchdog expired on us, or
                         // ocbmd restarted underneath the session. Board.failed carries the E
                         // line, and the entry stays FAILED in every status block until the
@@ -773,6 +784,7 @@ class OcbmClient(
      * unknown/A-V channels (corrected 2026-10-06; it said every non-ACK frame was discarded).
      */
     fun hello(timeoutMs: Long = 20_000): Boolean {
+        mfiEpoch.incrementAndGet()
         ctrlQ.clear()
         // Nonce + label. We used to send four zero bytes here, which the box reads as "not supplied"
         // — so its host-replacement detection, which exists precisely to notice an app that died
@@ -822,7 +834,8 @@ class OcbmClient(
                     // A fault, not a warning: without CAP_MFI the CH_MFI relay cannot exist, and
                     // every /auth-setup this session will fail. The box's own log says why
                     // (/dev/i2c-1 open or the chip's first read).
-                    if (!hasMfi) log.e("!! CAP_MFI is NOT set — the box has no MFi chip access (/dev/i2c-1 failed); CarPlay authentication cannot work this session")
+                    if (boxAuthV3 && !hasTestSigner) log.e("!! Adapter does not advertise CAP_MFI_TEST_SIGNER")
+                    if (!boxAuthV3 && !hasMfi) log.e("!! CAP_MFI is NOT set — the box has no MFi chip access (/dev/i2c-1 failed); CarPlay authentication cannot work this session")
                     return true
                 }
             }
@@ -873,6 +886,10 @@ class OcbmClient(
      */
     fun subscribe(config: ByteArray): Boolean {
         if (!running.get()) { log.w("subscribe after stop — refusing (would re-latch the box)"); return false }
+        if (boxAuthV3 && !hasTestSigner) {
+            log.e("Adapter does not advertise an AuthV3 test signer; subscription not sent")
+            return false
+        }
         // Raised BEFORE the blob is set; lowered once, by the body right after `subscribed = true`,
         // or by the finally on the failure paths — see [subscribeInFlight].
         subscribesInFlight.incrementAndGet()
@@ -882,6 +899,7 @@ class OcbmClient(
     }
 
     private fun subscribeInFlightBody(config: ByteArray, lowerInFlight: () -> Unit): Boolean {
+        if (mfiNeedsSubscription) mfiEpoch.incrementAndGet()
         configBlob = config
         val pl = ByteArray(1 + config.size)
         pl[0] = Ocbm.CT_SUBSCRIBE
@@ -1276,6 +1294,7 @@ class OcbmClient(
         build: (Byte) -> ByteArray,
         timeoutMs: Long,
         expectedOk: (ByteArray) -> Boolean,
+        onSuccess: (ByteArray, Int) -> Unit = { _, _ -> },
     ): Mfi.Response? {
         val deadline = monoMs() + timeoutMs
         // Bounded acquire out of the SAME budget. Failing fast here is correct: the caller is either
@@ -1286,6 +1305,8 @@ class OcbmClient(
             return null
         }
         try {
+            val epoch = mfiEpoch.get()
+            if (!mfiReady()) return null
             val tag = nextMfiTag()
             // Drain stale/late replies from a previous request UNDER the lock, so this request's poll
             // cannot pick up an earlier answer that arrived after that caller's timeout.
@@ -1295,6 +1316,7 @@ class OcbmClient(
                 val remaining = deadline - monoMs()
                 if (remaining <= 0) return null
                 val pl = mfiQ.poll(remaining, TimeUnit.MILLISECONDS) ?: return null
+                if (epoch != mfiEpoch.get() || !mfiReady()) return null
                 val resp = Mfi.parse(pl, pl.size) ?: continue
                 // Tag first, when the box echoes one: this is the only check that can tell two
                 // same-length SIGNATURE replies apart, which length correlation structurally cannot.
@@ -1306,13 +1328,14 @@ class OcbmClient(
                             .format(resp.tag, tag))
                         continue
                     }
-                    return resp
                 }
                 // Untagged peer (older box): fall back to the old weak length correlation.
                 if (resp.ok && !expectedOk(resp.payload)) {
-                    log.w("!! CH_MFI stale/mismatched OK reply (${resp.payload.size}B) discarded")
+                    log.w("!! CH_MFI mismatched OK reply (${resp.payload.size}B)")
+                    if (resp.tag != null) return Mfi.Response(Mfi.STATUS_FAILED, ByteArray(0), resp.tag)
                     continue
                 }
+                if (resp.ok) onSuccess(resp.payload, epoch)
                 return resp
             }
         } finally {
@@ -1326,31 +1349,37 @@ class OcbmClient(
      */
     fun mfiCertificate(timeoutMs: Long = MFI_CERT_TIMEOUT_MS): Mfi.Response? {
         log.i(">> CH_MFI copy_certificate")
-        // A certificate is ~945 B; a 128-B OK reply is the signature answer to another request.
-        val r = mfiRequest({ t -> Mfi.certRequest(t) }, timeoutMs) { it.size > Mfi.SIG_LEN }
-        // Remember a GOOD read of the expected length — and nothing else. A failure, a timeout or
-        // an odd-length payload must never be served back as the certificate.
-        if (r != null && r.ok && r.payload.size == Mfi.EXPECTED_CERT_LEN) certCache = r.payload
-        return r
+        // Both known certificate formats are larger than the possible signature replies.
+        return mfiRequest({ t -> Mfi.certRequest(t) }, timeoutMs, expectedOk = {
+            it.size > Mfi.SIG_LEN && (!boxAuthV3 || it.size <= Mfi.AUTH_V3_CERT_MAX_LEN)
+        }) { cert, epoch -> certCache = CachedCertificate(epoch, cert.copyOf()) }
     }
 
     /**
      * The certificate this link has already read, if any. Per client on purpose: a re-claim builds
-     * a new client, so a swapped adapter can never be served the old chip's certificate. Populated
-     * by every OK read of [Mfi.EXPECTED_CERT_LEN] bytes (bring-up included); consumed only by
+     * a new client, so a swapped adapter can never be served the old chip's certificate. The
+     * epoch also invalidates in-flight fills after HELLO, HOST_GONE, or AuthV3 resubscribe. Used by
      * `OcbmProbe.mfiRelay`, which is why a caller that wants the CHIP's answer calls
      * [mfiCertificate] directly. A signature can never be cached — it is over a fresh digest.
      */
-    @Volatile private var certCache: ByteArray? = null
-    fun cachedCertificate(): ByteArray? = certCache
+    private class CachedCertificate(val epoch: Int, val bytes: ByteArray)
+    private val mfiEpoch = AtomicInteger()
+    @Volatile private var certCache: CachedCertificate? = null
+    fun cachedCertificate(): ByteArray? =
+        certCache?.takeIf { mfiReady() && it.epoch == mfiEpoch.get() }?.bytes?.copyOf()
 
     /**
-     * Sign a 20-byte SHA-1 digest. The chip sequence alone runs up to ~2.1 s, and with lock
+     * Sign the digest selected by MFi-SAP or supplied by iAP2. The chip sequence may take seconds,
      * contention the worst case approaches 12 s.
      */
     fun mfiSign(digest: ByteArray, timeoutMs: Long = MFI_SIGN_TIMEOUT_MS): Mfi.Response? {
+        val expectedLength = Mfi.signatureLength(digest.size)
+        if (expectedLength == null || (boxAuthV3 && digest.size != Mfi.AUTH_V3_DIGEST_LEN)) {
+            log.w("CH_MFI rejects unsupported digest length ${digest.size}")
+            return Mfi.Response(Mfi.STATUS_UNSUPPORTED, ByteArray(0))
+        }
         log.i(">> CH_MFI create_signature (${digest.size}B digest)")
-        return mfiRequest({ t -> Mfi.signRequest(digest, t) }, timeoutMs) { it.size == Mfi.SIG_LEN }
+        return mfiRequest({ t -> Mfi.signRequest(digest, t) }, timeoutMs, { it.size == expectedLength })
     }
 
     // ---- CH_FILE --------------------------------------------------------------------------------

@@ -10,6 +10,23 @@ set -euo pipefail
 # No tools/__pycache__ if a python helper is ever invoked from here (same rule as tools/test.sh).
 export PYTHONDONTWRITEBYTECODE=1
 
+ANDROID_ABI="${GMCCPA_ANDROID_ABI:-x86_64}"
+case "$ANDROID_ABI" in
+    x86_64)
+        RUST_TARGET=x86_64-linux-android
+        FDK_TARGET=x86_64
+        ABI_SFX=""
+        INSTALL_PKG=android.car.usb.handler
+        ;;
+    arm64-v8a)
+        RUST_TARGET=aarch64-linux-android
+        FDK_TARGET=arm64
+        ABI_SFX="-arm64-v8a"
+        INSTALL_PKG=zeno.gmccpa
+        ;;
+    *) echo "FATAL: GMCCPA_ANDROID_ABI must be x86_64 or arm64-v8a" >&2; exit 2 ;;
+esac
+
 SDK="$HOME/Library/Android/sdk"
 BT="$SDK/build-tools/37.0.0"
 # Compile against the head unit's ACTUAL platform (API 32). Compiling against android-35 lets the
@@ -44,16 +61,15 @@ PROJ="$GM_ROOT"
 # compile rather than a package glob so a new subpackage never has to be added here to get built.
 SRCDIR="$PROJ/app/src/main/java"
 MAN="$PROJ/app/src/main/AndroidManifest.xml"
-# INSTALL PACKAGE = android.car.usb.handler, DELIBERATELY, again (owner request 2026-10-15: recent
+# The x86_64 package is android.car.usb.handler (owner request 2026-10-15: recent
 # bench testing used that package name). It is the package GM's config_UsbDeviceConnectionHandling_component
 # names (ocbm/docs/host/01_ANDROID_AND_AAOS.md); it was this app's package until 2026-09-08,
 # then zeno.gmccpa until 2026-10-15. The manifest keeps package="zeno.gmccpa" (= the Gradle namespace,
 # the class package) and `aapt2 link --rename-manifest-package` below sets the installed id, exactly as
 # Gradle's applicationId does (app/build.gradle carries the same value). Classes, JNI
 # symbol names (Java_zeno_gmccpa_*) and every fully-qualified component android:name are unaffected.
-# Short am forms resolve against THIS name: use android.car.usb.handler/zeno.gmccpa.MainActivity,
-# never android.car.usb.handler/.MainActivity.
-INSTALL_PKG="android.car.usb.handler"
+# The arm64 test package uses zeno.gmccpa so it can coexist with the emulator's system USB handler.
+# Use the fully qualified activity when launching either build.
 
 # ---- flavor: release (default) or bench (plan v5.9 MIC) -----------------------------------------
 # Exactly ONE of src/nobench/java and src/bench/java is compiled beside src/main/java. They hold the
@@ -195,15 +211,15 @@ echo "    versionCode=$VCODE versionName=$VNAME"
     "${ASSET_ARG[@]+${ASSET_ARG[@]}}" \
     --auto-add-overlay ${LINK_RES[@]+"${LINK_RES[@]}"}
 
-echo "[3.5/6] build + add native lib (lib/x86_64)"
+echo "[3.5/6] build + add native lib (lib/$ANDROID_ABI)"
 # The .so used to be COPIED-IF-PRESENT: edit Kotlin, forget `cargo build`, and this silently
 # repackaged a stale native lib; if it was missing entirely it printed a WARNING and produced a
 # signed, installable, PAIRING-INCAPABLE apk. `set -e` does not catch an if/else. Build it here and
 # hard-fail, so the artifact can never disagree with the sources it was built from.
 # libfdk-aac for the mic-uplink AAC-ELD encoder (feature `mic-uplink-eld`). Cross-built for
-# x86_64-linux-android with the NDK; see docs/13 §4. Without this the encoder is silently omitted
+# the selected Android target with the NDK; see docs/13 §4. Without this the encoder is silently omitted
 # and the mic advertises three ELD formats it cannot serve.
-export FDK_AAC_PREFIX="${FDK_AAC_PREFIX:-$CCPA_ROOT/scratchpad/fdk/install-android-x86_64}"
+export FDK_AAC_PREFIX="${FDK_AAC_PREFIX:-$CCPA_ROOT/scratchpad/fdk/install-android-$FDK_TARGET}"
 if [ ! -f "$FDK_AAC_PREFIX/lib/libfdk-aac.a" ]; then
     echo "FATAL: libfdk-aac not found at $FDK_AAC_PREFIX — the ELD mic encoder cannot build." >&2
     echo "       Rebuild it (docs/13 §4) or unset the mic-uplink-eld feature in Cargo.toml." >&2
@@ -219,8 +235,11 @@ NATIVE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)/native/carplay-jni"
 # Override with CARGO_TARGET_DIR=... for a one-off build elsewhere.
 OCBM_CACHE="${OCBM_CACHE:-${TMPDIR:-/tmp}/ocbm-cache}"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${OCBM_CACHE%/}/cargo-targets/gm_ccpa-carplay-jni}"
-JNILIB="$CARGO_TARGET_DIR/x86_64-linux-android/release/libcarplayjni.so"
+JNILIB="$CARGO_TARGET_DIR/$RUST_TARGET/release/libcarplayjni.so"
 NDK_BIN="$HOME/Library/Android/sdk/ndk/30.0.15729638/toolchains/llvm/prebuilt/darwin-x86_64/bin"
+TARGET_ENV="${RUST_TARGET//-/_}"
+LINKER_ENV="$(printf '%s' "$TARGET_ENV" | tr '[:lower:]' '[:upper:]')"
+ANDROID_CLANG="$NDK_BIN/${RUST_TARGET}32-clang"
 # CC/AR must be set, not just the LINKER. eld-codec's build.rs compiles csrc/eld_shim.c with the cc
 # crate, which honours CC_<target> and otherwise falls back to the HOST compiler. Setting only the
 # linker let it build the shim as a Mach-O arm64 object, which LLD then linked into the ELF without
@@ -241,12 +260,12 @@ NDK_BIN="$HOME/Library/Android/sdk/ndk/30.0.15729638/toolchains/llvm/prebuilt/da
 # --locked: Cargo.lock is tracked, and the APK's identity is its sha — a silent lockfile rewrite
 # would ship different crate versions under the same stamp.
 ( cd "$NATIVE_DIR" \
-  && PATH="$HOME/.cargo/bin:$PATH" \
+  && env PATH="$HOME/.cargo/bin:$PATH" \
      RUSTFLAGS="--remap-path-prefix=$HOME=~" \
-     CC_x86_64_linux_android="$NDK_BIN/x86_64-linux-android32-clang" \
-     AR_x86_64_linux_android="$NDK_BIN/llvm-ar" \
-     CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$NDK_BIN/x86_64-linux-android32-clang" \
-     cargo build --locked --release --target x86_64-linux-android ) \
+     "CC_$TARGET_ENV=$ANDROID_CLANG" \
+     "AR_$TARGET_ENV=$NDK_BIN/llvm-ar" \
+     "CARGO_TARGET_${LINKER_ENV}_LINKER=$ANDROID_CLANG" \
+     cargo build --locked --release --target "$RUST_TARGET" ) \
   || { echo "    FATAL: cargo build failed — refusing to package a stale native lib"; exit 1; }
 [ -f "$JNILIB" ] || { echo "    FATAL: $JNILIB missing after a successful cargo build"; exit 1; }
 # Verify the link actually resolved. A .so that cannot be dlopen'ed is worse than a missing one: it
@@ -259,15 +278,15 @@ if UND=$("$NDK_BIN/llvm-readelf" --dyn-syms "$JNILIB" 2>/dev/null | grep -c " UN
         exit 1
     }
 fi
-mkdir -p "$WORK/lib/x86_64"
-cp "$JNILIB" "$WORK/lib/x86_64/"
-echo "    packaging $(basename "$JNILIB") ($(stat -f%z "$JNILIB") bytes, sha $(shasum -a 256 "$JNILIB" | cut -c1-12)) for x86_64"
+mkdir -p "$WORK/lib/$ANDROID_ABI"
+cp "$JNILIB" "$WORK/lib/$ANDROID_ABI/"
+echo "    packaging $(basename "$JNILIB") ($(stat -f%z "$JNILIB") bytes, sha $(shasum -a 256 "$JNILIB" | cut -c1-12)) for $ANDROID_ABI"
 
 echo "[4/6] add classes.dex into apk"
 cp "$WORK/base.apk" "$WORK/app-unsigned.apk"
 ( cd "$WORK/dex" && zip -q -X "$WORK/app-unsigned.apk" classes.dex )
 # Native libs must be STORED, not deflated, so the loader can mmap them straight from the APK.
-[ -d "$WORK/lib" ] && ( cd "$WORK" && zip -q -X -0 "$WORK/app-unsigned.apk" lib/x86_64/*.so )
+( cd "$WORK" && zip -q -X -0 "$WORK/app-unsigned.apk" "lib/$ANDROID_ABI/libcarplayjni.so" )
 
 echo "[5/6] zipalign"
 "$BT/zipalign" -f -p 4 "$WORK/app-unsigned.apk" "$WORK/app-aligned.apk"
@@ -314,9 +333,13 @@ REPO="$GM_ROOT"
 # stayed behind in the standalone gm_ccpa checkout when this project moved under ocbm/host.
 # Create it on demand so a fresh clone builds without a manual step.
 mkdir -p "$REPO/apk"
-OUT="$REPO/apk/gmccpa-debug-$STAMP$FLAVOR_SFX.apk"
+OUT="$REPO/apk/gmccpa-debug-$STAMP$FLAVOR_SFX$ABI_SFX.apk"
 cp "$WORK/gmccpa-debug.apk" "$OUT"
 echo "[done] $OUT ($(stat -f%z "$OUT") bytes)"
 echo "[install] package $INSTALL_PKG (launch: am start -n $INSTALL_PKG/zeno.gmccpa.MainActivity)"
-echo "[install] adb install -i com.android.vending -r -g --user 10 $OUT"
+if [ "$ANDROID_ABI" = x86_64 ]; then
+    echo "[install] adb install -i com.android.vending -r -g --user 10 $OUT"
+else
+    echo "[install] adb -e install -r -g $OUT"
+fi
 echo "WORKDIR=$WORK"

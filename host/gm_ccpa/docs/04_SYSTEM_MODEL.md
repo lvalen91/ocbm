@@ -296,9 +296,12 @@ stands. A real phone that closes early on its own still arrives as `CLOSED` and 
   path has not been exercised on the unit.
 - **Losing the box mid-session must not end the session.** The A/V path is Wi-Fi and does not depend on
   Bluetooth or on the box once streaming. On the box's return the app re-establishes the link *without*
-  `CT_SUBSCRIBE` (`OcbmProbe.runAll(subscribe = false)`) and asserts `CT_RADIO` off, so the MFi relay
-  comes back — `/auth-setup` is per control connection, not per pairing — while the box's radios stay
-  down under the live session.
+  `CT_SUBSCRIBE` (`OcbmProbe.runAll(subscribe = false)`) to keep the box radios down
+  under the live session. An adapter that advertises `CAP_MFI_TEST_SIGNER` waits
+  for a subscription before serving either MFi source. This prevents a relay
+  request from using the previous host's source selection, which `HELLO` can
+  leave in effect. Legacy hardware-only adapters still restore the relay as
+  part of link bring-up. `/auth-setup` runs per control connection.
 - **`OcbmProbe.runAll()` returns a `LinkResult`, and callers must gate on it** (`SessionCore.autoStart`,
   the `if (!r.helloOk)` branch under the `GATE ON THE RESULT` comment). `LinkResult` carries `claimed`,
   `helloOk`, `mfiProven`, `subscribed` as explicit fields; ignoring it lets the launcher announce "box

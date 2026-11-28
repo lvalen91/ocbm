@@ -23,7 +23,7 @@ import zeno.gmccpa.logging.SessionTrace
  * the link FAILED on the Board, and a chip status that is not OK is an ERROR. `W` is reserved for
  * degraded-but-continuing (no MGMT_INFO, a re-raised permission dialog); `I` narrates success.
  */
-class OcbmProbe(context: Context) {
+class OcbmProbe(context: Context, val boxAuthV3: Boolean = false) {
 
     // Application context only: this object outlives any Activity that created it.
     private val ctx: Context = context.applicationContext
@@ -237,7 +237,7 @@ class OcbmProbe(context: Context) {
      * `accessoryConfig` would be read by carplayd's serde. Unknown keys are silently ignored by
      * both, so sending a key the deployed box doesn't understand yet is always safe.
      */
-    fun btOnlyConfig(): ByteArray = SubscribeConfig.build(wifiSsid, wifiPass)
+    fun btOnlyConfig(): ByteArray = SubscribeConfig.build(wifiSsid, wifiPass, boxAuthV3)
 
     // ---- headless self-test ---------------------------------------------------------------------
 
@@ -385,7 +385,7 @@ class OcbmProbe(context: Context) {
         val claimed: Boolean = false,
         /** CT_HELLO -> CT_HELLO_ACK completed. This is what "box linked" actually means. */
         val helloOk: Boolean = false,
-        /** A real 945-byte certificate AND a real 128-byte signature came back over CH_MFI. */
+        /** A certificate and the expected signature shape came back over CH_MFI. */
         val mfiProven: Boolean = false,
         /** CT_SUBSCRIBE was sent (the radio-wake edge) and the heartbeat is running. */
         val subscribed: Boolean = false,
@@ -410,10 +410,13 @@ class OcbmProbe(context: Context) {
     }
 
     /**
-     * Full bring-up: claim, HELLO, SETTIME, MFi, then CT_SUBSCRIBE + heartbeat.
+     * Full bring-up: claim, HELLO, SETTIME, CT_SUBSCRIBE + heartbeat. Hardware MFi on a
+     * legacy box is probed before subscription. A signer-capable box is probed after it
+     * commits the selection.
      *
      * [subscribe] = false stops one step short, restoring the link and the CH_MFI relay WITHOUT
-     * sending CT_SUBSCRIBE. That matters because SUBSCRIBE is the radio-wake edge: it flips
+     * sending CT_SUBSCRIBE. A signer-capable box's relay waits for the next subscription.
+     * SUBSCRIBE is the radio-wake edge: it flips
      * host_present 0->1 and the box's supervisor brings its BT stack up off that edge. A box that
      * re-enumerates mid-session (USB bumped, box power-cycled) must not drag its radios up underneath
      * a CarPlay session that is still streaming — but the relay DOES have to come back, because
@@ -476,9 +479,8 @@ class OcbmProbe(context: Context) {
             }
             else -> {
                 sink(">> deferred CT_SUBSCRIBE on the existing link (no re-claim, MFi relay kept)")
-                c.subscribe(btOnlyConfig())
-                c.startHeartbeat()
-                startBoxLogStream()
+                subscribeWithMfi(c)
+                lastLink = lastLink.copy(subscribed = true, mfiProven = lastLink.mfiProven || proveSelectedMfi(c))
                 true
             }
         }
@@ -725,11 +727,9 @@ class OcbmProbe(context: Context) {
                         throw IllegalStateException("refusing credential-less CT_SUBSCRIBE ($missing missing) " +
                             "— would pin 0x5703 to the box's stock credentials for the whole session")
                     }
-                    c.subscribe(btOnlyConfig())
-                    c.startHeartbeat()
-                    startBoxLogStream()
+                    subscribeWithMfi(c)
                     sink("STEP 3 — subscribed the link that came up while this call was queued.")
-                    cur.copy(subscribed = true).also { lastLink = it }
+                    cur.copy(subscribed = true, mfiProven = cur.mfiProven || proveSelectedMfi(c)).also { lastLink = it }
                 }
                 else -> {
                     log.i("link came up while this call was queued (epoch $epochAtSubmit→$linkEpoch) — leaving it as it is")
@@ -796,7 +796,7 @@ class OcbmProbe(context: Context) {
         if (!t.open(dev)) { abort("claim failed (${t.lastError})"); return r }
         r = r.copy(claimed = true)
 
-        val c = OcbmClient(t, log, hostInstance)
+        val c = OcbmClient(t, log, hostInstance, boxAuthV3 = boxAuthV3)
         // Re-attach the UI observers to every new client (see their declaration above).
         c.onSessionEvent = { sev -> onSessionEvent?.invoke(sev) }
         c.onPairingCode = { code -> onPairingCode?.invoke(code) }
@@ -855,9 +855,84 @@ class OcbmProbe(context: Context) {
 
         c.setTime()
 
-        // MFi BEFORE any BT work: it needs zero box-side changes and proves three things at once —
-        // an ordinary app can claim the accessory, the framing is right, and the relay works.
-        if (c.hasMfi) {
+        if (!c.mfiNeedsSubscription) r = r.copy(mfiProven = proveMfi(c))
+
+        val info = c.mgmtGetInfo()
+        // Chunked on JSON element boundaries, never mid-value (E-F2): a MAC split across two lines
+        // escapes the line-wise export redactor. Logcat itself stays unredacted by policy (docs/06 §8.2).
+        if (info != null) { sink("  MGMT_INFO:"); MgmtInfo.logChunks(info).forEach { sink("     $it") } }
+        // Degraded, not fatal: bring-up continues, but the session summary loses its bonded-device
+        // diff and the box was slow on CH_MGMT for 5 s — worth a WARN, not a silent INFO.
+        else log.w("MGMT_INFO: no response within 5 s — box busy on its dispatch loop? continuing without the bonded-device snapshot")
+
+        // The radio-wake edge. Everything above is passive; this is what starts the box's radios.
+        //
+        // REFUSE to take this edge without credentials. This used to be a NOTE, and the note was not
+        // enough: the box applies host credentials only inside `wireless_up()`
+        // (session_supervisor.sh -> apply_host_wifi_creds), which runs on the host_present 0->1 edge.
+        // So subscribing without them brings the wireless stack up against the box's STOCK
+        // /etc/hostapd.conf, and a LATER subscribe carrying credentials does not re-apply them —
+        // wireless_up has already run. The 0x5703 handoff then hands the iPhone `ccpa-b0df`, an SSID
+        // that is never raised (wifi_ap:false); the phone joins nothing, and per 06 §5.4 the dead
+        // network poisons the next attempt until it is forgotten on the phone. The only recovery is a
+        // full host_present cycle. Device-observed 2026-08-12 — one credential-less click cost the
+        // whole session. Failing here is cheap and obvious; succeeding into that state is neither.
+        if (!subscribe()) {
+            // CT_LOG_CTL does not require a subscription, so the box narrates its side of a
+            // mid-session recovery even though we deliberately hold no presence latch.
+            startBoxLogStream()
+            sink("STEP 3 SKIPPED — link restored without CT_SUBSCRIBE.")
+            if (c.mfiNeedsSubscription) mfiLog.i("MFi relay waits for the next subscription")
+            sink("   A CarPlay session is live. Subscribing would take the radio-wake edge and bring")
+            sink("   the box's BT stack up mid-session; CarPlay does not need BT once it is streaming.")
+            sink("   Heartbeat runs as a liveness probe only (no CT_SUBSCRIBE); the box answers it with a")
+            sink("   HOST_GONE nudge at most every 30 s, which this client ignores.")
+            // v5.6 H1-3: until 2026-10-06 this path started no heartbeat, so nothing wrote OUT after
+            // it and a second box stall went undetected. The probe never subscribes; a later
+            // subscribeExisting (rung 1) finds it already running.
+            c.startHeartbeat()
+            lastLink = r
+            return r
+        }
+        if (wifiSsid.isNullOrBlank() || wifiPass.isNullOrBlank()) {
+            val missing = if (wifiSsid.isNullOrBlank()) "SSID" else "passphrase"
+            // The headline at ERROR (the bring-up ends here and the phone will never be handed a
+            // network); the explanation stays narration.
+            log.e("REFUSING to subscribe: no hotspot $missing supplied — bring-up stops before the radio-wake edge")
+            SessionTrace.Board.failed(OcbmBoard.LINK, "CT_SUBSCRIBE refused: no hotspot $missing — supply --es ssid/--es pass or fill the hotspot fields")
+            sink("     CT_SUBSCRIBE is the radio-wake edge, and the box applies 0x5703 credentials")
+            sink("     ONLY at that edge. Subscribing now would lock this session to the box's stock")
+            sink("     SSID — which is never raised — and no later subscribe can undo it without a")
+            sink("     full host_present cycle (app stop/start, minding the 20s flap detector).")
+            sink("     Supply --es ssid/--es pass, or fill the hotspot fields, and run again.")
+            throw IllegalStateException("refusing credential-less CT_SUBSCRIBE ($missing missing) " +
+                "— would pin 0x5703 to the box's stock credentials for the whole session")
+        }
+        subscribeWithMfi(c)
+        r = r.copy(subscribed = true, mfiProven = r.mfiProven || proveSelectedMfi(c))
+        lastLink = r
+        sink("STEP 3 — subscribed. The box supervisor brings radios up from this edge.")
+        sink("   Watch it live:  the box pushes its own logs over CH_LOG as [box:<source>] lines.")
+        sink("   BT progress arrives as CT_BT_PHASE (SEV_PHONE_* refer to the box's own USB bus, not")
+        sink("   Bluetooth). Box-side lines arrive over CH_LOG as [box:<source>]; the four /tmp files")
+        sink("   CH_LOG does not carry are pulled once over CH_FILE at session end. No UART needed.")
+        sink("   Leave this running; heartbeats hold the session at 1 Hz.")
+        return r
+    }
+
+    private fun subscribeWithMfi(c: OcbmClient) {
+        if (boxAuthV3 && !c.hasTestSigner) {
+            throw IllegalStateException("Adapter has no AuthV3 test signer. Install it or select Box hardware MFi.")
+        }
+        check(c.subscribe(btOnlyConfig())) { "Could not send the adapter configuration" }
+        c.startHeartbeat()
+        startBoxLogStream()
+    }
+
+    private fun proveSelectedMfi(c: OcbmClient): Boolean = c.mfiNeedsSubscription && proveMfi(c)
+
+    private fun proveMfi(c: OcbmClient): Boolean {
+        if (if (boxAuthV3) c.hasTestSigner else c.hasMfi) {
             // Every outcome below — including a TIMEOUT — reaches the session summary. Until
             // 2026-09-10 only the `!ok` branches called onMfiFailure and the null (timeout) branches
             // merely logged, so the 2026-09-09 session summarised as `mfi=none` across a 15 s sign
@@ -868,7 +943,7 @@ class OcbmProbe(context: Context) {
             // status still MEETS the expectation — the chip answered — and is then an ERROR of its
             // own below; the expectation is for silence, the status line is for refusal.
             SessionTrace.expect(OcbmExpect.MFI_CERT, OcbmClient.MFI_CERT_TIMEOUT_MS,
-                "CT_HELLO_ACK advertised CAP_MFI and copy_certificate was sent over CH_MFI — the coprocessor answers in ~160 ms (2026-09-09) when ocbmd holds the chip")
+                "The adapter advertised the selected source; copy_certificate was sent over CH_MFI")
             val cert = c.mfiCertificate()
             if (cert != null) SessionTrace.met(OcbmExpect.MFI_CERT)
             if (cert == null) {
@@ -880,20 +955,22 @@ class OcbmProbe(context: Context) {
                 mfiLog.e("cert: ${cert.statusName()} — the coprocessor refused the certificate read")
             }
             else {
-                mfiLog.i("cert: ${cert.payload.size} bytes  ${if (cert.payload.size == Mfi.EXPECTED_CERT_LEN) "(matches the expected 945)" else "(expected 945)"}")
-                mfiLog.i("   first 16: ${hex(cert.payload, 16)}")
+                mfiLog.i("cert: ${cert.payload.size} bytes")
             }
-            // A SHA-1-shaped digest; the chip signs whatever 20 bytes we hand it.
-            val digest = ByteArray(Mfi.DIGEST_LEN) { (it * 7 + 3).toByte() }
+            if (cert?.ok != true) return false
+            // Use the same compact certificate convention as MFi-SAP.
+            val digestLength = if (boxAuthV3 || cert.payload.size <= Mfi.AUTH_V3_CERT_MAX_LEN)
+                Mfi.AUTH_V3_DIGEST_LEN else Mfi.DIGEST_LEN
+            val digest = ByteArray(digestLength) { (it * 7 + 3).toByte() }
             SessionTrace.expect(OcbmExpect.MFI_SIGN, OcbmClient.MFI_SIGN_TIMEOUT_MS,
-                "create_signature was sent over CH_MFI" + (if (cert?.ok == true) " right after a good certificate, so chip and daemon were both alive" else " (the certificate step already failed)"))
+                "create_signature was sent over CH_MFI after a good certificate")
             var sig = c.mfiSign(digest)
             if (sig != null) SessionTrace.met(OcbmExpect.MFI_SIGN)
             // What the summary's `mfi=` token says about the sign, beyond its final status. Empty
             // unless the first attempt timed out; then it records whether the re-HELLO below recovered
             // it, so a recovered session is still countable as an ocbmd-restart instance.
             var signNote = ""
-            if (sig == null && cert != null && cert.ok) {
+            if (sig == null && !c.mfiNeedsSubscription) {
                 // A sign timeout right after a GOOD cert is a link discontinuity, not a chip verdict.
                 //
                 // Device-observed 2026-09-09: the cert came back in 160 ms from ocbmd pid 127; the box
@@ -943,82 +1020,18 @@ class OcbmProbe(context: Context) {
                 // A recovered timeout is still recorded: `mfi=` is the summary's only trace of an
                 // ocbmd restart mid-bring-up, and the value says "recovered" in so many words.
                 if (signNote.isNotEmpty()) zeno.gmccpa.logging.SessionSummary.current()?.onMfiFailure("sign: timeout$signNote")
-                mfiLog.i("sign: ${sig.payload.size} bytes  ${if (sig.payload.size == Mfi.SIG_LEN) "(matches RSA-1024)" else "(expected 128)"}")
-                mfiLog.i("   first 16: ${hex(sig.payload, 16)}")
-                r = r.copy(mfiProven = sig.payload.size == Mfi.SIG_LEN)
-                sink("STEP 2 OK — the MFi relay works. This is the keystone of the whole architecture.")
+                mfiLog.i("sign: ${sig.payload.size} bytes")
+                sink("MFi relay certificate and signature verified.")
+                return true
             }
         } else {
             // A fault, not a skip: the relay is the keystone, and a box without CAP_MFI cannot
             // authenticate a phone this session. hello() already said so at ERROR; this line puts
             // it in the MFi tag where the cert/sign lines are looked for.
-            mfiLog.e("CH_MFI unavailable — the box did not advertise CAP_MFI; no certificate, no signature, no CarPlay auth this session")
+            mfiLog.e("CH_MFI unavailable — the adapter did not advertise the selected MFi source")
         }
 
-        val info = c.mgmtGetInfo()
-        // Chunked on JSON element boundaries, never mid-value (E-F2): a MAC split across two lines
-        // escapes the line-wise export redactor. Logcat itself stays unredacted by policy (docs/06 §8.2).
-        if (info != null) { sink("  MGMT_INFO:"); MgmtInfo.logChunks(info).forEach { sink("     $it") } }
-        // Degraded, not fatal: bring-up continues, but the session summary loses its bonded-device
-        // diff and the box was slow on CH_MGMT for 5 s — worth a WARN, not a silent INFO.
-        else log.w("MGMT_INFO: no response within 5 s — box busy on its dispatch loop? continuing without the bonded-device snapshot")
-
-        // The radio-wake edge. Everything above is passive; this is what starts the box's radios.
-        //
-        // REFUSE to take this edge without credentials. This used to be a NOTE, and the note was not
-        // enough: the box applies host credentials only inside `wireless_up()`
-        // (session_supervisor.sh -> apply_host_wifi_creds), which runs on the host_present 0->1 edge.
-        // So subscribing without them brings the wireless stack up against the box's STOCK
-        // /etc/hostapd.conf, and a LATER subscribe carrying credentials does not re-apply them —
-        // wireless_up has already run. The 0x5703 handoff then hands the iPhone `ccpa-b0df`, an SSID
-        // that is never raised (wifi_ap:false); the phone joins nothing, and per 06 §5.4 the dead
-        // network poisons the next attempt until it is forgotten on the phone. The only recovery is a
-        // full host_present cycle. Device-observed 2026-08-12 — one credential-less click cost the
-        // whole session. Failing here is cheap and obvious; succeeding into that state is neither.
-        if (!subscribe()) {
-            // CT_LOG_CTL does not require a subscription, so the box narrates its side of a
-            // mid-session recovery even though we deliberately hold no presence latch.
-            startBoxLogStream()
-            sink("STEP 3 SKIPPED — link and CH_MFI relay restored WITHOUT CT_SUBSCRIBE.")
-            sink("   A CarPlay session is live. Subscribing would take the radio-wake edge and bring")
-            sink("   the box's BT stack up mid-session; CarPlay does not need BT once it is streaming.")
-            sink("   Heartbeat runs as a liveness probe only (no CT_SUBSCRIBE); the box answers it with a")
-            sink("   HOST_GONE nudge at most every 30 s, which this client ignores.")
-            // v5.6 H1-3: until 2026-10-06 this path started no heartbeat, so nothing wrote OUT after
-            // it and a second box stall went undetected. The probe never subscribes; a later
-            // subscribeExisting (rung 1) finds it already running.
-            c.startHeartbeat()
-            lastLink = r
-            return r
-        }
-        if (wifiSsid.isNullOrBlank() || wifiPass.isNullOrBlank()) {
-            val missing = if (wifiSsid.isNullOrBlank()) "SSID" else "passphrase"
-            // The headline at ERROR (the bring-up ends here and the phone will never be handed a
-            // network); the explanation stays narration.
-            log.e("REFUSING to subscribe: no hotspot $missing supplied — bring-up stops before the radio-wake edge")
-            SessionTrace.Board.failed(OcbmBoard.LINK, "CT_SUBSCRIBE refused: no hotspot $missing — supply --es ssid/--es pass or fill the hotspot fields")
-            sink("     CT_SUBSCRIBE is the radio-wake edge, and the box applies 0x5703 credentials")
-            sink("     ONLY at that edge. Subscribing now would lock this session to the box's stock")
-            sink("     SSID — which is never raised — and no later subscribe can undo it without a")
-            sink("     full host_present cycle (app stop/start, minding the 20s flap detector).")
-            sink("     Supply --es ssid/--es pass, or fill the hotspot fields, and run again.")
-            throw IllegalStateException("refusing credential-less CT_SUBSCRIBE ($missing missing) " +
-                "— would pin 0x5703 to the box's stock credentials for the whole session")
-        }
-        c.subscribe(btOnlyConfig())
-        c.startHeartbeat()
-        r = r.copy(subscribed = true)
-        lastLink = r
-        // From here the box narrates its own bring-up. Follow it, so both halves of any failure land
-        // in the same logcat (and therefore the same capture bundle) instead of on separate machines.
-        startBoxLogStream()
-        sink("STEP 3 — subscribed. The box supervisor brings radios up from this edge.")
-        sink("   Watch it live:  the box pushes its own logs over CH_LOG as [box:<source>] lines.")
-        sink("   BT progress arrives as CT_BT_PHASE (SEV_PHONE_* refer to the box's own USB bus, not")
-        sink("   Bluetooth). Box-side lines arrive over CH_LOG as [box:<source>]; the four /tmp files")
-        sink("   CH_LOG does not carry are pulled once over CH_FILE at session end. No UART needed.")
-        sink("   Leave this running; heartbeats hold the session at 1 Hz.")
-        return r
+        return false
     }
 
     // ---- session teardown -------------------------------------------------------------------------

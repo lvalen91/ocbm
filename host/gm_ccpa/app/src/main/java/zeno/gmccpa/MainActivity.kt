@@ -66,6 +66,8 @@ class MainActivity : Activity() {
             // Stop: abortClaimWait on THIS thread first, then the stop is queued (see SessionCore.requestStop).
             onStop = { core.requestStop() }
             onRestart = { core.requestRestart() }
+            boxAuthV3Preferred = core::boxAuthV3Preferred
+            onBoxAuthV3Preferred = core::setBoxAuthV3Preferred
             // Credentials confirmed in the dialog reach the probe immediately, so a Start that
             // follows cannot use the previous values. Snapshot on main, applied on the executor (F027).
             // OD-7A: a start refused for missing credentials runs once they are saved (onCredentialsSaved).

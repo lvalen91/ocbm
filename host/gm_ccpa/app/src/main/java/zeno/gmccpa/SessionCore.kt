@@ -390,13 +390,6 @@ class SessionCore internal constructor(private val app: Context) {
     /** Guards probe get-or-create and every probe null-out (F027). */
     private val probeLock = Any()
 
-    /** The relay every receiver is built with (F025): resolves the current probe on each call. */
-    private val relay = ProcessMfiRelay(
-        resolve = { SessionHolder.ocbmProbe?.mfiRelay() },
-        linked = { SessionHolder.ocbmProbe?.hasLink() == true },
-        onNoProbe = { msg -> ProbeLog.sub("mfi").e("$msg — the phone's auth-setup / iAP2 auth will fail on this") },
-    )
-
     // ---- supervisor ---------------------------------------------------------------------------------
 
     /**
@@ -515,8 +508,15 @@ class SessionCore internal constructor(private val app: Context) {
         val cur = cpRx
         if (cur == null) {
             emit(""); emit("==================== CARPLAY RX (Car bit + connect-out) ====================")
-            // The relay is the process-delegating one (F025), so the receiver never binds to a probe
-            // that a later ocbm_stop / restart replaces. Callbacks are bound once, to this core.
+            // Follow a replacement link of the same source. A retiring receiver must never sign
+            // with a different source after an operator restart, even if its native pump is late.
+            val boxAuthV3 = ocbm().boxAuthV3
+            val currentMfiProbe = { SessionHolder.ocbmProbe?.takeIf { it.boxAuthV3 == boxAuthV3 } }
+            val relay = ProcessMfiRelay(
+                resolve = { currentMfiProbe()?.mfiRelay() },
+                linked = { currentMfiProbe()?.hasLink() == true },
+                onNoProbe = { msg -> ProbeLog.sub("mfi").e("$msg — the receiver's selected MFi source is unavailable") },
+            )
             // V5 (Q001): the per-install Ed25519 seed, created on first use. A seed created while a
             // peer store already exists is an upgrade — its pairings are now invalid; the persisted
             // rekey state drives the one automatic Forget Pairing and the hint line.
@@ -702,13 +702,23 @@ class SessionCore internal constructor(private val app: Context) {
 
     // ---- the OCBM probe -----------------------------------------------------------------------------
 
+    private val mfiPrefs get() = app.getSharedPreferences("mfi_source", Context.MODE_PRIVATE)
+
+    fun boxAuthV3Preferred(): Boolean = mfiPrefs.getBoolean("box_auth_v3", false)
+
+    fun setBoxAuthV3Preferred(enabled: Boolean) {
+        mfiPrefs.edit().putBoolean("box_auth_v3", enabled).apply()
+    }
+
     /**
      * Get the process-scoped probe, creating it if there is none (or only a stopped one). Under
      * [probeLock] together with every null-out (F027): an unsynchronised get-or-create could restore
      * a probe a stop had just discarded. Observers are bound ONCE, at creation, to this core.
      */
     fun ocbm(): OcbmProbe = synchronized(probeLock) {
-        SessionHolder.ocbmProbe?.takeUnless { it.stopped } ?: OcbmProbe(app).also {
+        // The probe owns the selection across claims and automatic relinks. Operator Restart
+        // Session stops the old receiver and probe before it reads the saved preference again.
+        SessionHolder.ocbmProbe?.takeUnless { it.stopped } ?: OcbmProbe(app, boxAuthV3Preferred()).also {
             // The box narrates the phone's side of the session over CH_CTRL. All observers live on
             // the probe, not the client, because the client is rebuilt on every re-claim.
             it.onSessionEvent = { sev -> onBoxSessionEvent(sev) }
