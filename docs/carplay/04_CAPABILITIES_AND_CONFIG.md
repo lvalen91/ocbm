@@ -889,11 +889,19 @@ The initial "now on display" UI-context values for `uiContext`. Paired with enab
 [E] `AccessoryConfig.nowOnDisplayURLs: [Swift.String]?`; `/info` `uiContextNowOnDisplayURLs` (SDK string).
 
 #### enablesEnhancedSiri
-Enhanced Siri integration: on = advertise it.
-On = the accessory publishes `enhancedSiriInfo` (button trigger, supported languages, mixable audio) so the car can invoke and mix Siri richly. Off = basic/none. Must also pass SETUP.
+The Mac app emits `enablesEnhancedSiri` in vehicle configuration. The
+receiver does not use this setting to enable production Enhanced Siri.
 
-**⚠️ INERT ON THIS BOX — corrected 2026-08-10.** The app EMITS `enablesEnhancedSiri` (`SettingsWindow.swift`) but the box has **NO PARSER** for it: the key is serde-ignored, and `enhancedSiriInfo` appears nowhere in `crates/` or `box/`. Enhanced Siri (`AuxIn` 107 / `AuxOut` 106) is unimplemented — `session.rs`'s SETUP phase-2 default arm omits AuxOutAudio / AuxInAudio / MainBuffered from the response (the "Still unimplemented and therefore omitted" comment, now the comment in `session.rs` SETUP phase 2; anchors drift: was `:1402`, then ~`:1516` on 2026-08-16, re-checked 2026-10-19). Note BUTTON-Siri does work (mic uplink over `CH_MIC`, `requestSiri`); it is the always-on path that does not exist.
-[E] `enablesEnhancedSiri`; log `AirPlay supportsEnhancedSiri`; feature `enhancedSiri`/`enhancedSiriInfo` (SDK); carplay/03 §3,§7.
+The CarPlay Simulator emits `enhancedSiriInfo: {}` in `/info`. The SDK
+also checks the `enhancedSiri` feature in the iPhone's SETUP offer.
+Enhanced Siri configuration then arrives in plist `SET_PARAMETER` and
+the associated audio paths use AuxIn (107) and AuxOut (106). Standard
+button Siri uses the existing MainAudio microphone path.
+
+The C2Air AuxIn experiment was rolled back after the iPhone opened no
+type-107 input stream. Standard MainAudio remains the verified microphone
+path.
+See [Siri control and buffering](05_METADATA_AND_CONTROLS.md#6b-info-capability--enhancedsiri-gates-the-mic-not-the-button-e).
 
 #### enablesCornerMasks
 Non-rectangular screen corner masks: on = advertise support.
@@ -1075,7 +1083,7 @@ nothing, because no box implementation sits behind those keys.
 | 4 | vehicleDataProtocol (VDC route-sharing) | not parsed | RCS DataStream, VDC client types | **Unbuilt.** Blocked on the RCS allowlist-of-one and a VDC handler that does not exist. |
 | 4b | iAP2 VehicleStatus / EV telematics | Identify params 6/7 + param 20 (not this key) | iAP2 `0xA100`/`0xA101`/`0xA102`, `0xFFFA`/`0xFFFB` | **Unbuilt (messages); param 20 identity is built for the WIRED arm only** (corrected 2026-10-19: this cell said `message.rs` hardcodes EngineType=Gasoline and omits SupportedChargingConnectors — that is the baseline, still used by the tunnel and BT-time Identifies, but the wired Identify takes engine types/connectors/colour from the pushed `iapConfig.vehicleInfo` since C-3, `box/iap2d/src/main.rs:377,399`). Param 21 / 0xA100-0xA102 remain undeclared in `features.rs`. Blocked on the `ChargingParameter`/`ConsumptionParameter` schema and Maps' `model_id` registry gate. |
 | 5 | mainBufferedAudio | `enablesMainBufferedAudio` (parsed) | `/info mainBufferedInfo` (presence-only) + SETUP `"mainBuffered"` | **Phase A only** — advertise + echo, wired-device-proven. Phase B unbuilt: SETUP phase 2 omits MainBuffered/AuxIn/AuxOut, so no buffered stream can arrive. Blocked on the stream-type number and the `mainBufferedInfo` shape, neither captured. Default OFF: advertising without serving is the hazard. |
-| 6 | enhancedSiri | not parsed | `/info enhancedSiriInfo` (shape unknown) | **Unbuilt.** Needs the AuxIn(107)/AuxOut(106) audio plane — shared with #5 — plus on-box mic DSP and a keyword/voice-activity detector. |
+| 6 | enhancedSiri | not parsed | `/info enhancedSiriInfo: {}` (Simulator evidence) | **Unimplemented.** The C2Air AuxIn experiment was rolled back. The standard microphone path uses MainAudio. |
 | 7 | videoPlayback | not parsed | feature token `"videoPlayback"`, `lunaConfig.videoPresetSizes[]` | **Unbuilt and non-code-blocked:** requires Apple to grant `com.apple.developer.carplay-video`. |
 | 8 | fileTransfer | not parsed | `/info fileTransferInfo` (shape unknown) | **Blocked-untestable.** Distinct from the iAP2 artwork path the box already implements. Even the advertise step is byte-unsafe without the dict shape. |
 | 9 | uiSync / Cluster Control Channel | not parsed | SETUP `"uiSync"` ↔ `enableCarPlayClusterControlChannel` | **Blocked-untestable.** Needs cluster hardware and the CarPlayClusterControl UUID, which is unrecovered. |

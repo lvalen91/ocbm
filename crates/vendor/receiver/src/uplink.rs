@@ -1,30 +1,36 @@
 //! Mic uplink — the head-unit→iPhone leg of the bidirectional **MainAudio** (stream type 100).
 //!
-//! The app captures the mic and ships each PCM chunk (S16LE at the negotiated rate) over OCBM
-//! `CH_MIC`; ocbmd relays it to the receiver's mic-ingest seam as `mic <len>\n<pcm…>` lines. For each
-//! active `speechRecognition`/`telephony` SETUP that offers an uplink (`input=true`, request
-//! `dataPort`), we frame the PCM per the negotiated codec, RTP-packetize, encrypt with the stream's
+//! The app captures the mic and ships PCM chunks (S16LE at the negotiated rate) or AAC-ELD
+//! access units over OCBM `CH_MIC`. ocbmd maps the payload type to the local control-in seam verb.
+//! For each active
+//! `speechRecognition`/`telephony` SETUP offering an uplink (`input=true`, request `dataPort`), we
+//! frame the input for RTP and encrypt with the stream's
 //! **INPUT** key, and send to the iPhone — mirroring the C `_MainAltAudioSetup` uplink leg
 //! (`AirPlayReceiverSessionWriteAudio`, authoritative in `CarPlaySDK.framework`).
 //!
 //! Codec is transport-determined:
 //!   - **WIRED (USB-NCM):** iOS negotiates LPCM at the SETUP rate (8/16/24/32/44.1/48 kHz, 16-bit) — the
-//!     mic is sent as raw **big-endian** PCM, no encoder (mirrors the PCM downlink). This is the only
-//!     path the box builds (feature `mic-uplink`, no external codec).
-//!   - **Wireless:** AAC-ELD (eld-codec / libfdk-aac), behind feature `mic-uplink-eld` (fdk-aac is not
-//!     available on the box, so carplayd never enables it).
+//!     mic is sent as raw **big-endian** PCM, without an encoder.
+//!   - **Wireless:** AAC-ELD from the host on supported connections. Other wireless paths can encode
+//!     from PCM in the receiver when built with `mic-uplink-eld` (libfdk-aac).
 //!
 //! Only ONE uplink is active at a time: the iPhone re-SETUPs MainAudio each Siri turn, and the newest
 //! instance's key/port/codec supersede the prior (same philosophy as the downlink sink).
 
-use std::io::{BufRead, BufReader, Read};
+use std::fs::File;
+use std::hash::{BuildHasher, RandomState};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 #[cfg(feature = "mic-uplink-eld")]
 use eld_codec::EldEncoder;
+
+use ocbm_proto::{
+    host_eld_access_unit, HOST_ELD_CHANNELS, HOST_ELD_FRAME_SAMPLES, HOST_ELD_MAX_AU, HOST_ELD_RATE,
+};
 
 use crate::session::AudioCodec;
 use crate::stream::encrypt_audio_aad;
@@ -35,8 +41,22 @@ static UPLINK: Mutex<Option<UplinkState>> = Mutex::new(None);
 /// Write-halves of the connected control-in sockets (the app's `ControlClient`). The receiver pushes
 /// `uplink on <rate> <ch>` / `uplink off` back to the app so it can gate + format the mic capture on the
 /// real type-100 `input` SETUP edge (Siri wants the mic BEFORE any downlink audio — a downlink-activity
-/// gate would clip the onset). Usually one entry; a reconnect adds another and dead ones are pruned.
-static CONTROL_TX: Mutex<Vec<TcpStream>> = Mutex::new(Vec::new());
+/// gate would clip the onset). Each entry has a unique connection ID for removal on disconnect.
+static CONTROL_TX: Mutex<Vec<(usize, TcpStream)>> = Mutex::new(Vec::new());
+static CONTROL_TX_ID: AtomicUsize = AtomicUsize::new(0);
+
+// A process-specific starting point avoids replaying generation 1 after a receiver restart.
+static HOST_ELD_GENERATION: LazyLock<AtomicU32> =
+    LazyLock::new(|| AtomicU32::new(RandomState::new().hash_one(()) as u32));
+
+fn next_host_eld_generation() -> u32 {
+    loop {
+        let generation = HOST_ELD_GENERATION.fetch_add(1, Ordering::Relaxed);
+        if generation != 0 {
+            return generation;
+        }
+    }
+}
 
 /// Broadcast a back-channel line to every connected control-in peer, dropping any that error.
 ///
@@ -45,9 +65,8 @@ static CONTROL_TX: Mutex<Vec<TcpStream>> = Mutex::new(Vec::new());
 /// write loop retries transient stalls up to a 6 s deadline. Previously this held `CONTROL_TX`
 /// across `write_all` + `flush` on sockets with NO write timeout, so one wedged peer could block
 /// `configure`/`clear` — and everything behind this lock — indefinitely.
-fn notify_control(line: &str) {
-    let mut txs = crate::plock(&CONTROL_TX);
-    txs.retain_mut(|s| write_line_bounded(s, line.as_bytes()));
+fn notify_control(txs: &mut Vec<(usize, TcpStream)>, line: &str) {
+    txs.retain_mut(|(_, stream)| write_line_bounded(stream, line.as_bytes()));
 }
 
 /// Write one back-channel line, retrying transient stalls (WouldBlock/TimedOut/Interrupted) with
@@ -79,13 +98,91 @@ fn write_line_bounded(s: &mut TcpStream, line: &[u8]) -> bool {
     s.flush().is_ok()
 }
 
-/// How the mic PCM is framed for the wire — transport-determined at SETUP.
+/// How the mic audio is supplied and framed for the wire, determined at SETUP.
 enum UplinkCodec {
     /// WIRED: raw big-endian PCM, packetized in fixed `frame` sample counts (no encoder).
     Pcm { frame: usize },
     /// Wireless: AAC-ELD via libfdk-aac.
     #[cfg(feature = "mic-uplink-eld")]
     Eld(EldEncoder),
+    /// Wireless: one generation-tagged raw AAC-ELD AU from the host per mic message.
+    HostEld { generation: u32 },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MicBody {
+    Pcm,
+    HostEld,
+    Fixture,
+}
+
+/// Temporary AAC-ELD bench recording. Never receives ordinary microphone audio.
+struct FixtureCapture {
+    file: File,
+    bytes_left: usize,
+}
+
+impl FixtureCapture {
+    #[cfg(any(test, all(target_os = "linux", target_arch = "riscv32")))]
+    fn create(path: &std::path::Path, limit: usize) -> std::io::Result<Self> {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(path)?;
+        Ok(Self { file, bytes_left: limit })
+    }
+
+    fn record(&mut self, seq: u16, ts: u32, au: &[u8]) {
+        let len = 8 + au.len();
+        if len > self.bytes_left {
+            self.bytes_left = 0;
+            return;
+        }
+        let mut record = [0u8; 8 + HOST_ELD_MAX_AU];
+        record[..2].copy_from_slice(&seq.to_le_bytes());
+        record[2..6].copy_from_slice(&ts.to_le_bytes());
+        record[6..8].copy_from_slice(&(au.len() as u16).to_le_bytes());
+        record[8..len].copy_from_slice(au);
+        if let Err(e) = self.file.write_all(&record[..len]) {
+            self.bytes_left = 0;
+            eprintln!("[uplink] synthetic fixture capture stopped: {e}");
+        } else {
+            self.bytes_left -= len;
+        }
+    }
+}
+
+#[cfg(all(target_os = "linux", target_arch = "riscv32"))]
+fn take_fixture_capture_arm() -> Option<FixtureCapture> {
+    use std::os::unix::fs::MetadataExt as _;
+    const ARM: &str = "/tmp/ocbm-mic-fixture.arm";
+    const CAPTURE: &str = "/tmp/ocbm-mic-fixture.au";
+    const MAX_BYTES: usize = 128 * 1024;
+    if std::env::var_os("OCBM_MIC_HOST_ELD").is_none_or(|v| v != "1") {
+        return None;
+    }
+    let marker = std::fs::symlink_metadata(ARM).ok()?;
+    if !marker.is_file() || marker.uid() != 0 || marker.mode() & 0o777 != 0o600 {
+        return None;
+    }
+    std::fs::remove_file(ARM).ok()?;
+    match FixtureCapture::create(std::path::Path::new(CAPTURE), MAX_BYTES) {
+        Ok(capture) => {
+            eprintln!("[uplink] synthetic fixture capture armed ({MAX_BYTES} B cap)");
+            Some(capture)
+        }
+        Err(e) => {
+            eprintln!("[uplink] synthetic fixture capture refused: {e}");
+            None
+        }
+    }
+}
+
+#[cfg(not(all(target_os = "linux", target_arch = "riscv32")))]
+fn take_fixture_capture_arm() -> Option<FixtureCapture> {
+    None
 }
 
 struct UplinkState {
@@ -109,9 +206,50 @@ struct UplinkState {
     sent: u64, // observability: uplink packets actually delivered to the socket
     /// One-shot latch so a broken `dst` logs once instead of per 20 ms packet.
     send_failed: bool,
+    fixture_capture: Option<FixtureCapture>,
 }
 
 impl UplinkState {
+    fn gate_line(&self) -> String {
+        match self.codec {
+            UplinkCodec::HostEld { generation } => format!(
+                "uplink on {} {} eld {HOST_ELD_FRAME_SAMPLES} {generation}\n",
+                self.rate, self.channels
+            ),
+            _ => format!("uplink on {} {}\n", self.rate, self.channels),
+        }
+    }
+
+    fn push_mic(&mut self, kind: MicBody, data: &[u8]) {
+        if let UplinkCodec::HostEld { generation } = self.codec {
+            if kind == MicBody::Pcm {
+                return;
+            }
+            let Some(au) = host_eld_access_unit(data, generation) else {
+                return;
+            };
+            let fixture = kind == MicBody::Fixture;
+            if fixture && self.fixture_capture.is_none() {
+                self.fixture_capture = take_fixture_capture_arm();
+                if self.fixture_capture.is_none() {
+                    return;
+                }
+            }
+            let seq = self.seq;
+            let ts = self.ts;
+            if self.send_au(au) && fixture {
+                if let Some(capture) = self.fixture_capture.as_mut() {
+                    capture.record(seq, ts, au);
+                }
+            }
+            self.ts = ts.wrapping_add(u32::from(HOST_ELD_FRAME_SAMPLES));
+        } else if kind == MicBody::Pcm {
+            let samples: Vec<i16> =
+                data.as_chunks::<2>().0.iter().map(|&c| i16::from_le_bytes(c)).collect();
+            self.push_pcm(&samples);
+        }
+    }
+
     fn push_pcm(&mut self, samples: &[i16]) {
         self.accum.extend_from_slice(samples);
         // Frame first (borrows `self.codec`/`self.accum`), collecting each ready payload + the ts advance;
@@ -137,6 +275,7 @@ impl UplinkState {
                     ready.push((au, per_ch as u32));
                 }
             }
+            UplinkCodec::HostEld { .. } => return,
             UplinkCodec::Pcm { frame } => {
                 let fl = (*frame).max(1);
                 while self.accum.len() >= fl {
@@ -162,7 +301,7 @@ impl UplinkState {
         }
     }
 
-    fn send_au(&mut self, au: &[u8]) {
+    fn send_au(&mut self, au: &[u8]) -> bool {
         let mut hdr = [0u8; 12];
         hdr[0] = 0x80; // version 2, no padding/extension/CSRC
         hdr[1] = self.pt; // payload type = 100, marker bit 0
@@ -187,12 +326,13 @@ impl UplinkState {
                     self.send_failed = true;
                     eprintln!("[uplink] send to {} failed: {e} (further errors not logged)", self.dst);
                 }
-                return;
+                return false;
             }
         }
         if self.sent == 1 || self.sent.is_multiple_of(100) {
             eprintln!("[uplink] sent {} packets → {} (last AU {} B)", self.sent, self.dst, au.len());
         }
+        true
     }
 }
 
@@ -226,51 +366,120 @@ pub fn configure(
             }
             None => {
                 eprintln!("[uplink] ELD encoder open failed ({sample_rate}Hz {channels}ch) — uplink disabled");
+                clear_host_eld();
                 return;
             }
         },
         // Opus is never a MIC-input codec (mic uplink is PCM, or AAC-ELD with the fdk feature) — bail.
         AudioCodec::Opus => {
             eprintln!("[uplink] Opus is not a supported mic-uplink input codec — uplink disabled");
+            clear_host_eld();
             return;
         }
-        // Wireless AAC-ELD uplink needs feature `mic-uplink-eld` (fdk-aac). The box is wired-only and
-        // never negotiates a compressed input codec, so this is unreachable there — bail loudly rather
-        // than silently ship PCM under an AAC payload type.
+        // Without host encoding, compressed input needs feature `mic-uplink-eld`.
         #[cfg(not(feature = "mic-uplink-eld"))]
         AudioCodec::AacLc | AudioCodec::AacEld => {
             eprintln!(
                 "[uplink] compressed input codec {codec:?} negotiated but `mic-uplink-eld` not built \
-                 — uplink disabled (wired transport expects PCM)"
+                 and host AAC-ELD is unavailable — uplink disabled"
             );
+            clear_host_eld();
             return;
         }
     };
-    *crate::plock(&UPLINK) = Some(UplinkState {
-        sock: send_sock,
-        dst,
-        key: input_key,
-        codec: uc,
-        rate: sample_rate,
-        channels,
-        accum: Vec::new(),
-        pt: stream_type,
-        seq: 0,
-        ts: 0,
-        nonce: 0,
-        sent: 0,
-        send_failed: false,
-    });
     eprintln!("[uplink] mic → iPhone {dst} ({sample_rate}Hz {channels}ch {desc}) — armed");
-    // Tell the app to start capturing at the negotiated format (the mic source tracks what iOS picked).
-    notify_control(&format!("uplink on {sample_rate} {channels}\n"));
+    arm(UplinkState::new(
+        send_sock,
+        dst,
+        input_key,
+        stream_type,
+        uc,
+        sample_rate,
+        channels,
+    ));
+}
+
+pub fn configure_host_eld(
+    send_sock: UdpSocket,
+    dst: SocketAddr,
+    input_key: [u8; 32],
+    stream_type: u8,
+) {
+    let generation = next_host_eld_generation();
+    eprintln!(
+        "[uplink] host AAC-ELD armed rate={HOST_ELD_RATE} channels={HOST_ELD_CHANNELS} samples={HOST_ELD_FRAME_SAMPLES} generation={generation}"
+    );
+    arm(UplinkState::new(
+        send_sock,
+        dst,
+        input_key,
+        stream_type,
+        UplinkCodec::HostEld { generation },
+        HOST_ELD_RATE,
+        u16::from(HOST_ELD_CHANNELS),
+    ));
+}
+
+impl UplinkState {
+    fn new(
+        sock: UdpSocket,
+        dst: SocketAddr,
+        key: [u8; 32],
+        pt: u8,
+        codec: UplinkCodec,
+        rate: u32,
+        channels: u16,
+    ) -> Self {
+        Self {
+            sock,
+            dst,
+            key,
+            codec,
+            rate,
+            channels,
+            accum: Vec::new(),
+            pt,
+            seq: 0,
+            ts: 0,
+            nonce: 0,
+            sent: 0,
+            send_failed: false,
+            fixture_capture: None,
+        }
+    }
+}
+
+fn arm(state: UplinkState) {
+    let line = state.gate_line();
+    // The control lock serializes state changes with ON/OFF notifications and peer registration.
+    // Never hold UPLINK across a socket write.
+    let mut txs = crate::plock(&CONTROL_TX);
+    *crate::plock(&UPLINK) = Some(state);
+    notify_control(&mut txs, &line);
 }
 
 /// Clear the active uplink (on TEARDOWN / session end).
 pub fn clear() {
-    let was_armed = crate::plock(&UPLINK).take().is_some();
+    clear_uplink(false);
+}
+
+/// Stop an encoded gate when MainAudio is replaced without a usable input stream.
+pub(crate) fn clear_host_eld() {
+    clear_uplink(true);
+}
+
+fn clear_uplink(only_host_eld: bool) {
+    let mut txs = crate::plock(&CONTROL_TX);
+    let mut uplink = crate::plock(&UPLINK);
+    if only_host_eld
+        && !uplink.as_ref().is_some_and(|state| matches!(state.codec, UplinkCodec::HostEld { .. }))
+    {
+        return;
+    }
+    let was_armed = uplink.take().is_some();
+    drop(uplink);
     if was_armed {
-        notify_control("uplink off\n");
+        notify_control(&mut txs, "uplink off\n");
     }
 }
 
@@ -739,8 +948,8 @@ fn authenticate(
     Ok(live)
 }
 
-/// Read carlink's control-in stream: line-framed `mic <len>\n<len bytes PCM>`, plus `touch`/`cmd`
-/// text lines we ignore. The `mic` PCM is 16 kHz mono S16LE. With a token configured, the first
+/// Read line-framed mic bodies (PCM or generation-tagged AAC-ELD as selected by the gate) and
+/// ignore `touch`/`cmd` text lines. With a token configured, the first
 /// line must authenticate (see [`start_control_listener`]); `slot` is then a pre-auth slot, else it
 /// is already [`Pool::Live`].
 fn read_control(stream: TcpStream, peer: Option<SocketAddr>, slot: Slot) {
@@ -767,16 +976,13 @@ fn read_control(stream: TcpStream, peer: Option<SocketAddr>, slot: Slot) {
     // Register a write-half for the uplink back-channel; if an uplink is already armed, tell this new
     // peer immediately so a mid-session (re)connect starts the mic. Only AFTER authentication: an
     // unauthenticated peer must not learn when the uplink arms.
-    if let Ok(tx) = r.get_ref().try_clone() {
-        // House pattern (events.rs/datastream.rs): 2 s SO_SNDTIMEO on the socket, 6 s retry deadline
-        // in `write_line_bounded`, so a wedged peer costs a bounded stall instead of a forever-block.
+    let id = CONTROL_TX_ID.fetch_add(1, Ordering::Relaxed);
+    if let Ok(mut tx) = r.get_ref().try_clone() {
         let _ = tx.set_write_timeout(Some(Duration::from_secs(2)));
-        crate::plock(&CONTROL_TX).push(tx);
-        // Copy the armed format OUT of the UPLINK guard before notifying: the previous if-let held
-        // UPLINK (a scrutinee temporary) across the back-channel socket write inside notify_control.
-        let armed = crate::plock(&UPLINK).as_ref().map(|s| (s.rate, s.channels));
-        if let Some((rate, channels)) = armed {
-            notify_control(&format!("uplink on {rate} {channels}\n"));
+        let mut txs = crate::plock(&CONTROL_TX);
+        let armed = crate::plock(&UPLINK).as_ref().map(UplinkState::gate_line);
+        if armed.is_none_or(|line| write_line_bounded(&mut tx, line.as_bytes())) {
+            txs.push((id, tx));
         }
     }
     let mut line = String::new();
@@ -794,34 +1000,41 @@ fn read_control(stream: TcpStream, peer: Option<SocketAddr>, slot: Slot) {
             }
             break;
         }
-        if let Some(rest) = line.trim_end().strip_prefix("mic ") {
+        let message = line.trim_end().split_once(' ').and_then(|(verb, len)| {
+            let kind = match verb {
+                "mic" => MicBody::Pcm,
+                "mic-eld" => MicBody::HostEld,
+                "mic-test" => MicBody::Fixture,
+                _ => return None,
+            };
+            Some((kind, len))
+        });
+        if let Some((kind, rest)) = message {
             let len: usize = match rest.trim().parse() {
                 Ok(n) if n > 0 && n <= (1 << 20) => n,
                 _ => continue,
             };
-            let mut pcm = vec![0u8; len];
-            if r.read_exact(&mut pcm).is_err() {
+            let mut data = vec![0u8; len];
+            if r.read_exact(&mut data).is_err() {
                 break;
             }
-            let samples: Vec<i16> =
-                pcm.as_chunks::<2>().0.iter().map(|&c| i16::from_le_bytes(c)).collect();
             mic_chunks += 1;
+            let mut state = crate::plock(&UPLINK);
             if mic_chunks == 1 || mic_chunks.is_multiple_of(100) {
-                let armed = crate::plock(&UPLINK).is_some();
-                eprintln!("[uplink] mic PCM rx: {mic_chunks} chunks ({} samples, uplink armed={armed})", samples.len());
+                eprintln!(
+                    "[uplink] mic rx: {mic_chunks} chunks ({len} B, uplink armed={})",
+                    state.is_some()
+                );
             }
-            if let Some(state) = crate::plock(&UPLINK).as_mut() {
-                state.push_pcm(&samples);
+            if let Some(state) = state.as_mut() {
+                state.push_mic(kind, &data);
             }
         }
         // `touch`/`cmd …` lines: not this seam's concern (see doc comment above), consumed and ignored.
     }
-    // No prune of this peer's write-half from CONTROL_TX by key: every accepted socket shares the
-    // listener's local address, so a comparison keyed on the FORMATTED peer alone matched any other
-    // entry whose `peer_addr()` also failed. The shutdown below makes that entry's next write fail
-    // (EPIPE), and `notify_control`'s `retain_mut` drops it then. It also makes an over-long line
-    // a real close: the registered write-half would otherwise keep the socket open.
+    // Shutdown first so an in-progress back-channel write to this peer can finish promptly.
     let _ = r.get_ref().shutdown(Shutdown::Both);
+    crate::plock(&CONTROL_TX).retain(|(registered, _)| *registered != id);
     eprintln!("[uplink] control-in {peer_s} closed");
 }
 
@@ -836,7 +1049,6 @@ mod control_tests {
     //! this `forbid(unsafe_code)` crate does not have) lives in carplay-jni:
     //! `tests::mic_seam_flood_never_blocks_the_reserved_client`.
     use super::*;
-    use std::io::Write as _;
     use std::net::Ipv4Addr;
 
     /// The tests here arm the global `UPLINK`; serialize them with each other.
@@ -847,6 +1059,101 @@ mod control_tests {
     ];
     /// One 20 ms frame at 16 kHz mono = 320 samples = 640 bytes = exactly one uplink packet.
     const CHUNK: usize = 640;
+
+    #[test]
+    fn host_eld_packetizes_only_matching_access_units_at_a_480_sample_stride() {
+        let phone = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        phone.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let key = [7u8; 32];
+        let generation = next_host_eld_generation();
+        assert_ne!(generation, 0);
+        let mut uplink = UplinkState::new(
+            tx,
+            phone.local_addr().unwrap(),
+            key,
+            100,
+            UplinkCodec::HostEld { generation },
+            HOST_ELD_RATE,
+            HOST_ELD_CHANNELS.into(),
+        );
+        assert_eq!(uplink.gate_line(), format!("uplink on 16000 1 eld 480 {generation}\n"));
+        let tag = generation.to_le_bytes();
+        uplink.push_mic(MicBody::HostEld, &[]);
+        let mut wrong_kind = tag.to_vec();
+        wrong_kind.push(0x55);
+        uplink.push_mic(MicBody::Pcm, &wrong_kind);
+        uplink.push_mic(MicBody::Fixture, &wrong_kind); // no bench marker on the test host
+        uplink.push_mic(MicBody::HostEld, &tag[..3]);
+        uplink.push_mic(MicBody::HostEld, &tag);
+        let mut oversized = vec![0; 4 + ocbm_proto::HOST_ELD_MAX_AU + 1];
+        oversized[..4].copy_from_slice(&tag);
+        uplink.push_mic(MicBody::HostEld, &oversized);
+        let stale = next_host_eld_generation();
+        assert_ne!(stale, generation);
+        let mut data = stale.to_le_bytes().to_vec();
+        data.push(0xff);
+        uplink.push_mic(MicBody::HostEld, &data);
+        assert_eq!((uplink.seq, uplink.ts, uplink.nonce, uplink.sent), (0, 0, 0, 0));
+
+        data[..4].copy_from_slice(&tag);
+        for (sequence, timestamp, raw_byte) in [(0u16, 0u32, 0xa5), (1, 480, 0x5a)] {
+            data[4] = raw_byte;
+            uplink.push_mic(MicBody::HostEld, &data);
+            let mut pkt = [0u8; 64];
+            let len = phone.recv(&mut pkt).unwrap();
+            assert_eq!(&pkt[..2], [0x80, 100]);
+            assert_eq!(&pkt[2..4], sequence.to_be_bytes());
+            assert_eq!(&pkt[4..8], timestamp.to_be_bytes());
+            assert_eq!(crate::stream::decrypt_audio(&key, &pkt[..len]), Some(vec![raw_byte]));
+        }
+        assert_eq!((uplink.seq, uplink.ts, uplink.nonce, uplink.sent), (2, 960, 2, 2));
+    }
+
+    #[test]
+    fn fixture_capture_records_only_successful_synthetic_sends_with_a_size_cap() {
+        let phone = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let dst = phone.local_addr().unwrap();
+        let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let generation = next_host_eld_generation();
+        let mut uplink = UplinkState::new(
+            tx,
+            dst,
+            [7; 32],
+            100,
+            UplinkCodec::HostEld { generation },
+            HOST_ELD_RATE,
+            HOST_ELD_CHANNELS.into(),
+        );
+        let path = std::env::temp_dir().join(format!(
+            "ocbm-mic-fixture-test-{}-{generation}.au",
+            std::process::id()
+        ));
+        uplink.fixture_capture = Some(FixtureCapture::create(&path, 18).unwrap());
+        let mut body = generation.to_le_bytes().to_vec();
+        body.push(0x11);
+        uplink.push_mic(MicBody::HostEld, &body); // ordinary live audio is never recorded
+        body[4] = 0xa5;
+        uplink.push_mic(MicBody::Fixture, &body);
+        uplink.dst = "[::1]:0".parse().unwrap(); // IPv4 socket cannot send to this destination
+        uplink.push_mic(MicBody::Fixture, &body);
+        uplink.dst = dst;
+        body[4] = 0x5a;
+        uplink.push_mic(MicBody::Fixture, &body);
+        uplink.push_mic(MicBody::Fixture, &body); // sent, capture has hit the size cap
+
+        assert_eq!(uplink.sent, 4);
+        drop(uplink);
+        let capture = std::fs::read(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(
+            capture,
+            [
+                1, 0, 0xe0, 0x01, 0, 0, 1, 0, 0xa5, // seq 1, RTP timestamp 480
+                3, 0, 0xa0, 0x05, 0, 0, 1, 0, 0x5a, // seq 3, RTP timestamp 1440
+            ],
+        );
+    }
 
     fn hex(t: &[u8; MIC_TOKEN_LEN]) -> String {
         t.iter().map(|b| format!("{b:02x}")).collect()

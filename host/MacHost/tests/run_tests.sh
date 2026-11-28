@@ -35,6 +35,7 @@ OUT="$(mktemp -d)/ocbm_tests"
 # macos15 minimum: OCBMClient/OCBMAVDecrypt use Synchronization.Mutex (macOS 15+).
 xcrun swiftc \
     -O \
+    -D DEBUG \
     -target "$(uname -m)-apple-macos15" \
     carlink_macOS/App/InputTypes.swift \
     carlink_macOS/App/VehicleConfig.swift \
@@ -47,6 +48,7 @@ xcrun swiftc \
     carlink_macOS/OCBM/OCBMControlRelay.swift \
     carlink_macOS/OCBM/AirPlaySetupSession.swift \
     carlink_macOS/Video/AVCCFastPath.swift \
+    carlink_macOS/Audio/HostEldEncoder.swift \
     carlink_macOS/Audio/MSBCCodec.swift \
     carlink_macOS/Audio/MSBCFramer.swift \
     carlink_macOS/AA/AACapability.swift \

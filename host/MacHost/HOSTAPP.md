@@ -118,6 +118,31 @@ iPhone → box (airplayd fwd-enc) → OCBM CH_VIDEO/CH_ALT_VIDEO/CH_MEDIA_AUDIO/
 > box's type-100 `input` SETUP gate (Siri/telephony), at the box-negotiated rate/channels — and the file is
 > in the Xcode target. `CallManager` and `NowPlayingManager` were retired by DELETION — neither file exists.
 
+> **UPDATE 2026-11-28 — host AAC-ELD microphone encoding.** On an adapter advertising
+> `CAP_MIC_HOST_ELD`, a Mac with a compatible AudioToolbox encoder adds `mic_host_eld: true` to
+> `CT_SUBSCRIBE`. The app checks hardware encoders first and then Apple software. It validates the
+> exact iPhone-compatible configuration (16 kHz mono, 480 samples per frame, 48 kb/s, ASC
+> `f8f03000`) before requesting the mode. On an encoded wireless CarPlay input gate, the app sends
+> one raw access unit per `CH_MIC` frame with the gate generation prepended. The adapter owns RTP
+> packetization and timing. Legacy PCM and HFP mSBC gates continue to use their existing formats.
+> The host spaces USB access units 30 ms apart and holds up to six to absorb capture batching.
+> The host logs the encoder backend, gate generation, queue drops, and USB write timing.
+
+### Inject a known clip on the bench
+
+1. Launch the Debug build with `CARLINK_DEBUG_MIC_WAV` set to the absolute path of a 1–20 second,
+   16 kHz mono PCM16 WAV. Set `CARLINK_CTRL_PORT=8765` to enable the localhost control socket.
+2. With wireless CarPlay active, run `printf 'siri\n' | nc 127.0.0.1 8765`. Each host AAC-ELD
+   microphone gate plays the clip locally through the same encoder and USB pacer used by the live
+   microphone. A gate that does not negotiate host encoding leaves the debug mic idle.
+3. For a host-side comparison, also set `CARLINK_DEBUG_MIC_AU_OUT` at launch to a new absolute path.
+   The app writes repeated `[length u16 LE][raw AAC-ELD access unit]` records for the fixture. The
+   file remains local and contains only encoded fixture audio. The adapter's separate capture, when
+   armed, uses the synthetic flag to distinguish fixture frames.
+
+Use `siri down` and `siri up` on the Debug control socket to send the CarPlay button events
+separately. Send `siri up` after each `siri down` to release the button.
+
 ## Verify — DONE (2026-07-09, live box + iPhone)
 
 Confirmed end-to-end: **CarPlay video renders + media audio plays correctly**, box and app agreeing.

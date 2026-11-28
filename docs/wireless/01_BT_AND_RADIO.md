@@ -31,7 +31,17 @@ The evidence below covers read-only inspection and two fresh wireless CarPlay at
 | CCPA i.MX6UL, Realtek RTL8822CS `024c:c822` | Mainline `rtw88_8822cs` and Realtek H5 over `hci_uart`/`btrtl`, with DT `realtek,rtl8822cs-bt`. The stock image reported Realtek Bluetooth 4.2. | End-to-end verified on stock 3.14.52. Mainline mapping builds and awaits hardware validation. Keep existing settings. [Stock hardware run](#5-hardware-validated-results-rtl8822cs-2026-08-15) · [Mainline mapping](../../baseline/README.md) |
 | CCPA i.MX6UL, Realtek RTL8822BS `024c:b822` | Mainline `rtw88_8822bs` Wi-Fi mapping. This image has no Bluetooth recipe for the part. | Mainline hardware validation pending. [Mainline radio controller](../../baseline/arm-imx6ul/rootfs/usr/sbin/radio) |
 | CCPA i.MX6UL, RTL8733BS, BCM4354/4335/4358, SD8987 | Historical vendor dispatcher candidates. Live Bluetooth identity and current mainline mapping are unverified. Generic extraction rejects unresolved Broadcom and NXP dispatcher commands. | Keep existing support and settings. [Stock dispatcher mapping](../../boards/ccpa-imx6ul/rootfs/script/radio_detect.sh) · [Extraction limits](#6d-what-single-line-extraction-cannot-represent--and-why-that-was-dangerous) |
-| C2Air Allwinner V821 rv32, AIC8800D80 | Controller reports AIC8820 Bluetooth 5.4. Native HCI over H4 on `ttyS1` at 500000 baud with RTS/CTS. AIC lists Wi-Fi 6 capability up to 80 MHz. The stock-derived AP helper uses different settings for 2.4 and 5 GHz. | The stock-derived image verified OCBM transport, MFi relay and Bluetooth discovery. Clean mainline OCBM and effective Wi-Fi 6 AP operation await validation. [C2Air bring-up](../../boards/c2air-v821b/README.md) · [AP helper](../../boards/c2air-v821b/tools/c2air_ap_up.sh) · [AIC datasheet](https://serv.aicsemi.com/redmine/attachments/download/2448/AIC8800D80_Datasheet_v1.0.1.pdf) |
+| C2Air Allwinner V821 rv32, AIC8800D80 | Controller reports AIC8820 Bluetooth 5.4. Native HCI over H4 on `ttyS1` at 500000 baud with RTS/CTS. AIC lists Wi-Fi 6 capability up to 80 MHz. The stock-derived AP helper uses different settings for 2.4 and 5 GHz. | The stock-derived image verified OCBM transport, MFi relay and Bluetooth discovery. Mainline OCBM and macOS wireless CarPlay reached the first video frame. Effective Wi-Fi 6 AP operation under load remains to be measured. [C2Air bring-up](../../boards/c2air-v821b/README.md) · [AP helper](../../boards/c2air-v821b/tools/c2air_ap_up.sh) · [AIC datasheet](https://serv.aicsemi.com/redmine/attachments/download/2448/AIC8800D80_Datasheet_v1.0.1.pdf) |
+
+On 2026-11-28, a C2Air Linux 7.2.13 rescue probe observed SDIO functions
+`c8a1:0082` and `c8a1:0182`. The driver advertised HE for AP mode on both
+bands and HE MCS/NSS capabilities up to 80 MHz. The regulatory state was
+`country 00 / DFS-UNSET`. No AP or phone link was tested. One cold Wi-Fi
+and Bluetooth initialization took 3.87 s, with 0.14 s reported for HCI attach.
+Fast Connectable changed the controller from 2048/18 slots and standard scan
+to 256/18 and interlaced scan. Disabling restored the original values.
+Use a separate C2Air hardware and firmware match before testing that setting
+in OCBM. The IW416 profile remains scoped to its own hardware.
 
 **Live IW416.** The AP was on channel 36 at 5180 MHz and 20 MHz width. `iw phy` exposed
 HT20, HT40 and short guard intervals at both widths. `btmgmt info` listed Fast Connectable,

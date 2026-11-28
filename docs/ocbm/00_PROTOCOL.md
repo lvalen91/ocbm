@@ -227,7 +227,7 @@ box  → host: MODE_ACK { mode, status }               (for MODE_AIRPLAY and MOD
 | `0x05` | `SETTIME` | host→box | `[unix_seconds u64 LE]`; box `settimeofday()`s, then acks `[0x05][unix_seconds u64 LE][status u8]` (`0`=applied, `1`=failed) | (2026-09-03: the macOS client now sends it right after every SUBSCRIBE — until then only the Android client did, and a box that booted unsynced logged every line, read-time and write-time stamped alike, as 2020-01-02)
 | `0x06` | `CT_ETH_START` | host→box | `[iface bytes?]` — box bridges that netdev (default `ncm0`) onto CH_ETH |
 | `0x07` | `CT_ETH_STOP` | host→box | *(empty)* — box tears the raw-frame bridge down |
-| `0x14` | `CT_UPLINK` | box→host | `[state u8][rate u32 LE][ch u8][codec u8]` — mic-uplink gate: `1`=on (iPhone opened a type-100 `input=true` SETUP, or an HFP call opened SCO; app starts capturing at rate/ch), `0`=off (TEARDOWN; app stops). `codec` added 2026-09-04: `0` PCM S16LE (every CarPlay uplink and HFP/CVSD), `4` mSBC — the app returns whole 60 B eSCO packets, not PCM. ON is 8 bytes; **OFF stays the 7-byte all-zero form**, so read `codec` only when `len ≥ 8` and default it to 0 |
+| `0x14` | `CT_UPLINK` | box→host | `[state u8][rate u32 LE][ch u8][codec u8]` — mic-uplink gate: `1`=on (iPhone opened a type-100 `input=true` SETUP, or an HFP call opened SCO; app starts capturing at rate/ch), `0`=off (TEARDOWN; app stops). `codec` added 2026-09-04: `0` PCM S16LE (legacy CarPlay uplink and HFP/CVSD), `4` mSBC — the app returns whole 60 B eSCO packets, not PCM. Legacy ON is 8 bytes. Codec `5` is host AAC-ELD and appends `[samples u16 LE][generation u32 LE]` for a 14-byte ON; **OFF stays the 7-byte all-zero form**, so read `codec` only when `len ≥ 8` and default it to 0 |
 | `0x15` | `CT_PAIRING_CODE` | box→host | `[6 ascii digits \| empty]` — the wireless SSP Numeric-Comparison code to display for the user to match against the iPhone; empty payload = clear/hide | (macOS app, 2026-09-03: rendered one digit per shaded cell in the main-window overlay, grouped n/2 + n/2 with a dash for even lengths ≥ 4, semantic system colours, VoiceOver label; hidden when the payload is empty. The one-line status only carries the instruction.)
 | `0x1C` | `CT_PAIR_CONFIRM` | host→box | `[accept u8]` — the USER'S answer to the `CT_PAIRING_CODE` prompt: `1` = the codes match, pair; `0` = cancel. Any non-zero byte is a yes; a truncated frame reads as **cancel** (an unparseable request must never complete a bond nobody confirmed). SSP Numeric Comparison requires a real yes/no on BOTH devices, so the box no longer auto-accepts: it publishes the code, waits up to **55 s** (inside `pairing_aware_connect`'s 60 s hold), then replies `USER_CONFIRM_REPLY` or `USER_CONFIRM_NEG_REPLY`. ocbmd relays this to btd's control port as `{"cmd":"pair_answer","accept":…}` (127.0.0.1:9115). An answer with no prompt outstanding is ignored. (macOS app, 2026-09-03: **Pair** default/Return and **Cancel**/Escape under the code panel, disabled after one answer until the box clears the code.) See docs/wireless/01_BT_AND_RADIO.md |
 | `0x16` | `CT_RADIO` | host→box | `[0 \| 1]` — `0` = radios off now, `1` = clear the inhibit (the pushed cfg still governs). Any other value is logged and ignored; a fresh `CT_SUBSCRIBE` clears the inhibit **unconditionally**, so a config push always overrides a prior `off`. See the note below before trying to change that |
@@ -588,13 +588,62 @@ answers nothing), a keyframe request (AirPlay mirroring sent one IDR per session
 | `0x0023` | METADATA | box→host: session metadata, **plaintext** (box seam `:9004`; `[u32 BE "META"][u32 BE len][marker][payload]` v2 — the magic lets the host resync after a truncated frame, audit Fix #17 — with `META_CMD 0x01` / `META_JSON 0x02` / `META_ARTWORK 0x03` / `META_CORNERMASK 0x04` `[u32 BE display_width_px][PNG]`, iOS's own `topLeftCornerMask`, docs/carplay/06_AV_PIPELINE.md) | projection |
 | `0x0024` | ALT_VIDEO | box→host: the ALT / navigation (instrument-cluster) screen stream, decoded host-side on a **dedicated** decoder (box seam `:9005`) | projection |
 | `0x0030` | INPUT | host→box: **binary `INPUT_*` sub-frames** — `INPUT_TOUCH 0x01` (normalized u16 coords) / `INPUT_KEYFRAME 0x02` / `INPUT_MEDIA_BTN 0x03` (Consumer-Control HID uid 2) / `INPUT_COMMAND 0x04` / `INPUT_NAV 0x05` (D-Pad HID uid 3, `NAV_*`) / `INPUT_KEYFRAME_ALT 0x06` (re-IDRs the ALT/cluster stream **specifically**; a bare `INPUT_KEYFRAME` only re-IDRs main) / `INPUT_KNOB 0x07` (Knob HID uid 4) / `INPUT_TELEPHONY 0x08` (Telephony HID). `INPUT_COMMAND`'s payload is the `CMD_*` set — `CMD_REQUEST_UI 0x01`, `CMD_REQUEST_SIRI 0x02` *(deprecated, iOS ignores it)*, `CMD_SIRI_DOWN 0x03` / `CMD_SIRI_UP 0x04`, `CMD_NAV_START 0x05` / `CMD_NAV_STOP 0x06` / `CMD_NAV_CARD 0x07` / `CMD_NAV_APP 0x0A`, `CMD_LIMITED_UI_ON 0x08` / `CMD_LIMITED_UI_OFF 0x09`, `CMD_NAV_APPEARANCE 0x0B`, `CMD_NAV_ZOOM_IN 0x0C` / `CMD_NAV_ZOOM_OUT 0x0D`, `CMD_UI_APPEARANCE 0x0E` / `CMD_MAP_APPEARANCE 0x0F` / `CMD_NIGHT_MODE 0x10`, `CMD_VIEW_AREA 0x11` (`[cmd][index]` → `updateViewArea` for the MAIN display, refused if `/info` never declared the index; 2026-09-07). ocbmd relays every sub-frame opaquely to carplayd; carplayd taps the iPhone HID devices for touch/media/nav/knob/telephony, dispatches `INPUT_COMMAND` as an AirPlay `/command`, and turns `INPUT_KEYFRAME` / `INPUT_KEYFRAME_ALT` into a `forceKeyFrame` on the event channel (main / `VideoStream.Alt1`). Constants are authoritative in `crates/ocbm-proto/src/lib.rs` | all |
-| `0x0031` | MIC | host→box: mic-uplink PCM (S16LE at the CT_UPLINK-negotiated rate/ch); ocbmd relays to carplayd's mic-ingest seam → RTP uplink to the iPhone | projection |
+| `0x0031` | MIC | host→box: mic uplink in the CT_UPLINK-negotiated format; ocbmd relays to carplayd's mic-ingest seam → RTP uplink to the iPhone | projection |
 | `0x0040` | MGMT | box management, request/response (the app's adapter/management tab): host→box `MGMT_GET_INFO 0x01` / `MGMT_REBOOT 0x02` / `MGMT_FORGET_ALL 0x03` / `MGMT_FORGET_DEVICE 0x04` / `MGMT_RESTART_WIRELESS 0x05` / `MGMT_ENTER_NCM 0x06` (added 2026-09-03: box arms the persistent `/script/ncm_only` flag, drops any `/script/ocbm_trial` dead-man, ACKs, reboots into NCM maintenance mode; sticky — return over ssh with `rm /script/ncm_only; reboot`. Reachable from the app's adapter/management tab (confirmed) and from `open -a <carlink_macOS.app> carlink://box/enter-ncm` while the app holds the USB interface (the `-a` form is required for a bundle in a build directory: LaunchServices does not bind the `carlink` scheme for it, so a bare `open carlink://…` fails with kLSApplicationNotFoundErr)); box→host `MGMT_INFO 0x81` / `MGMT_ACK 0x82` | all |
 | `0x0041` | RTSP | box↔host: the **app-driven SETUP relay** (box seam `:9106`, `receiver::relay`). ocbmd is a dumb byte pipe; the endpoint framing is `[u32 BE "RTSP"][u32 BE len][msg]` (len ≤ 512 KiB, magic-resync) carrying the `RS_*` messages below. Rides **out_hi** with the control plane (timing-critical pair/SETUP/RECORD phase) | projection |
 | `0x0042` | LOG | **box→host only:** the box's own logs, streamed live. Payload = one or more back-to-back entries, `[source u8][flags u8][seq u16 LE][unix_ms u64 LE][len u16 LE][text]`, packed up to a 4096 B payload per frame. Off until the host sends `CT_LOG_CTL`. See below | all |
 | `0x00FF` | ECHO | benchmark echo / CT_SRC flood target | all |
 | `0x0FFF` | DISCARD | box parses + drops silently (uplink benchmark sink) | all |
 | `0xF000–0xFFFF` | reserved: **experimental / vendor** | — | — |
+
+### Host-encoded wireless CarPlay microphone uplink (C2Air trial)
+
+For box-owned wireless CarPlay, move AAC-ELD encoding to the host and keep the
+iPhone-facing RTP, encryption, and socket state on the box. Keep the existing
+PCM `CH_MIC` contract as the compatibility path. Wired PCM and Android Auto
+HFP keep their existing formats.
+
+The C2Air trial advertises `CAP_MIC_HOST_ELD` (`0x00000100`) when
+enabled by the board launcher. A host that verifies an encoder opts in with
+the top-level `mic_host_eld: true` subscription setting. The box selects it
+for negotiated wireless type-100 AAC-ELD at 16 kHz mono and requests 480
+samples per access unit. The Mac probes hardware and then software for that
+exact profile, including 48 kbps and the no-SBR AudioSpecificConfig
+`f8 f0 30 00`. The tested Mac exposed Apple's software encoder.
+
+Each encoded `CH_MIC` payload is a nonzero generation as a little-endian
+`u32` followed by one raw AAC-ELD access unit of 1–1024 bytes. The box
+checks the generation against the active encoded gate and advances the
+iPhone-facing RTP timestamp by 480 samples per unit. Encoded frames carry
+flag `0x10`. Debug fixture frames also carry `0x20`. These flags prevent
+queued encoded data from entering a legacy PCM or mSBC gate.
+
+On 2026-11-28, the Mac sent a synthetic weather question to the C2Air at a
+nominal 30 ms cadence. The host and box captures contained 63 identical AAC-ELD
+access units in order, with no sequence or timestamp gaps. Decoded audio
+correlated 0.99975 with the input after aligning 15 ms of codec delay. Siri
+spoke the weather. After the Enhanced Siri experiment was rolled back, the
+rebuilt `carplayd` and `ocbmd` matched the restored C2Air binaries byte
+for byte. The repeat run again carried all 63 access units unchanged,
+with zero RTP sequence or timestamp discontinuities. CarPlay returned
+to live microphone mode on the existing pairing. The fixture bypassed
+live capture and conversion. Live microphone clarity remains unverified.
+
+Verify Siri and calls on C2Air before enabling the new path on CCPA.
+Compare first mic packet, gaps, voice latency and box CPU. Cover permission
+denial, teardown and reconnect, and independently verify old hosts and
+boxes with the legacy contract.
+
+`gm_ccpa` already runs its CarPlay receiver and AAC-ELD encoder on the head
+unit through JNI. Its local PCM seam can remain in place. Keep the encoder
+behavior and test vectors shared where practical. See
+[GM microphone uplink](../../host/gm_ccpa/docs/13_AUDIO_ROUTING.md#4-microphone-uplink).
+
+Rollout order is the C2Air with the macOS host, then the updated i.MX6ULL
+CCPA, then the second CCPA after bringing its base overlay up to date. Keep
+hardware MFi selected for the first mic tests so the signer comparison
+does not change the pairing conditions. Test on the first CCPA with the
+legacy PCM path before enabling the host encoder there.
 
 ### Proposed MGMT verbs — NOT assigned (2026-09-25)
 

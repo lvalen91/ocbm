@@ -7,6 +7,7 @@ publish = false
 [dependencies]
 # rv32 (C2Air/V821) has no 64-bit atomics: no AtomicU64/AtomicI64 in core. Same API, const-new.
 portable-atomic = "1"
+ocbm-proto = { path = "../../ocbm-proto", optional = true }
 pairing = { path = "../pairing" }
 rtsp = { path = "../rtsp" }
 mfi = { path = "../mfi" }
@@ -59,7 +60,7 @@ serde_yaml = "0.9"
 # default-on and `build.sh` cross-builds armv7 with FDK_AAC_PREFIX defaulted; the gate is for builds
 # with no fdk-aac prefix available at all (build.sh's "skip carplayd" branch).
 default = ["mic-uplink", "local-mfi"]
-mic-uplink = []
+mic-uplink = ["dep:ocbm-proto"]
 # Direct MFi chip access over /dev/i2c-1. ON for box targets, OFF for the Android app. Consumers that
 # set `default-features = false` must opt back in explicitly — `box/carplayd` does.
 local-mfi = ["dep:mfi-i2c-local"]

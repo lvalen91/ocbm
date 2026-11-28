@@ -231,6 +231,52 @@ enum OCBM {
     static let capFile: UInt32 = 0x0000_0010
     static let capEth: UInt32 = 0x0000_0020
     static let capMfiTestSigner: UInt32 = 0x0000_0080
+    static let capMicHostEld: UInt32 = 0x0000_0100
+
+    static let uplinkCodecHostEld: UInt8 = 5
+    static let micFlagHostEld: UInt8 = 0x10
+    static let micFlagSynthetic: UInt8 = 0x20
+    static let hostEldRate: UInt32 = 16_000
+    static let hostEldChannels: UInt8 = 1
+    static let hostEldFrameSamples: UInt16 = 480
+    static let hostEldMaxAu: Int = 1024
+
+    struct MicUplinkGate: Equatable, Sendable {
+        let rate: UInt32
+        let channels: UInt8
+        let codec: UInt8
+        let generation: UInt32?
+    }
+
+    static func micUplinkGate(_ payload: [UInt8], hostEld: Bool) -> MicUplinkGate? {
+        guard payload.count >= 7, payload[0] == ctUplink, payload[1] == 1 else { return nil }
+        let rate = readLE32(payload, 2)
+        let channels = payload[6]
+        let codec = payload.count >= 8 ? payload[7] : seamCodecPcm
+        // The legacy modes capture at standard CarPlay or Bluetooth voice formats.
+        guard (8_000...48_000).contains(rate), (1...2).contains(channels) else { return nil }
+        switch codec {
+        case seamCodecPcm, seamCodecMsbc:
+            guard payload.count <= 8 else { return nil }
+            return MicUplinkGate(rate: rate, channels: channels, codec: codec, generation: nil)
+        case uplinkCodecHostEld:
+            guard hostEld, payload.count == 14, rate == hostEldRate, channels == hostEldChannels,
+                  readLE16(payload, 8) == hostEldFrameSamples else { return nil }
+            let generation = readLE32(payload, 10)
+            guard generation != 0 else { return nil }
+            return MicUplinkGate(rate: rate, channels: channels, codec: codec, generation: generation)
+        default:
+            return nil
+        }
+    }
+
+    static func micHostEldPayload(_ au: Data, generation: UInt32) -> [UInt8]? {
+        guard generation != 0, (1...hostEldMaxAu).contains(au.count) else { return nil }
+        var payload = [UInt8](repeating: 0, count: 4)
+        writeLE32(&payload, 0, generation)
+        payload.append(contentsOf: au)
+        return payload
+    }
 
     // CT_HELLO_ACK bundle tail (2026-11-11): bytes 7..39 = the box's bundle content_id (sha256, zero when it
     // has none), byte 39 = bundle state. A box older than the tail sends 7 bytes: read it only when

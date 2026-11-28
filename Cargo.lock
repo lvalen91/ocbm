@@ -789,6 +789,7 @@ dependencies = [
  "hkdf",
  "mfi",
  "mfi-i2c-local",
+ "ocbm-proto",
  "pairing",
  "plist",
  "portable-atomic",

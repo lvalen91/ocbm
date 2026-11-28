@@ -720,9 +720,10 @@ fn clear_levers() {
 /// is in effect). The app-driven-SETUP relay echoes it in RS_OPEN so the host can verify THIS
 /// connection's `/info` was built from the config it pushed at SUBSCRIBE — a mismatch means the box
 /// is serving a stale/different config and the host should echo the local response verbatim.
-fn load_device_config() -> (DeviceConfig, u32) {
+fn load_device_config() -> (DeviceConfig, u32, bool) {
     let base = base_device_config();
     let mut cfg_crc: u32 = 0;
+    let mut mic_host_eld = false;
     // Bound the host-pushed YAML before parsing (audit R6): serde_yaml is a recursive-descent parser, so
     // a pathologically large / deeply-nested config could drive it into a stack-overflow-abort. A real
     // VehicleConfig is a few KB; anything past this cap is refused (fall back to base). The cap and the
@@ -755,6 +756,7 @@ fn load_device_config() -> (DeviceConfig, u32) {
     levers::SubordinateLevers::to_arm(&read, bench).arm();
     let dev = match read {
         PushedCfgRead::Parsed { vc, bytes } => {
+            mic_host_eld = box_common::mic_host_eld::requested(&bytes);
             let dev = vc.apply(base);
             // HEVC lever (user directive 2026-07-12): the receiver's two box-side gates
             // (`hevcInfo` in /info + `enabledFeatures:["hevc"]` in SETUP phase 1) both read
@@ -933,7 +935,7 @@ fn load_device_config() -> (DeviceConfig, u32) {
     // the :9110 HID seam only — `receiver::uplink`'s :9112 control socket never carried a live touch
     // sender and its dead copy of this geometry was removed.
     *plock(&DISPLAY_WH) = (dev.display_width as u16, dev.display_height as u16);
-    (dev, cfg_crc)
+    (dev, cfg_crc, mic_host_eld)
 }
 
 /// HID-input ingest (task #20): a process-lifetime local listener that ocbmd relays CH_INPUT sub-frames
@@ -1561,7 +1563,7 @@ fn run_pairing_server() -> io::Result<()> {
         // built-in default when idle). Per-connection so a SUBSCRIBE-pushed config lands on the next
         // session — the reconnect-consumed class the resolution lever lives in (docs/carplay/06_AV_PIPELINE.md / docs/carplay/04_CAPABILITIES_AND_CONFIG.md).
         // cfg_crc identifies the loaded YAML for the SETUP relay's RS_OPEN (0 = built-in default).
-        let (dev, cfg_crc) = load_device_config();
+        let (dev, cfg_crc, mic_host_eld) = load_device_config();
         let info = build_info(&dev);
         // 30 s read-timeout = quiet-but-live backstop (resilience #3). TCP keepalive 3/3/3 = fast
         // dead-transport detect (~12 s, resilience #2 / Apple 3/3/3) — arm both; they are independent.
@@ -1605,6 +1607,10 @@ fn run_pairing_server() -> io::Result<()> {
         // RS_OPEN reports the transport to the host in flags bit0, so the host can tell them apart.
         // The peer addr is already set on `av`; RemoteSession reads it from inner for its RS_OPEN ctx.
         let wireless = peer_is_wireless(&stream);
+        if wireless && mic_host_eld && box_common::mic_host_eld::supported() {
+            av.set_mic_host_eld(true);
+            eprintln!("[carplayd] host-encoded AAC-ELD microphone enabled for this connection");
+        }
         let session: Box<dyn receiver::session::SessionDelegate> =
             if levers::appsetup() && receiver::relay::seam_up() {
                 eprintln!(

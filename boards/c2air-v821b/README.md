@@ -10,12 +10,99 @@ Board-specific material for the **C2Air**, a second adapter unrelated to the CPC
 > Nothing here is cross-flashable with the CCPA. Different SoC, different instruction set.
 
 > [!NOTE]
-> Historical. This document describes the stock-firmware-based C2Air unit as of 2026-08 (kernel
-> 5.4.220, ADB over functionfs, OCBM run on 2026-08-17). The current C2Air baseline (clean LIVI-derived
-> Linux 7.2.x image, NCM control channel, FEL recovery) lives in the C2Air research repo
-> (outside this repo; its `README.md` and `docs/hardware.md`). OCBM has
-> not been run on that new baseline. The C2Air MFi chip is 3.x (device version 0x07, 64-byte ECDSA
-> signature), not the CCPA's 2.0C (128-byte RSA); the bus and address (`/dev/i2c-1 @0x11`) match.
+> The lower sections document the stock-derived Linux 5.4.220 port from August
+> 2026. The mainline product boot and macOS validation are described below.
+> The Linux 7.2.x kernel, NCM rescue, and FEL recovery are maintained in the
+> separate C2Air research repo.
+
+### Mainline product boot
+
+The Linux 7.2.13 bench unit boots its JFFS2 product root and launches OCBM
+automatically. The C2Air installer stages the init, maintenance command,
+USB bridge launcher, and radio supervisor without arming boot:
+
+```sh
+sh /path/to/c2air_stage_product.sh /path/to/product-script-directory
+```
+
+The script directory contains the C2Air product and supervisor scripts from
+`tools/`. Install and hash the RV32 archive under `/mnt/root/var/lib/ocbm`
+first. After staging, verify the rootfs prerequisites, write
+`/mnt/root/etc/c2air-release`, sync, and reboot. The initramfs offers a
+two-second UART opportunity to stay in rescue before switching root.
+
+Product boot verifies the bundle in JFFS2, extracts it into RAM under
+`/opt/ocbm`, and exposes USB `1f3a:ace2`. The macOS app and CLI pace large
+OUT writes for this USB identity. The product stays radio-idle until it has
+host presence and a committed configuration. A STOP removes the active
+wireless session.
+
+`ocbm-host ncm 1f3a ace2` enters product maintenance. From UART or the NCM
+shell, use `/sbin/c2air-ocbm-maintenance ocbm && reboot` to return. Both
+directions were verified. The partition table, kernel, and U-Boot were kept.
+
+A fresh iPhone pair on macOS verified hardware MFi 3.0, Bluetooth iAP2,
+Wi-Fi handoff, `RECORD`, first video frame, and media audio format negotiation.
+This RV32 build has no AAC-ELD microphone uplink. Standalone AirPlay is outside
+this validated product profile.
+
+Seven USB `CH_MFI` requests of each type on the same box measured median
+certificate/sign round trips of 18.86/286.02 ms for hardware and
+10.94/27.48 ms for the locally provisioned RV32 AuthV3 signer. Both returned
+64-byte signatures for 32-byte challenges. The software signer also reached
+Bluetooth iAP2 authentication, `RECORD`, and first video on a bonded
+reconnect. These observations do not establish a first-frame speedup.
+macOS had already authorized microphone access, but the RV32 build lacks the
+wireless AAC-ELD encoder needed to test microphone uplink.
+
+### Mainline bench preflight
+
+On 2026-11-28, the connected C2Air identified as `carlinkit,c2air` and
+`allwinner,sun300i-v821b`, running Linux 7.2.13 in the rescue initramfs.
+NCM and the rescue shell were already working. UART at 115200 8N1 also
+returned a root shell on this kernel. From the PCB edge toward the CPU, the
+UART0 pads are GND, board RX (PL5), and board TX (PL4). Cross RX and TX to a
+3.3 V TTL adapter and connect ground.
+
+The mounted JFFS2 is a radio test rootfs. Its AIC8800 modules and firmware
+are present, and the radio was idle. The rescue `usb-mode ocbm` currently
+launches `ffs-desc`, which only supplies test descriptors. A current RV32
+hard-float build succeeded for the shared OCBM daemons, C2Air Bluetooth
+attach helper, and the FunctionFS-to-accessory bridge. Before writing a boot
+integration, stage those binaries in RAM, wire the bridge to the gadget and
+verify host enumeration and `HELLO_ACK`. Then hook the C2Air radio helpers
+into configured session startup and validate hardware MFi 3.x and wireless
+operation. Keep rescue NCM and UART available for recovery. No boot or flash
+changes were made during this preflight.
+
+The I²C coprocessor at `/dev/i2c-1` address `0x11` returned `07 01 03 00`
+from registers `0x00` through `0x03`, confirming MFi authentication protocol
+3.0 on this unit. See the [live radio capability probe](../../docs/wireless/01_BT_AND_RADIO.md).
+
+### Installed rescue-mode OCBM trial
+
+The 7.2.13 test rootfs now holds a checksum-verified RV32 bundle at
+`/mnt/root/var/lib/ocbm/overlay.tgz` as seen from rescue. It uses about
+2.6 MiB of JFFS2 space. The partition map and rescue boot default are unchanged.
+Start a trial from UART or the NCM shell:
+
+```sh
+sh /mnt/root/var/lib/ocbm/start-trial
+```
+
+The launcher verifies and extracts into RAM. The trial switches to the OCBM
+USB interface for 100 seconds and then restores NCM. A reboot back into rescue
+and a trial started from the stored bundle verified `HELLO_ACK`, a 608-byte
+hardware MFi certificate, and a 64-byte signature. This launcher exercises the
+USB control plane and hardware MFi from rescue.
+
+The macOS host app recognized the trial accessory and received `HELLO_ACK`.
+Its 36,312-byte subscription did not commit. A CLI probe reproduced the
+failure with a synthetic configuration of the same size and got
+`HOST_PRESENT` with 16 bytes. The FunctionFS bridge observed only part of
+the large transfer at both 512-byte and 4096-byte OUT reads. Increasing the
+request size is not a verified fix. Validate large host-to-device frames
+before integrating the radio supervisor.
 
 ## The headline: OCBM needs almost no C2Air-specific Rust
 

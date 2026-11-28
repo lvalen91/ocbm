@@ -595,7 +595,9 @@ struct Daemon {
     /// consuming mic audio, and without this the app kept a hot mic for 45 min after a hangup
     /// (measured 2026-09-04, first live HFP calls).
     mic_uplink_on: bool,
-    mic_fwd: u64,    // count of mic PCM chunks relayed (observability)
+    mic_host_eld_supported: bool,
+    mic_host_eld_generation: Option<u32>,
+    mic_fwd: u64, // count of mic chunks relayed (observability)
     // Bidirectional connection to carplayd's SETUP-relay seam (CH_RTSP ↔ :9106). EAGER while a host
     // is subscribed (see ensure_rtsp_seam) — the relay's RS_OPEN fires at pair-verify, BEFORE any
     // host→box bytes could lazily trigger a connect.
@@ -2358,6 +2360,7 @@ impl Daemon {
         self.mic_sock = None;
         self.mic_rx.clear();
         self.mic_uplink_on = false; // the host that was gated ON is the one leaving
+        self.mic_host_eld_generation = None;
         self.input_sock = None;
         // Stop streaming the log and drop what was buffered for a host that is no longer there.
         // The file itself keeps being capped — log_tick runs unsubscribed for exactly that reason.
@@ -3469,16 +3472,25 @@ impl Daemon {
         }
     }
 
-    fn forward_mic(&mut self, pl: &[u8]) {
+    fn forward_mic(&mut self, flags: u8, pl: &[u8]) {
         if pl.is_empty() || pl.len() > (1 << 20) {
             return; // matches the receiver's mic-line cap (1 MiB); a bogus huge frame is dropped
         }
+        let eld = flags & p::MIC_FLAG_HOST_ELD != 0;
+        let fixture = flags & p::MIC_FLAG_SYNTHETIC != 0;
+        let seam_verb = match self.mic_host_eld_generation {
+            Some(generation) if eld && p::host_eld_access_unit(pl, generation).is_some() => {
+                if fixture { "mic-test" } else { "mic-eld" }
+            }
+            None if !eld && !fixture => "mic",
+            _ => return,
+        };
         self.ensure_mic_seam();
         if self.mic_sock.is_none() {
             return; // carplayd not listening (idle / no session) — nothing to do
         }
-        let mut buf = Vec::with_capacity(16 + pl.len());
-        buf.extend_from_slice(format!("mic {}\n", pl.len()).as_bytes());
+        let mut buf = Vec::with_capacity(24 + pl.len());
+        buf.extend_from_slice(format!("{seam_verb} {}\n", pl.len()).as_bytes());
         buf.extend_from_slice(pl);
         let ok = self
             .mic_sock
@@ -3490,7 +3502,7 @@ impl Daemon {
             self.mic_fwd = self.mic_fwd.wrapping_add(1);
             if self.mic_fwd == 1 || self.mic_fwd.is_multiple_of(200) {
                 eprintln!(
-                    "[ocbmd] mic: forwarded {} PCM chunks ({} B last)",
+                    "[ocbmd] mic: forwarded {} chunks ({} B last)",
                     self.mic_fwd,
                     pl.len()
                 );
@@ -3511,6 +3523,7 @@ impl Daemon {
             &[p::CT_UPLINK, 0, 0, 0, 0, 0, 0],
         );
         self.mic_uplink_on = false;
+        self.mic_host_eld_generation = None;
     }
 
     /// Forget the mic seam socket (`ensure_mic_seam` reconnects on the next tick) and, if the host was
@@ -3568,27 +3581,58 @@ impl Daemon {
     /// is testable without a socket — the payload the host sees is the whole contract here.
     fn on_mic_backchannel_line(&mut self, line: &str) {
         if let Some(rest) = line.strip_prefix("uplink on") {
-            // `uplink on <rate> <ch> [codec]` — default 16 kHz mono if the fields are missing or
-            // garbled. The fourth token is OPTIONAL and additive (added 2026-09-04 for HFP
-            // wideband): carplayd never sends it and CVSD/HFP does not either, so its absence must
-            // keep meaning PCM rather than becoming a parse failure that gates the mic off.
+            // Preserve the legacy default for missing/invalid PCM or mSBC fields. Host AAC-ELD
+            // requires every field, since the host needs the exact encoder format and generation.
             let mut it = rest.split_whitespace();
-            let rate: u32 = it.next().and_then(|s| s.parse().ok()).unwrap_or(16000);
-            let ch: u8 = it.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-            // An UNKNOWN fourth token is PCM, not a guess: a host told "codec 0" plays what it
-            // captures, while a host told some codec it does not have would stop capturing.
-            let codec: u8 = match it.next() {
+            let rate: Option<u32> = it.next().and_then(|s| s.parse().ok());
+            let ch: Option<u8> = it.next().and_then(|s| s.parse().ok());
+            let codec = it.next();
+            let eld = if codec == Some("eld") {
+                let samples = it.next().and_then(|s| s.parse::<u16>().ok());
+                let generation = it.next().and_then(|s| s.parse::<u32>().ok());
+                let valid = self.mic_host_eld_supported
+                    && box_common::mic_host_eld::requested(&self.cfg)
+                    && rate == Some(p::HOST_ELD_RATE)
+                    && ch == Some(p::HOST_ELD_CHANNELS)
+                    && samples == Some(p::HOST_ELD_FRAME_SAMPLES)
+                    && it.next().is_none();
+                match generation {
+                    Some(generation) if valid && generation != 0 => Some(generation),
+                    _ => {
+                        if self.mic_uplink_on {
+                            self.send_uplink_off();
+                        }
+                        eprintln!("[ocbmd] mic: rejected unnegotiated or invalid host AAC-ELD gate");
+                        return;
+                    }
+                }
+            } else {
+                None
+            };
+            let rate = rate.unwrap_or(16_000);
+            let ch = ch.unwrap_or(1);
+            let codec = match codec {
+                Some("eld") => p::UPLINK_CODEC_HOST_ELD,
                 Some("msbc") => p::SEAM_CODEC_MSBC,
                 _ => 0,
             };
-            let mut pl = Vec::with_capacity(8);
+            let mut pl = Vec::with_capacity(if eld.is_some() { 14 } else { 8 });
             pl.push(p::CT_UPLINK);
             pl.push(1); // on
             pl.extend_from_slice(&rate.to_le_bytes());
             pl.push(ch);
             pl.push(codec);
+            if let Some(generation) = eld {
+                pl.extend_from_slice(&p::HOST_ELD_FRAME_SAMPLES.to_le_bytes());
+                pl.extend_from_slice(&generation.to_le_bytes());
+                eprintln!(
+                    "[ocbmd] mic: host AAC-ELD gate samples={} generation={generation}",
+                    p::HOST_ELD_FRAME_SAMPLES
+                );
+            }
             self.send(p::CH_CTRL, p::F_SOM | p::F_EOM, &pl);
             self.mic_uplink_on = true;
+            self.mic_host_eld_generation = eld;
             eprintln!("[ocbmd] mic: uplink ON {rate}Hz {ch}ch codec {codec} -> host");
         } else if line == "uplink off" {
             self.send_uplink_off();
@@ -4036,6 +4080,9 @@ impl Daemon {
                     if airplay_supported() {
                         caps |= p::CAP_AIRPLAY;
                     }
+                    if self.mic_host_eld_supported {
+                        caps |= p::CAP_MIC_HOST_ELD;
+                    }
                     // Unconditional: everything above logs only CHANGES, so a host reattaching with
                     // the same nonce and label — the ordinary case, and the one a "why is there no
                     // HELLO in the log" investigation starts from — left no trace at all.
@@ -4205,6 +4252,10 @@ impl Daemon {
                     let cfg_available_changed = self.cfg.is_empty() != pl[1..].is_empty();
                     let test_signer = box_common::mfi_test_signer::requested(&pl[1..]);
                     let mfi_changed = test_signer != box_common::mfi_test_signer::requested(&self.cfg);
+                    let mic_host_eld = self.mic_host_eld_supported
+                        && box_common::mic_host_eld::requested(&pl[1..]);
+                    let mic_host_eld_changed = self.mic_host_eld_supported
+                        && mic_host_eld != box_common::mic_host_eld::requested(&self.cfg);
                     // host receiver active: record its ephemeral config, stamp liveness, go present
                     self.subscribed = true;
                     self.last_hb = Some(Instant::now());
@@ -4250,6 +4301,12 @@ impl Daemon {
                                            // to a box already owned by AA (or CarPlay) must learn
                                            // which engine to run without waiting for a re-arm.
                     self.cfg = pl[1..].to_vec();
+                    if self.mic_host_eld_supported {
+                        eprintln!("[ocbmd] host requested AAC-ELD microphone encoding: {mic_host_eld}");
+                    }
+                    if mic_host_eld_changed && self.mic_host_eld_generation.is_some() {
+                        self.drop_mic_seam("host AAC-ELD microphone selection changed");
+                    }
                     if cfg_changed {
                         if test_signer {
                             let path = box_common::mfi_test_signer::BOX_SIGNER_PATH;
@@ -4286,7 +4343,7 @@ impl Daemon {
                         "[ocbmd] session: SUBSCRIBE ({} B config, cfg_changed={cfg_changed} replaced={replaced})",
                         self.cfg.len()
                     );
-                    if replaced || (self.present && (mfi_changed || cfg_available_changed)) {
+                    if replaced || (self.present && (mfi_changed || cfg_available_changed || mic_host_eld_changed)) {
                         // A REPLACEMENT host whose predecessor died without CT_STOP: presence never
                         // dropped, so it owes the teardown+re-arm CT_STOP would have done. carplayd
                         // re-establishes on the GONE->PRESENT edge. Silently, though — see
@@ -4442,7 +4499,7 @@ impl Daemon {
                 }
             }
             p::CH_INPUT => self.forward_input(pl), // HID input host -> carplayd -> iPhone (task #20)
-            p::CH_MIC => self.forward_mic(pl), // mic PCM host -> carplayd -> iPhone (type-100 uplink)
+            p::CH_MIC => self.forward_mic(flags, pl), // mic audio host -> carplayd/btd -> iPhone
             p::CH_RTSP => self.forward_rtsp(pl), // SETUP-relay bytes host -> carplayd (RS_RESP/RS_ERR)
             p::CH_MGMT => self.handle_mgmt(pl), // box management (the app's adapter/management tab)
             _ => {}
@@ -4684,6 +4741,8 @@ fn main() {
         mic_sock: None,
         mic_rx: Vec::new(),
         mic_uplink_on: false,
+        mic_host_eld_supported: box_common::mic_host_eld::supported(),
+        mic_host_eld_generation: None,
         mic_fwd: 0,
         rtsp_sock: None,
         phone_state: None,
@@ -5226,7 +5285,9 @@ mod tests {
             input_dropped: 0,
             mic_sock: None,
             mic_rx: Vec::new(),
-        mic_uplink_on: false,
+            mic_uplink_on: false,
+            mic_host_eld_supported: false,
+            mic_host_eld_generation: None,
             mic_fwd: 0,
             rtsp_sock: None,
             phone_state: None,
@@ -5302,6 +5363,69 @@ mod tests {
         assert_eq!(uplink_payload("uplink on 16000 1 lc3")[7], 0);
         assert_eq!(uplink_payload("uplink on 16000 1 MSBC")[7], 0, "the token is lowercase on the wire");
         assert_eq!(uplink_payload("uplink on 16000 1 msbc extra")[7], p::SEAM_CODEC_MSBC);
+    }
+
+    #[test]
+    fn host_eld_gate_requires_product_and_host_opt_in_and_a_complete_format() {
+        let mut d = td();
+        let line = "uplink on 16000 1 eld 480 305419896";
+        d.on_mic_backchannel_line(line);
+        assert!(sent(&mut d).is_empty());
+        d.mic_host_eld_supported = true;
+        d.on_mic_backchannel_line(line);
+        assert!(sent(&mut d).is_empty());
+        d.cfg = b"mic_host_eld: true\n".to_vec();
+        for invalid in [
+            "uplink on word 1 eld 480 1",
+            "uplink on 24000 1 eld 480 1",
+            "uplink on 16000 2 eld 480 1",
+            "uplink on 16000 1 eld 512 1",
+            "uplink on 16000 1 eld 480",
+            "uplink on 16000 1 eld 480 0",
+            "uplink on 16000 1 eld 480 1 extra",
+        ] {
+            d.on_mic_backchannel_line(invalid);
+            assert!(sent(&mut d).is_empty(), "{invalid}");
+        }
+        d.on_mic_backchannel_line(line);
+        let out = sent(&mut d);
+        assert_eq!(out.len(), 1);
+        assert_eq!(
+            out[0].2,
+            [p::CT_UPLINK, 1, 0x80, 0x3e, 0, 0, 1, 5, 0xe0, 1, 0x78, 0x56, 0x34, 0x12],
+        );
+        assert_eq!(d.mic_host_eld_generation, Some(0x1234_5678));
+        d.on_mic_backchannel_line("uplink off");
+        assert!(d.mic_host_eld_generation.is_none());
+    }
+
+    #[test]
+    fn host_eld_only_relays_current_bounded_access_units() {
+        let mut d = td();
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        d.mic_sock = Some(TcpStream::connect(listener.local_addr().unwrap()).unwrap());
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(1))).unwrap();
+        let eld = p::MIC_FLAG_HOST_ELD;
+        let fixture = p::MIC_FLAG_SYNTHETIC;
+        let valid = [2, 0, 0, 0, 0xa5];
+        d.forward_mic(eld, &valid); // old ELD unit after the gate switched to PCM/OFF
+        d.forward_mic(fixture, &valid); // incomplete fixture flags under PCM/OFF
+        d.mic_host_eld_generation = Some(2);
+        d.forward_mic(0, &valid); // legacy PCM with a coincidentally matching tag
+        d.forward_mic(eld, &[1, 0, 0, 0, 99]);
+        d.forward_mic(eld, &[2, 0, 0, 0]);
+        let mut oversized = vec![0u8; 4 + p::HOST_ELD_MAX_AU + 1];
+        oversized[0] = 2;
+        d.forward_mic(eld, &oversized);
+        assert_eq!(d.mic_fwd, 0);
+        d.forward_mic(eld, &valid);
+        d.forward_mic(eld | fixture, &valid);
+        assert_eq!(d.mic_fwd, 2);
+        let expected = b"mic-eld 5\n\x02\0\0\0\xa5mic-test 5\n\x02\0\0\0\xa5";
+        let mut body = [0u8; 31];
+        peer.read_exact(&mut body).unwrap();
+        assert_eq!(&body, expected);
     }
 
     /// OFF stays the seven-byte all-zero form byte-identically. It is the edge that STOPS a

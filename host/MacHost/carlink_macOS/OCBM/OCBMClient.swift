@@ -111,13 +111,62 @@ final class OCBMClient: @unchecked Sendable {
     private var _onIpData: ((UInt16, [UInt8]) -> Void)?
     private let ipCallbackLock = NSLock()
 
-    /// Mic-uplink gate (CH_CTRL `ctUplink`): the box raises this when the iPhone opens a type-100
-    /// `input=true` MainAudio SETUP (Siri/telephony) — or an HFP call opens SCO — and lowers it on
-    /// TEARDOWN. `(on, sampleRate, channels, codec)`. The app captures the mic ONLY while on, at the
-    /// box-negotiated format, and ships the result back over `sendMicPCM`. `codec` is 0 for S16LE PCM
-    /// (every CarPlay uplink and HFP narrowband/CVSD) or `OCBM.seamCodecMsbc` for HFP WIDEBAND, where
-    /// the box wants whole 60-byte mSBC eSCO packets rather than PCM. Invoked on the transport read queue.
-    var onUplinkGate: ((Bool, UInt32, UInt8, UInt8) -> Void)?
+    /// The box raises the gate for type-100 input SETUP or SCO and lowers it on teardown.
+    /// The revision lets the main actor discard notifications superseded during its queue hop.
+    var onUplinkGate: (@Sendable (OCBM.MicUplinkGate?, UInt64) -> Void)?
+    var supportsHostMicEld = false
+
+    // AVAudioEngine delivers 100 ms batches (three or four AUs). Allow a full batch
+    // plus two frames of dispatch jitter, with one 30 ms frame of start-up buffering.
+    private static let micEldInterval: DispatchTimeInterval = .milliseconds(30)
+    private static let micEldQueueLimit = 6
+
+    private struct MicEldStats {
+        var sent = 0
+        var failed = 0
+        var overflow = 0
+        var highWater = 0
+        var late = 0
+        var maxLateMs: UInt64 = 0
+        var maxWriteMs: UInt64 = 0
+    }
+
+    private struct MicGateChange {
+        let revision: UInt64
+        let ended: (generation: UInt32, stats: MicEldStats, flushed: Int)?
+    }
+
+    private struct MicEldFrame {
+        let bytes: [UInt8]
+        let flags: UInt8
+    }
+
+    private struct MicUplinkState {
+        var connected = false
+        var acceptsGate = false
+        var hostEld = false
+        var gate: OCBM.MicUplinkGate?
+        var revision: UInt64 = 0
+        var pending: [MicEldFrame] = []
+        var draining = false
+        var nextDeadline: DispatchTime?
+        var reportAfter = DispatchTime.distantFuture
+        var stats = MicEldStats()
+
+        mutating func setGate(_ newGate: OCBM.MicUplinkGate?) -> MicGateChange? {
+            guard gate != newGate else { return nil }
+            let ended = gate?.generation.map { (generation: $0, stats: stats, flushed: pending.count) }
+            gate = newGate
+            revision &+= 1
+            pending.removeAll(keepingCapacity: true)
+            draining = false
+            nextDeadline = nil
+            reportAfter = .now() + .seconds(1)
+            stats = MicEldStats()
+            return MicGateChange(revision: revision, ended: ended)
+        }
+    }
+    private let micUplink = Mutex(MicUplinkState())
 
     /// CH_MIC frames shipped since launch (one per `sendMicPCM` call — MicCapture emits exact 20 ms
     /// frames). Read at 1 Hz by StreamMetricsMonitor for the AVmon `mictx=` rate; an Atomic so the
@@ -213,6 +262,7 @@ final class OCBMClient: @unchecked Sendable {
     // (bit repeatedly on 2026-07-12 after box reboots). All state below is confined to `queue`.
     private var helloAcked = false
     private var mfiTestSignerAvailable = false
+    private var hostMicEldAvailable = false
     private var reportedMfiTestSignerUnavailable = false
     private var connectGeneration = 0
 
@@ -222,11 +272,13 @@ final class OCBMClient: @unchecked Sendable {
         // statement about the box now on the pipe. Before `transport.start()`, so it cannot race the
         // read loop's own write of this value.
         boxBundleBox.withLock { $0 = nil }
+        micUplink.withLock { $0.connected = true }
         transport.start()
         queue.async { [weak self] in
             guard let self else { return }
             self.helloAcked = false
             self.mfiTestSignerAvailable = false
+            self.hostMicEldAvailable = false
             self.reportedMfiTestSignerUnavailable = false
             self.connectGeneration &+= 1
             self.helloLoop(generation: self.connectGeneration, attempt: 0)
@@ -254,6 +306,7 @@ final class OCBMClient: @unchecked Sendable {
     }
 
     func disconnect() {
+        clearMicGate(disconnecting: true)
         // Confine the timer cancel + generation bump + helloAcked reset to `queue` (cancels any
         // in-flight helloLoop and keeps those flags race-free; the heartbeat timer is CREATED on
         // `queue` by startHeartbeat, so it must be cancelled there too — cancelling from the caller
@@ -362,6 +415,7 @@ final class OCBMClient: @unchecked Sendable {
             $0.elementsEqual("mfi_test_signer: true".utf8)
         }
         if testSigner && !mfiTestSignerAvailable {
+            clearMicGate()
             if subscribed {
                 subscribed = false
                 send(channel: OCBM.chCtrl, payload: [OCBM.ctStop])
@@ -377,14 +431,31 @@ final class OCBMClient: @unchecked Sendable {
         reportedMfiTestSignerUnavailable = false
         var p: [UInt8] = [OCBM.ctSubscribe]
         p.append(contentsOf: [UInt8](sessionConfig))
+        let hostEld = hostMicEldAvailable && supportsHostMicEld
+        if hostEld {
+            if p.last != 10 { p.append(10) }
+            p.append(contentsOf: "mic_host_eld: true\n".utf8)
+        }
+        // The read queue can get a gate before the USB write returns.
+        let change = micUplink.withLock { state -> MicGateChange? in
+            guard state.connected else { return nil }
+            state.acceptsGate = true
+            state.hostEld = hostEld
+            if !hostEld && state.gate?.generation != nil {
+                return state.setGate(nil)
+            }
+            return nil
+        }
+        notifyMicGate(nil, change: change)
         let ok = send(channel: OCBM.chCtrl, payload: p)
         // C2: only claim subscribed if the write actually landed. A failed SUBSCRIBE leaves the box
         // uncommanded, so telling the UI/senders we're subscribed would silently swallow every control.
         // When it fails we stay unsubscribed and the 1 Hz heartbeat tick re-sends SUBSCRIBE next second.
         subscribed = ok
+        if !ok { clearMicGate() }
         onSubscriptionState?(ok)
         if ok {
-            log.info("SUBSCRIBE sent (\(self.sessionConfig.count) B config) — commanding box projection")
+            log.info("SUBSCRIBE sent (\(p.count - 1) B config, host AAC-ELD mic: \(hostEld, privacy: .public)) — commanding box projection")
             // The config-in-force check's "pushed" side (2026-09-05): set ONLY when the write landed —
             // a failed SUBSCRIBE pushed nothing, and the check must compare against what the box
             // actually received, including a re-SUBSCRIBE after SEV_HOST_GONE.
@@ -728,6 +799,108 @@ final class OCBMClient: @unchecked Sendable {
 
     // MARK: - Mic uplink
 
+    func isCurrentMicGate(_ revision: UInt64) -> Bool {
+        micUplink.withLock { $0.revision == revision }
+    }
+
+    private func clearMicGate(disconnecting: Bool = false) {
+        let change = micUplink.withLock { state -> MicGateChange? in
+            if disconnecting { state.connected = false }
+            state.acceptsGate = false
+            state.hostEld = false
+            return state.setGate(nil)
+        }
+        notifyMicGate(nil, change: change)
+    }
+
+    private func notifyMicGate(_ gate: OCBM.MicUplinkGate?, change: MicGateChange?) {
+        guard let change else { return }
+        if let ended = change.ended {
+            logMicELD(ended.stats, generation: ended.generation, queued: 0, flushed: ended.flushed)
+        }
+        onUplinkGate?(gate, change.revision)
+    }
+
+    func sendMicELD(_ au: Data, generation: UInt32, synthetic: Bool = false) {
+        guard let bytes = OCBM.micHostEldPayload(au, generation: generation) else { return }
+        var flags = OCBM.fSom | OCBM.fEom | OCBM.micFlagHostEld
+        #if DEBUG
+        if synthetic { flags |= OCBM.micFlagSynthetic }
+        #endif
+        let schedule = micUplink.withLock { state -> (revision: UInt64, deadline: DispatchTime)? in
+            guard state.gate?.generation == generation else { return nil }
+            if state.pending.count == Self.micEldQueueLimit {
+                state.pending.removeFirst()
+                state.stats.overflow += 1
+            }
+            state.pending.append(MicEldFrame(bytes: bytes, flags: flags))
+            state.stats.highWater = max(state.stats.highWater, state.pending.count)
+            guard !state.draining else { return nil }
+            state.draining = true
+            let now = DispatchTime.now()
+            let deadline: DispatchTime
+            if let next = state.nextDeadline, now <= next + Self.micEldInterval {
+                deadline = max(now, next)
+            } else {
+                deadline = now + Self.micEldInterval
+            }
+            return (state.revision, deadline)
+        }
+        if let schedule { scheduleMicELD(revision: schedule.revision, at: schedule.deadline) }
+    }
+
+    private func scheduleMicELD(revision: UInt64, at deadline: DispatchTime) {
+        queue.asyncAfter(deadline: deadline) { [weak self] in
+            self?.drainMicELD(revision: revision, deadline: deadline)
+        }
+    }
+
+    /// Send one AU on the write queue each 30 ms. A delayed write never triggers catch-up writes.
+    private func drainMicELD(revision: UInt64, deadline: DispatchTime) {
+        let frame = micUplink.withLock { state -> MicEldFrame? in
+            guard state.revision == revision, !state.pending.isEmpty else { return nil }
+            return state.pending.removeFirst()
+        }
+        guard let frame, isCurrentMicGate(revision) else { return }
+        let started = DispatchTime.now()
+        let ok = subscribed && send(channel: OCBM.chMic, payload: frame.bytes, flags: frame.flags)
+        let ended = DispatchTime.now()
+        if ok {
+            Self.micTxFrames.wrappingAdd(1, ordering: .relaxed)
+        }
+        let (next, report) = micUplink.withLock { state
+            -> (DispatchTime?, (generation: UInt32, stats: MicEldStats, queued: Int)?) in
+            guard state.revision == revision, let generation = state.gate?.generation else { return (nil, nil) }
+            if ok { state.stats.sent += 1 } else { state.stats.failed += 1 }
+            let behindMs = started > deadline ? (started.uptimeNanoseconds - deadline.uptimeNanoseconds) / 1_000_000 : 0
+            if behindMs >= 5 { state.stats.late += 1 }
+            state.stats.maxLateMs = max(state.stats.maxLateMs, behindMs)
+            let writeMs = (ended.uptimeNanoseconds - started.uptimeNanoseconds) / 1_000_000
+            state.stats.maxWriteMs = max(state.stats.maxWriteMs, writeMs)
+
+            // Keep the 30 ms phase through small timer jitter. A late or blocked USB
+            // write starts a new interval so a delayed batch cannot collapse into a burst.
+            let target = (behindMs < 5 ? deadline : started) + Self.micEldInterval
+            let nextDeadline = ended < target ? target : ended + Self.micEldInterval
+            state.nextDeadline = nextDeadline
+            state.draining = !state.pending.isEmpty
+            var report: (generation: UInt32, stats: MicEldStats, queued: Int)?
+            if ended >= state.reportAfter {
+                state.reportAfter = ended + .seconds(1)
+                report = (generation, state.stats, state.pending.count)
+            }
+            return (state.draining ? nextDeadline : nil, report)
+        }
+        if let report {
+            logMicELD(report.stats, generation: report.generation, queued: report.queued, flushed: 0)
+        }
+        if let next { scheduleMicELD(revision: revision, at: next) }
+    }
+
+    private func logMicELD(_ stats: MicEldStats, generation: UInt32, queued: Int, flushed: Int) {
+        log.info("mic host AAC-ELD gen=\(generation, privacy: .public) sent=\(stats.sent, privacy: .public) usb_failed=\(stats.failed, privacy: .public) queue=\(queued, privacy: .public) high_water=\(stats.highWater, privacy: .public) overflow=\(stats.overflow, privacy: .public) flushed=\(flushed, privacy: .public) late=\(stats.late, privacy: .public) max_late_ms=\(stats.maxLateMs, privacy: .public) max_usb_ms=\(stats.maxWriteMs, privacy: .public)")
+    }
+
     /// Ship one captured mic chunk to the box over CH_MIC — S16LE PCM at the gate's negotiated
     /// rate/channels, or, when the gate asked for `OCBM.seamCodecMsbc`, one whole 60-byte mSBC eSCO
     /// packet (H2 header + 57-byte frame + pad) that the box writes to the SCO socket verbatim. ocbmd relays it to airplayd, which RTP-uplinks it to the iPhone on the active
@@ -736,12 +909,18 @@ final class OCBMClient: @unchecked Sendable {
     /// `onUplinkGate`, so this is a no-op stream between Siri/call turns.
     func sendMicPCM(_ pcm: Data) {
         guard !pcm.isEmpty else { return }
+        let revision = micUplink.withLock { state -> UInt64? in
+            guard let gate = state.gate, gate.generation == nil else { return nil }
+            return state.revision
+        }
+        guard let revision else { return }
         // Counted HERE, not in MicCapture: this is the CH_MIC lane specifically. An AA session drives a
         // SECOND MicCapture whose frames go to the phone over AA channel 9 and must not be folded in.
         Self.micTxFrames.wrappingAdd(1, ordering: .relaxed)
         let bytes = [UInt8](pcm)
         queue.async { [weak self] in
             guard let self else { return }
+            guard self.isCurrentMicGate(revision) else { return }
             guard self.subscribed else { self.noteInputDrop("mic pcm"); return }
             // CH_MIC is a boundary-less PCM byte stream, so an oversize capture chunk can be split
             // across frames safely — never hand frame() a payload over maxPayload (C8).
@@ -792,7 +971,7 @@ final class OCBMClient: @unchecked Sendable {
 
     /// Frame + write one OCBM message. Returns whether the bulk write succeeded. Thread-safe.
     @discardableResult
-    private func send(channel: UInt16, payload: [UInt8]) -> Bool {
+    private func send(channel: UInt16, payload: [UInt8], flags: UInt8 = OCBM.fSom | OCBM.fEom) -> Bool {
         // Belt-and-braces alongside frame()'s precondition (C8): an oversize header would make the
         // box's reassembler treat the frame as junk and byte-resync through the whole payload.
         guard payload.count <= OCBM.maxPayload else {
@@ -803,7 +982,7 @@ final class OCBMClient: @unchecked Sendable {
         let s = seq
         seq &+= 1
         sendLock.unlock()
-        let f = OCBM.frame(channel: channel, flags: OCBM.fSom | OCBM.fEom, seq: s, payload: payload)
+        let f = OCBM.frame(channel: channel, flags: flags, seq: s, payload: payload)
         let ok = transport.writeBulk(f)   // blocking USB write — deliberately NOT under sendLock
         sendLock.lock()
         if ok {
@@ -1021,29 +1200,30 @@ final class OCBMClient: @unchecked Sendable {
             }
             // Runs on the transport read queue; hop to `queue` where helloAcked is confined. The
             // in-flight helloLoop tick (≤500 ms away) observes it and proceeds to SUBSCRIBE.
-            let signerAvailable = payload.count >= 6 && UInt32(payload[2]) & OCBM.capMfiTestSigner != 0
+            let caps = payload.count >= 6 ? OCBM.readLE32(payload, 2) : 0
             queue.async { [weak self] in
-                self?.mfiTestSignerAvailable = signerAvailable
+                self?.mfiTestSignerAvailable = caps & OCBM.capMfiTestSigner != 0
+                self?.hostMicEldAvailable = caps & OCBM.capMicHostEld != 0
                 self?.helloAcked = true
             }
             // Retain BEFORE notifying, so a consumer reading `boxBundle` from the callback (or from a
             // later hop) never sees a value older than the one it was told about.
             boxBundleBox.withLock { $0 = bundle }
             onBoxBundle?(bundle)
-        case OCBM.ctUplink where payload.count >= 7:
-            // [ctUplink][state u8][rate u32 LE][ch u8]([codec u8]) — the box's mic-uplink gate.
-            // The codec byte was appended 2026-09-04 for HFP wideband and is OPTIONAL: a 7-byte
-            // payload is the pre-existing PCM form and must keep meaning exactly that, which is also
-            // why the box still sends OFF as the 7-byte all-zero shape. Never index payload[7]
-            // without the count check — a truncated frame would otherwise crash the read queue.
-            let on = payload[1] != 0
-            let rate = UInt32(payload[2]) | (UInt32(payload[3]) << 8)
-                | (UInt32(payload[4]) << 16) | (UInt32(payload[5]) << 24)
-            let ch = payload[6]
-            let codec: UInt8 = payload.count >= 8 ? payload[7] : 0
-            let codecName = codec == OCBM.seamCodecMsbc ? "mSBC" : (codec == 0 ? "PCM" : "codec \(codec)")
-            log.info("mic uplink gate: \(on ? "ON" : "OFF", privacy: .public) \(rate, privacy: .public)Hz \(ch, privacy: .public)ch \(codecName, privacy: .public)")
-            onUplinkGate?(on, on ? rate : 0, on ? ch : 0, on ? codec : 0)
+        case OCBM.ctUplink:
+            let (gate, change) = micUplink.withLock { state in
+                let gate = state.acceptsGate ? OCBM.micUplinkGate(payload, hostEld: state.hostEld) : nil
+                return (gate, state.setGate(gate))
+            }
+            if let gate {
+                let codec = gate.generation != nil ? "host AAC-ELD" : (gate.codec == OCBM.seamCodecMsbc ? "mSBC" : "PCM")
+                log.info("mic uplink gate: ON \(gate.rate, privacy: .public)Hz \(gate.channels, privacy: .public)ch \(codec, privacy: .public) generation=\(gate.generation ?? 0, privacy: .public)")
+            } else if payload.count >= 2 && payload[1] == 0 {
+                log.info("mic uplink gate: OFF")
+            } else {
+                log.warning("mic uplink gate rejected (\(payload.count, privacy: .public) B)")
+            }
+            notifyMicGate(gate, change: change)
         case OCBM.ctPairingCode:
             // [ctPairingCode][6 ascii digits | empty] — the wireless SSP Numeric-Comparison code.
             let digits = String(bytes: payload.dropFirst(), encoding: .ascii)?
@@ -1093,6 +1273,7 @@ final class OCBMClient: @unchecked Sendable {
                 log.info("box session event: \(present ? "PRESENT" : "GONE", privacy: .public)")
                 delegate?.ocbmSessionEvent(present: present)
                 if !present {
+                    clearMicGate()
                     // Box declared the host GONE (its heartbeat watchdog expired while we were
                     // stalled, e.g. laptop sleep/App-Nap) and set ITS side subscribed=false. Our
                     // heartbeat timer keeps running, but the box now ignores heartbeats until a

@@ -7,6 +7,7 @@ pub mod cfg;
 pub mod flags;
 #[cfg(unix)]
 pub mod mfi_test_signer;
+pub mod mic_host_eld;
 #[cfg(unix)]
 pub mod process;
 pub mod net;

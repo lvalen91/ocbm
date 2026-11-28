@@ -407,6 +407,44 @@ silence — packet flow alone ducked media permanently (2026-07-12).
 
 The uplink is the **input leg of the type-100 MainAudio stream** and dies with it.
 
+The SDK evidence distinguishes `audioInputFormats` from the general
+`audioFormat` catalog. Use the input capability table and the actual
+`SETUP` together when deciding what to capture or encode:
+
+- **Current wireless microphone path:** AAC-ELD 16 kHz mono, 480 samples per
+  access unit, plain ASC `f8 f0 30 00`. This is the initial host-encoder
+  interoperability target for standard Siri and voice.
+- **Current PCM microphone path:** the receiver supports PCM input when
+  negotiated, including the 16 kHz mono compatibility profile. Wired PCM
+  remains supported independently of wireless AAC-ELD.
+- **Other catalog entries:** the SDK and Simulator lists include wider
+  rate/channel and codec sets. Those tables alone do not prove an iPhone
+  will select them for microphone input. The newer Enhanced Siri AuxIn
+  path has separate evidence for low-rate mono AAC-ELD, Opus and PCM.
+  It needs its own integration and on-device tests.
+
+  The C2Air AuxIn experiment negotiated Enhanced Siri and a 16 kHz Opus
+  preparation buffer. A synchronized trigger reached iOS within 13 ms,
+  but the phone issued no AuxIn SETUP. A 24 kHz AAC-ELD fixture passed local
+  encode/decode only. The experiment was rolled back to the verified
+  16 kHz host-encoded MainAudio path.
+
+The [SDK evidence index](03_SDK_GROUND_TRUTH.md#7-audio--siri-e)
+separates the input fields from the catalog. The Simulator material cited
+above provides format identifiers, and the WWDC material describes input
+and output roles. The [GM reference comparison](#10--per-stream-lifecycle-signals-timing-and-the-stock-gmcinemo-reference-2026-10-07)
+documents observed stream behavior. None is a substitute for an iPhone
+`SETUP` trace when adding an input profile.
+
+Host encoder selection should prefer a verified hardware component for
+the exact negotiated profile, then a verified host software component. An
+encoder listing is only a candidate. Confirm the frame size, ASC and actual
+encoding before advertising support. On the tested Mac, AudioToolbox listed
+only the Apple software AAC-ELD component, which passed the synthetic
+16 kHz mono / 480-sample check. During the later i.MX6ULL phase, preserve
+an explicit box-encoder option for the existing PCM-to-box path. A box
+with no local encoder cannot use that fallback.
+
 1. **Arming.** At SETUP, if the stream dict carries `input=true` and a `dataPort`,
    `uplink::configure` takes the stream's **INPUT** key, the control peer's address with the port
    swapped (IPv6 scope preserved) and the negotiated codec.

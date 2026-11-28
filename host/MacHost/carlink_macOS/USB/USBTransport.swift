@@ -86,6 +86,7 @@ final class USBTransport: @unchecked Sendable {
     private let device: UnsafeMutablePointer<UnsafeMutablePointer<IOUSBDeviceInterface300>>
     private let bulkInPipe: UInt8
     private let bulkOutPipe: UInt8
+    private let paceC2AirOut: Bool
 
     private let readQueue = DispatchQueue(label: "usb.read", qos: .userInitiated)
     private let writeQueue = DispatchQueue(label: "usb.write", qos: .userInitiated)
@@ -120,6 +121,10 @@ final class USBTransport: @unchecked Sendable {
     // long enough for the box to declare the host GONE (the root of the lost-command chain, audit C1).
     private static let rawWriteNoDataTimeoutMs: UInt32 = 500
     private static let rawWriteCompletionTimeoutMs: UInt32 = 1500
+    // C2Air V821 lost bytes on unpaced large FunctionFS/MUSB transfers. Short packets
+    // with this gap delivered the complete OCBM frame on hardware.
+    private static let c2airOutChunkBytes = 511
+    private static let c2airOutPace: TimeInterval = 0.020
 
     init(interfaceRef: UnsafeMutablePointer<UnsafeMutablePointer<IOUSBInterfaceInterface300>>,
          deviceRef: UnsafeMutablePointer<UnsafeMutablePointer<IOUSBDeviceInterface300>>,
@@ -128,6 +133,11 @@ final class USBTransport: @unchecked Sendable {
         self.device = deviceRef
         self.bulkInPipe = bulkIn
         self.bulkOutPipe = bulkOut
+        var vendor: UInt16 = 0
+        var product: UInt16 = 0
+        _ = deviceRef.pointee.pointee.GetDeviceVendor(deviceRef, &vendor)
+        _ = deviceRef.pointee.pointee.GetDeviceProduct(deviceRef, &product)
+        self.paceC2AirOut = vendor == 0x1f3a && product == 0xace2
     }
 
     deinit {
@@ -277,10 +287,23 @@ final class USBTransport: @unchecked Sendable {
             // 07-L7: WritePipeTO's `void*` parameter is a COM-signature artifact — it does not mutate
             // the buffer — so read-only access avoids the copy-on-write duplication of the whole
             // frame (up to 64 KiB) that `var buf = bytes` + withUnsafeMutableBytes forced on every write.
-            let kr = bytes.withUnsafeBytes { ptr in
-                iface.pointee.pointee.WritePipeTO(
-                    iface, bulkOutPipe, UnsafeMutableRawPointer(mutating: ptr.baseAddress), n,
-                    Self.rawWriteNoDataTimeoutMs, Self.rawWriteCompletionTimeoutMs)
+            let pace = paceC2AirOut && bytes.count > Self.c2airOutChunkBytes
+            let kr: IOReturn = bytes.withUnsafeBytes { ptr in
+                var offset = 0
+                repeat {
+                    if isClosed.withLock({ $0 }) { return kIOReturnAborted }
+                    let remaining = bytes.count - offset
+                    let count = pace ? min(Self.c2airOutChunkBytes, remaining) : remaining
+                    let result = iface.pointee.pointee.WritePipeTO(
+                        iface, bulkOutPipe, UnsafeMutableRawPointer(mutating: ptr.baseAddress?.advanced(by: offset)),
+                        UInt32(count), Self.rawWriteNoDataTimeoutMs, Self.rawWriteCompletionTimeoutMs)
+                    if result != kIOReturnSuccess { return result }
+                    offset += count
+                    // Keep the whole frame under writeQueue so another writer cannot insert a
+                    // frame between these raw USB fragments. Also pace the final fragment.
+                    if pace { Thread.sleep(forTimeInterval: Self.c2airOutPace) }
+                } while offset < bytes.count
+                return kIOReturnSuccess
             }
             if kr == kIOReturnSuccess {
                 // A write that SUCCEEDS but takes hundreds of ms is the invisible failure mode: it
@@ -288,7 +311,7 @@ final class USBTransport: @unchecked Sendable {
                 // toward the phone's watchdog. Only outright failures were logged before, so a run of
                 // slow-but-successful writes left no trace at all.
                 let ms = Date().timeIntervalSince(writeStart) * 1000
-                if ms > 200 {
+                if ms > 200 && !pace {
                     Self.logger.error("USB write took \(Int(ms), privacy: .public) ms (\(bytes.count, privacy: .public) B) — pipe stalling")
                 }
                 consecutiveWriteFailures = 0

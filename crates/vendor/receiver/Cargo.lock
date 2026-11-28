@@ -386,6 +386,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ocbm-proto"
+version = "0.1.0"
+
+[[package]]
 name = "opaque-debug"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -500,6 +504,7 @@ dependencies = [
  "hkdf",
  "mfi",
  "mfi-i2c-local",
+ "ocbm-proto",
  "pairing",
  "plist",
  "portable-atomic",

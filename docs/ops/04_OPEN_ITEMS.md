@@ -1377,11 +1377,11 @@ still open is §4 of this file, not this list.
    **Owner-confirmed on hardware 2026-08-10: nav prompts audible, Siri invocable and spoken to, phone
    calls working BOTH ways.**
    ~~Nav voice on `:9003` has no OCBM channel yet; plus the mic uplink for Siri.~~
-   STILL OPEN, and it is a DIFFERENT feature: **Enhanced Siri** (`AuxOut` 106 / `AuxIn` 107) — the
-   always-on mic path with ECNR, the in-car historical ring buffer and the two mandatory detectors
-   (authority: `wwdc2019-252.txt:86-134`). `session.rs` records AuxOutAudio / AuxInAudio /
-   MainBuffered as unimplemented and therefore omitted from SETUP responses (search "Still unimplemented
-   and therefore omitted"; ~`:1516` as of 2026-08-16). Button-Siri works; the always-listening path does not exist.
+   **Enhanced Siri remains open.** The C2Air experiment was rolled back
+   after the phone did not open AuxIn (107). The active standard Siri path
+   uses MainAudio. Production Enhanced Siri still needs continuous mic
+   processing, ECNR, audio history, and wake-word and voice-activity
+   detection.
 7. **YAML config consumption.** ✅ **DONE — marked 2026-08-10** (it was already shipped; this line
    simply never got its marker, which made the doc contradict its own "items 1-10 complete" note).
    App-side truth (`VehicleConfig.swift` + `SettingsWindow`), pushed subset consumed by

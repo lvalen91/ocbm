@@ -45,11 +45,45 @@ struct Link {
     h: DeviceHandle<Context>,
     ep_in: u8,
     ep_out: u8,
+    pace_c2air_out: bool,
     seq: u32,
     reasm: p::Reassembler,
 }
 
+const C2AIR_OUT_CHUNK: usize = 511;
+
+fn write_c2air_frame(
+    frame: &[u8],
+    mut write: impl FnMut(&[u8]) -> rusb::Result<usize>,
+    mut pause: impl FnMut(),
+) -> rusb::Result<usize> {
+    let mut written = 0;
+    for chunk in frame.chunks(C2AIR_OUT_CHUNK) {
+        let n = write(chunk)?;
+        written += n;
+        if n != chunk.len() {
+            break;
+        }
+        pause();
+    }
+    Ok(written)
+}
+
 impl Link {
+    fn write_frame(&self, frame: &[u8]) -> rusb::Result<usize> {
+        const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+        if !self.pace_c2air_out || frame.len() <= C2AIR_OUT_CHUNK {
+            return self.h.write_bulk(self.ep_out, frame, WRITE_TIMEOUT);
+        }
+        // On C2Air/MUSB, an unpaced large transfer lost bytes. These short packets and
+        // gaps delivered the whole frame on hardware, keeping its single OCBM header.
+        write_c2air_frame(
+            frame,
+            |chunk| self.h.write_bulk(self.ep_out, chunk, WRITE_TIMEOUT),
+            || std::thread::sleep(Duration::from_millis(20)),
+        )
+    }
+
     fn send(&mut self, ch: u16, flags: u8, pl: &[u8]) -> bool {
         let mut buf = vec![0u8; p::HDR_LEN + pl.len()];
         let n = match p::try_frame(&mut buf, ch, flags, self.seq, pl) {
@@ -60,8 +94,7 @@ impl Link {
             }
         };
         self.seq = self.seq.wrapping_add(1);
-        self.h
-            .write_bulk(self.ep_out, &buf[..n], Duration::from_secs(2))
+        self.write_frame(&buf[..n])
             .map(|w| w == n)
             .unwrap_or(false)
     }
@@ -128,6 +161,9 @@ fn open(vid: u16, pid: u16) -> Link {
         }
     }
 
+    let pace_c2air_out = dev
+        .device_descriptor()
+        .is_ok_and(|d| d.vendor_id() == 0x1f3a && d.product_id() == 0xace2);
     let h = dev.open().unwrap_or_else(|e| {
         eprintln!("open: {}", e);
         std::process::exit(1);
@@ -145,6 +181,7 @@ fn open(vid: u16, pid: u16) -> Link {
         h,
         ep_in,
         ep_out,
+        pace_c2air_out,
         seq: 0,
         reasm: p::Reassembler::new(),
     }
@@ -449,6 +486,9 @@ fn mode_ncm(link: &mut Link) {
             if out[2] == 0 {
                 println!("ENTER_NCM accepted — the box is rebooting into NCM maintenance mode.");
                 println!("Return from the NCM SSH shell with: usb-mode default ocbm && reboot (baseline)");
+                if link.pace_c2air_out {
+                    println!("C2Air product root: /sbin/c2air-ocbm-maintenance ocbm && reboot (UART or NCM shell)");
+                }
                 println!("Stock overlay: rm /script/ncm_only && reboot");
                 return;
             }
@@ -1604,10 +1644,7 @@ fn mode_sinkbench(link: &mut Link, secs: u64, xfer: usize) {
             &payload,
         );
         seq = seq.wrapping_add(1);
-        match link
-            .h
-            .write_bulk(link.ep_out, &frame[..n], Duration::from_secs(2))
-        {
+        match link.write_frame(&frame[..n]) {
             Ok(w) => total += w as u64,
             Err(_) => break,
         }
@@ -1731,6 +1768,47 @@ fn main() {
 mod tests {
     use chacha20poly1305::aead::{Aead, KeyInit, Payload};
     use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
+
+    #[test]
+    fn paced_usb_writes_preserve_the_whole_frame() {
+        let frame: Vec<_> = (0..36_329).map(|n| (n % 251) as u8).collect();
+        let mut bytes = Vec::new();
+        let mut chunks = 0;
+        let mut pauses = 0;
+        let written = super::write_c2air_frame(
+            &frame,
+            |chunk| {
+                assert!(!chunk.is_empty() && chunk.len() <= 511);
+                chunks += 1;
+                bytes.extend_from_slice(chunk);
+                Ok(chunk.len())
+            },
+            || pauses += 1,
+        )
+        .unwrap();
+        assert_eq!(written, frame.len());
+        assert_eq!(bytes, frame);
+        assert_eq!(chunks, 72);
+        assert_eq!(pauses, chunks);
+    }
+
+    #[test]
+    fn paced_usb_writes_stop_on_a_short_transfer() {
+        let mut chunks = 0;
+        let mut pauses = 0;
+        let written = super::write_c2air_frame(
+            &[0; 2_000],
+            |chunk| {
+                chunks += 1;
+                Ok(if chunks == 1 { chunk.len() } else { 19 })
+            },
+            || pauses += 1,
+        )
+        .unwrap();
+        assert_eq!(written, 530);
+        assert_eq!(chunks, 2);
+        assert_eq!(pauses, 1);
+    }
 
     /// The nonce must be stable within a process (a reattach is the SAME host) and never 0
     /// ("not supplied"), or the box's replacement detection reads it wrong in either direction.

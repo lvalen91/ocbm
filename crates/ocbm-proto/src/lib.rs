@@ -100,6 +100,10 @@ pub const F_REPLAY: u8 = 0x04;
 /// at a message boundary. Connection-lifecycle knowledge ocbmd already has — the seam payload itself
 /// is still forwarded untouched. Advisory like [`F_REPLAY`]: unknown bits are ignored on both ends.
 pub const F_NEW_SOURCE: u8 = 0x08;
+/// CH_MIC has a generation-tagged host AAC-ELD body. Required for codec 5.
+pub const MIC_FLAG_HOST_ELD: u8 = 0x10;
+/// CH_MIC contains a synthetic fixture AU, eligible for an explicitly armed bench capture.
+pub const MIC_FLAG_SYNTHETIC: u8 = 0x20;
 
 // CTRL message types (first payload byte on CH_CTRL)
 pub const CT_HELLO: u8 = 0x01; // host->box [CT_HELLO][ver][instance u32 LE] — the trailing 4 bytes are the
@@ -134,13 +138,30 @@ pub const CT_UPLINK: u8 = 0x14; // box->host [CT_UPLINK][state u8][rate u32 LE][
                                 // opened SCO; app starts capturing at rate/ch), 0=off (TEARDOWN; app stops).
                                 // Mirrors the receiver's `uplink on <rate> <ch> [codec]` / `uplink off`
                                 // back-channel across OCBM to the host app.
-                                // `codec` ADDED 2026-09-04 for HFP wideband: 0 = PCM S16LE (every CarPlay
+                                // `codec` ADDED 2026-09-04 for HFP wideband: 0 = PCM S16LE (legacy CarPlay
                                 // uplink and HFP/CVSD), 4 = [`SEAM_CODEC_MSBC`] — the app must hand back
                                 // whole 60-byte mSBC eSCO packets (H2 + 57 B frame + 1 pad), not PCM.
-                                // The ON payload is 8 bytes; the OFF payload stays the pre-2026-09-04
+                                // Legacy ON payloads are 8 bytes. The OFF payload stays the pre-2026-09-04
                                 // 7-byte all-zero form byte-identically (state 0 has no format to carry, and
                                 // an OFF is the one edge an older host must never mis-parse). Hosts parse ON
                                 // with `len >= 7` and read the codec only when `len >= 8`, defaulting to 0.
+/// Host-encoded wireless CarPlay AAC-ELD. This ON gate appends samples/frame (u16 LE) and
+/// generation (u32 LE) to the ordinary 8 bytes. CH_MIC carries the generation followed by one raw AU.
+pub const UPLINK_CODEC_HOST_ELD: u8 = 5;
+pub const HOST_ELD_RATE: u32 = 16_000;
+pub const HOST_ELD_CHANNELS: u8 = 1;
+pub const HOST_ELD_FRAME_SAMPLES: u16 = 480;
+pub const HOST_ELD_MAX_AU: usize = 1024;
+
+/// Validate one codec-5 CH_MIC body and return its raw AAC-ELD access unit.
+pub fn host_eld_access_unit(payload: &[u8], generation: u32) -> Option<&[u8]> {
+    let (tag, au) = payload.split_first_chunk::<4>()?;
+    (generation != 0
+        && u32::from_le_bytes(*tag) == generation
+        && (1..=HOST_ELD_MAX_AU).contains(&au.len()))
+    .then_some(au)
+}
+
 pub const CT_PAIRING_CODE: u8 = 0x15; // box->host [CT_PAIRING_CODE][6 ascii digits | empty] -> the wireless
                                       // SSP Numeric-Comparison code to DISPLAY for the user to match against
                                       // the iPhone. Non-empty = show it; empty payload = clear/hide (pairing
@@ -403,6 +424,7 @@ pub const CAP_FILE: u32 = 0x0000_0010;
 pub const CAP_ETH: u32 = 0x0000_0020; // box can bridge a raw-ethernet netdev (ncm0) over CH_ETH
 pub const CAP_AIRPLAY: u32 = 0x0000_0040; // box can run MODE_AIRPLAY (airplayd + the mode script are installed)
 pub const CAP_MFI_TEST_SIGNER: u32 = 0x0000_0080; // the session-selectable AuthV3 signer is staged
+pub const CAP_MIC_HOST_ELD: u32 = 0x0000_0100; // wireless CarPlay can receive host-encoded AAC-ELD
 
 // HELLO_ACK payload: `[CT_HELLO_ACK][ver][caps u32 LE][active_mode]` (7 bytes, every box), then the BUNDLE
 // TAIL (added 2026-11-11): bytes 7..39 = `content_id` of the OCBM bundle the box runs, the 32 raw bytes of

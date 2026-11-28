@@ -354,6 +354,8 @@ impl SessionDelegate for NoSession {
 pub struct AvSession {
     shared: Option<[u8; 32]>,
     record_observer: Option<Box<dyn Fn(bool) + Send>>,
+    #[cfg(feature = "mic-uplink")]
+    mic_host_eld: bool,
     /// Whether the control plane (timing / event / keepAlive) is already set up.
     ///
     /// Apple's reference makes phase-1 SETUP idempotent: `AirPlayReceiverServer.c:3227` creates a
@@ -471,6 +473,8 @@ impl AvSession {
         Self {
             shared: None,
             record_observer: None,
+            #[cfg(feature = "mic-uplink")]
+            mic_host_eld: false,
             control_setup: AtomicBool::new(false),
             timing_port: 0,
             event_port: 0,
@@ -491,6 +495,12 @@ impl AvSession {
     /// event channel started, which can fail even when the handler returns.
     pub fn set_record_observer(&mut self, observer: impl Fn(bool) + Send + 'static) {
         self.record_observer = Some(Box::new(observer));
+    }
+
+    /// Select host AAC-ELD for a supported wireless CarPlay connection.
+    #[cfg(feature = "mic-uplink")]
+    pub fn set_mic_host_eld(&mut self, enabled: bool) {
+        self.mic_host_eld = enabled;
     }
 
     /// Allocate a fresh liveness flag for an A/V stream of type `ty`, first stopping any prior thread
@@ -1032,7 +1042,7 @@ impl AvSession {
                                         .or_else(|| v.as_signed_integer().map(|s| s as u64))
                                 })
                                 .unwrap_or(0);
-                            if wants_input && iphone_port > 0 {
+                            if wants_input && (1..=u16::MAX as u64).contains(&iphone_port) {
                                 match (self.peer_addr, data.try_clone()) {
                                     (Some(peer), Ok(send_sock)) => {
                                         let input_key = derive_stream_keys(&shared, scid).input;
@@ -1040,13 +1050,29 @@ impl AvSession {
                                         // scope_id) with only the port swapped to the stream's uplink
                                         // port. Mirrors the C `SockAddrCopy(peerAddr)+SockAddrSetPort`.
                                         let dst = uplink_dst(peer, iphone_port as u16);
-                                        crate::uplink::configure(send_sock, dst, input_key, ty as u8, codec, sr, ch);
+                                        if self.mic_host_eld
+                                            && codec == AudioCodec::AacEld
+                                            && sr == ocbm_proto::HOST_ELD_RATE
+                                            && ch == u16::from(ocbm_proto::HOST_ELD_CHANNELS)
+                                        {
+                                            crate::uplink::configure_host_eld(
+                                                send_sock, dst, input_key, ty as u8,
+                                            );
+                                        } else {
+                                            crate::uplink::configure(send_sock, dst, input_key, ty as u8, codec, sr, ch);
+                                        }
                                     }
-                                    (None, _) => eprintln!(
-                                        "[session] type-100 input requested but no peer addr — uplink skipped"
-                                    ),
-                                    (_, Err(e)) => eprintln!("[session] uplink socket clone failed: {e}"),
+                                    (None, _) => {
+                                        eprintln!("[session] type-100 input requested but no peer addr — uplink skipped");
+                                        crate::uplink::clear_host_eld();
+                                    }
+                                    (_, Err(e)) => {
+                                        eprintln!("[session] uplink socket clone failed: {e}");
+                                        crate::uplink::clear_host_eld();
+                                    }
                                 }
+                            } else if self.mic_host_eld {
+                                crate::uplink::clear_host_eld();
                             }
                         }
                         // Wire audio_type tag for the seam SEAM_FORMAT message (ocbm-proto ATYPE_*).

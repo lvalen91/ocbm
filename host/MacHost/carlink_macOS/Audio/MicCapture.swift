@@ -17,6 +17,7 @@ final class MicCapture: @unchecked Sendable {
     /// For `OCBM.seamCodecMsbc` it is one 60-byte mSBC eSCO packet per 7.5 ms — the frame cadence is
     /// the codec's, not a choice, because the box writes each chunk to the SCO socket verbatim.
     var onPCMData: ((Data) -> Void)?
+    var onELDData: (@Sendable (Data, UInt32, Bool) -> Void)?
 
     private let engine = AVAudioEngine()
     private struct CaptureState {
@@ -26,12 +27,14 @@ final class MicCapture: @unchecked Sendable {
         var targetChannels: UInt32 = 1
         /// The box-negotiated uplink codec: 0 = S16LE PCM, `OCBM.seamCodecMsbc` = HFP wideband.
         var targetCodec: UInt8 = 0
+        var targetGeneration: UInt32?
         /// Latest caller intent: true after startCapture, false after
         /// stopCapture. The deferred permission-grant retry and the
         /// configuration-change restart both abort if intent flipped while
         /// they were waiting — otherwise a TCC dialog answered after the
         /// Siri session ended would leave a hot mic no stop call can reach.
         var wantsCapture = false
+        var intentRevision: UInt64 = 0
     }
     private let state = Mutex(CaptureState())
 
@@ -53,6 +56,13 @@ final class MicCapture: @unchecked Sendable {
         /// already in flight would otherwise race the store — an unsynchronised class-reference write
         /// under ARC, not merely a stale read.
         var msbc: MSBCUplinkEncoder?
+        var eld: HostEldEncoder?
+        var generation: UInt32?
+        var tapID: UInt64?
+        var synthetic = false
+        #if DEBUG
+        var fixtureOutput: FixtureOutput?
+        #endif
     }
     private let tx = Mutex(UplinkTx())
 
@@ -66,9 +76,11 @@ final class MicCapture: @unchecked Sendable {
     /// packet is exactly one 120-sample frame (7.5 ms at 16 kHz), so the capture is cut there and
     /// encoded, and `onPCMData` receives 60 bytes instead of 240.
     static func uplinkChunkBytes(rate: Double, channels: UInt32, codec: UInt8) -> Int {
-        codec == OCBM.seamCodecMsbc
-            ? MSBCUplinkEncoder.pcmBytesPerPacket
-            : uplinkFrameBytes(rate: rate, channels: channels)
+        switch codec {
+        case OCBM.seamCodecMsbc: return MSBCUplinkEncoder.pcmBytesPerPacket
+        case OCBM.uplinkCodecHostEld: return HostEldEncoder.pcmBytesPerFrame
+        default: return uplinkFrameBytes(rate: rate, channels: channels)
+        }
     }
 
 
@@ -78,6 +90,102 @@ final class MicCapture: @unchecked Sendable {
     /// an interleaved stop-between-claim-and-installTap previously left the
     /// tap running with isCapturing == false (unstoppable capture).
     private let controlQueue = DispatchQueue(label: "mic.control", qos: .userInitiated)
+    private var nextTapID: UInt64 = 0
+
+    #if DEBUG
+    private struct FixtureOutput {
+        let url: URL
+        var encoded = Data()
+    }
+
+    private let fixtureQueue = DispatchQueue(label: "mic.fixture", qos: .userInitiated)
+    private var debugFixtureRequested = false
+    private var debugFixture: DebugMicFixture?
+
+    /// Set before the OCBM client connects. An invalid requested fixture leaves the mic off.
+    func configureDebugFixture(path: String, outputPath: String?) {
+        let fixture: DebugMicFixture?
+        do {
+            let loaded = try DebugMicFixture.load(path: path, outputPath: outputPath)
+            fixture = loaded
+            Self.logger.info("Debug microphone fixture loaded (\(loaded.pcm.count, privacy: .public) PCM bytes)")
+        } catch let error as DebugMicFixture.Failure {
+            fixture = nil
+            Self.logger.error("Debug microphone fixture rejected: \(String(describing: error), privacy: .public)")
+        } catch {
+            fixture = nil
+            Self.logger.error("Debug microphone fixture could not read WAV")
+        }
+        controlQueue.sync {
+            debugFixtureRequested = true
+            debugFixture = fixture
+        }
+    }
+
+    private func startFixture(sampleRate: Double, channels: UInt32, codec: UInt8, generation: UInt32?) {
+        guard let debugFixture, codec == OCBM.uplinkCodecHostEld, let generation,
+              generation != 0, sampleRate == Double(OCBM.hostEldRate), channels == 1,
+              let encoder = HostEldEncoder() else {
+            Self.logger.error("Debug microphone fixture requires an active host AAC-ELD gate")
+            return
+        }
+        nextTapID &+= 1
+        let tapID = nextTapID
+        tx.withLock {
+            $0 = UplinkTx()
+            $0.eld = encoder
+            $0.generation = generation
+            $0.tapID = tapID
+            $0.synthetic = true
+            $0.fixtureOutput = debugFixture.output.map { FixtureOutput(url: $0) }
+        }
+        markCapturing(sampleRate: sampleRate, channels: channels, codec: codec, generation: generation)
+        Self.logger.info("Debug microphone fixture started, generation=\(generation, privacy: .public)")
+        fixtureQueue.async { [weak self] in
+            self?.emitFixture(debugFixture.pcm, offset: 0, tapID: tapID, at: .now())
+        }
+    }
+
+    private func emitFixture(_ clip: Data, offset: Int, tapID: UInt64, at deadline: DispatchTime) {
+        guard tx.withLock({ $0.tapID == tapID }) else { return }
+        let end = min(offset + Int(OCBM.hostEldRate) * 2 / 10, clip.count)
+        var pcm = Data(clip[offset..<end])
+        if end == clip.count {
+            // Pad only the end of the complete clip to a 480-sample encoder boundary.
+            let frameBytes = HostEldEncoder.pcmBytesPerFrame
+            let padding = (frameBytes - clip.count % frameBytes) % frameBytes
+            pcm.append(Data(count: padding))
+        }
+        emitUplink(pcm, rate: Double(OCBM.hostEldRate), channels: 1, tapID: tapID)
+        if end == clip.count {
+            let output = tx.withLock { t -> FixtureOutput? in
+                guard t.tapID == tapID else { return nil }
+                let output = t.fixtureOutput
+                t.fixtureOutput = nil
+                return output
+            }
+            saveFixtureOutput(output)
+            Self.logger.info("Debug microphone fixture reached end of clip")
+        } else {
+            let next = max(deadline, .now() - .milliseconds(5)) + .milliseconds(100)
+            fixtureQueue.asyncAfter(deadline: next) { [weak self] in
+                self?.emitFixture(clip, offset: end, tapID: tapID, at: next)
+            }
+        }
+    }
+
+    private func saveFixtureOutput(_ output: FixtureOutput?) {
+        guard let output, !output.encoded.isEmpty else { return }
+        fixtureQueue.async {
+            do {
+                try output.encoded.write(to: output.url, options: .withoutOverwriting)
+                Self.logger.info("Debug microphone fixture wrote \(output.encoded.count, privacy: .public) AU bytes")
+            } catch {
+                Self.logger.error("Debug microphone AU file creation failed")
+            }
+        }
+    }
+    #endif
 
     private var configChangeObserver: NSObjectProtocol?
 
@@ -117,7 +225,7 @@ final class MicCapture: @unchecked Sendable {
     /// Start (or reconfigure) capture at the box-negotiated format. `sampleRate` is Hz (8/16/24/32/44.1/48
     /// kHz for wired LPCM); `channels` is ~always 1 for voice input. `codec` is the uplink encoding the
     /// box asked for: 0 = raw S16LE PCM, `OCBM.seamCodecMsbc` = mSBC air packets (HFP wideband).
-    func startCapture(sampleRate: Double, channels: UInt32, codec: UInt8 = 0) {
+    func startCapture(sampleRate: Double, channels: UInt32, codec: UInt8 = 0, generation: UInt32? = nil) {
         // mSBC is DEFINED at 16 kHz mono — the rate is not a parameter of the codec, it is part of
         // it. If the box ever asked for codec 4 at another rate, honouring the rate would encode
         // pitch-shifted speech into a frame the far end decodes as 16 kHz; honour the codec instead
@@ -129,49 +237,60 @@ final class MicCapture: @unchecked Sendable {
             rate = Double(MSBC.sampleRate)
             ch = 1
         }
-        state.withLock { $0.wantsCapture = true }
         controlQueue.sync { [self] in
-            startCaptureLocked(sampleRate: rate, channels: ch, codec: codec)
+            let intent = state.withLock {
+                $0.wantsCapture = true
+                $0.intentRevision &+= 1
+                return $0.intentRevision
+            }
+            startCaptureLocked(sampleRate: rate, channels: ch, codec: codec, generation: generation, intent: intent)
         }
     }
 
     func stopCapture() {
-        state.withLock { $0.wantsCapture = false }
         controlQueue.sync { [self] in
+            state.withLock {
+                $0.wantsCapture = false
+                $0.intentRevision &+= 1
+            }
             stopCaptureLocked()
         }
     }
 
     private func handleConfigurationChange() {
         controlQueue.async { [self] in
-            let (capturing, rate, channels, codec, wanted) = state.withLock {
-                ($0.isCapturing, $0.targetRate, $0.targetChannels, $0.targetCodec, $0.wantsCapture)
+            #if DEBUG
+            if debugFixtureRequested { return }
+            #endif
+            let (capturing, rate, channels, codec, generation, wanted, intent) = state.withLock {
+                ($0.isCapturing, $0.targetRate, $0.targetChannels, $0.targetCodec, $0.targetGeneration,
+                 $0.wantsCapture, $0.intentRevision)
             }
             guard capturing, wanted else { return }
             Self.logger.info("Audio configuration changed — rebuilding mic capture")
             stopCaptureLocked()
-            startCaptureLocked(sampleRate: rate, channels: channels, codec: codec)
+            startCaptureLocked(sampleRate: rate, channels: channels, codec: codec, generation: generation, intent: intent)
         }
     }
 
     /// Must run on controlQueue.
-    private func startCaptureLocked(sampleRate: Double, channels: UInt32, codec: UInt8) {
-        // Re-check intent HERE, inside the serialized section. The deferred
-        // permission-grant task checks wantsCapture before hopping onto the
-        // control queue, but a stopCapture can land in between — without this
-        // re-check that interleaving still produced an unstoppable hot mic.
-        guard state.withLock({ $0.wantsCapture }) else {
-            Self.logger.info("Capture no longer wanted — not starting")
-            return
-        }
-        let current = state.withLock { ($0.isCapturing, $0.targetRate, $0.targetChannels, $0.targetCodec) }
-        if current.0 {
-            // The codec is part of the format: a CVSD→mSBC re-negotiation keeps the rate at 16 kHz
-            // on the CarPlay side, so comparing rate/channels alone would leave a PCM uplink running
-            // against a box that is now writing what it gets straight into a wideband SCO socket.
-            if current.1 == sampleRate && current.2 == channels && current.3 == codec { return }
+    private func startCaptureLocked(sampleRate: Double, channels: UInt32, codec: UInt8,
+                                    generation: UInt32?, intent: UInt64) {
+        // A delayed permission response belongs to the original voice turn.
+        let current = state.withLock { $0 }
+        guard current.wantsCapture, current.intentRevision == intent else { return }
+        if current.isCapturing {
+            if current.targetRate == sampleRate && current.targetChannels == channels
+                && current.targetCodec == codec && current.targetGeneration == generation { return }
             stopCaptureLocked()
         }
+
+        #if DEBUG
+        if debugFixtureRequested {
+            startFixture(sampleRate: sampleRate, channels: channels, codec: codec, generation: generation)
+            return
+        }
+        #endif
 
         // Check/request mic permission via AVAudioApplication (modern AVFAudio API)
         switch AVAudioApplication.shared.recordPermission {
@@ -186,15 +305,9 @@ final class MicCapture: @unchecked Sendable {
                     Self.logger.warning("Permission denied")
                     return
                 }
-                // The voice session may have ended while the dialog was up —
-                // only proceed if capture is still wanted.
-                guard self.state.withLock({ $0.wantsCapture }) else {
-                    Self.logger.info("Permission granted, but capture no longer wanted — not starting")
-                    return
-                }
-                Self.logger.info("Permission granted, starting capture")
                 self.controlQueue.sync {
-                    self.startCaptureLocked(sampleRate: sampleRate, channels: channels, codec: codec)
+                    self.startCaptureLocked(sampleRate: sampleRate, channels: channels, codec: codec,
+                                            generation: generation, intent: intent)
                 }
             }
             return
@@ -205,6 +318,17 @@ final class MicCapture: @unchecked Sendable {
             break
         }
 
+        var eld: HostEldEncoder?
+        if codec == OCBM.uplinkCodecHostEld {
+            guard let generation, generation != 0, sampleRate == Double(OCBM.hostEldRate),
+                  channels == 1, let encoder = HostEldEncoder() else {
+                Self.logger.error("Could not arm host AAC-ELD mic")
+                return
+            }
+            eld = encoder
+        }
+        nextTapID &+= 1
+        let tapID = nextTapID
         let inputNode = engine.inputNode
         let hwFormat = inputNode.inputFormat(forBus: 0)
 
@@ -246,19 +370,14 @@ final class MicCapture: @unchecked Sendable {
             // delivery — measured on this hardware — so ask for what is actually delivered.
             try inputNode.__installTap(onBus: 0, bufferSize: 4800, format: hwFormat, error: ()) {
                 [weak self] buffer, _ in
-                self?.processInput(buffer: buffer, converter: conv)
+                self?.processInput(buffer: buffer, converter: conv, tapID: tapID)
             }
         } catch {
             Self.logger.error("Failed to install mic tap: \(error.localizedDescription, privacy: .public)")
             return
         }
 
-        state.withLock { s in
-            s.isCapturing = true
-            s.targetRate = sampleRate
-            s.targetChannels = channels
-            s.targetCodec = codec
-        }
+        markCapturing(sampleRate: sampleRate, channels: channels, codec: codec, generation: generation)
         // Fresh pacing state per capture: a residual left from a 16 kHz Siri turn would be emitted as
         // the first bytes of an 8 kHz call frame, at the wrong rate and half a frame out of phase.
         // The encoder is fresh for the same reason twice over: the H2 sequence must restart at 0x08
@@ -266,6 +385,9 @@ final class MicCapture: @unchecked Sendable {
         tx.withLock {
             $0 = UplinkTx()
             $0.msbc = codec == OCBM.seamCodecMsbc ? MSBCUplinkEncoder() : nil
+            $0.eld = eld
+            $0.generation = generation
+            $0.tapID = tapID
         }
 
         do {
@@ -277,6 +399,8 @@ final class MicCapture: @unchecked Sendable {
             // converter installed above resamples, so the input node is never asked for 8 kHz.
             if codec == OCBM.seamCodecMsbc {
                 Self.logger.info("mic uplink armed \(sampleRate, format: .fixed(precision: 0), privacy: .public) Hz mSBC (\(channels, privacy: .public)ch, 60 B/7.5 ms eSCO packets, hw \(hwFormat.sampleRate, format: .fixed(precision: 0), privacy: .public) Hz)")
+            } else if let generation, let eld {
+                Self.logger.info("mic uplink armed AAC-ELD 16000 Hz mono / 480 samples, \(eld.backend, privacy: .public) encoder, generation=\(generation, privacy: .public)")
             } else {
                 let fb = Self.uplinkFrameBytes(rate: sampleRate, channels: channels)
                 Self.logger.info("mic uplink armed \(sampleRate, format: .fixed(precision: 0), privacy: .public) Hz (\(channels, privacy: .public)ch, \(fb, privacy: .public) B/20 ms frames, hw \(hwFormat.sampleRate, format: .fixed(precision: 0), privacy: .public) Hz)")
@@ -287,6 +411,17 @@ final class MicCapture: @unchecked Sendable {
             state.withLock { s in
                 s.isCapturing = false
             }
+            tx.withLock { $0 = UplinkTx() }
+        }
+    }
+
+    private func markCapturing(sampleRate: Double, channels: UInt32, codec: UInt8, generation: UInt32?) {
+        state.withLock { s in
+            s.isCapturing = true
+            s.targetRate = sampleRate
+            s.targetChannels = channels
+            s.targetCodec = codec
+            s.targetGeneration = generation
         }
     }
 
@@ -298,6 +433,19 @@ final class MicCapture: @unchecked Sendable {
             return true
         }
         guard wasCapturing else { return }
+        #if DEBUG
+        let fixture = tx.withLock { t -> (Bool, FixtureOutput?) in
+            guard t.synthetic else { return (false, nil) }
+            let output = t.fixtureOutput
+            t = UplinkTx()
+            return (true, output)
+        }
+        if fixture.0 {
+            saveFixtureOutput(fixture.1)
+            Self.logger.info("Debug microphone fixture stopped")
+            return
+        }
+        #endif
         engine.inputNode.removeTap(onBus: 0)
         tx.withLock { $0 = UplinkTx() } // also drops the mSBC encoder, if one was armed
         engine.stop()
@@ -306,7 +454,7 @@ final class MicCapture: @unchecked Sendable {
 
     // MARK: - Process
 
-    private func processInput(buffer: AVAudioPCMBuffer, converter conv: AVAudioConverter) {
+    private func processInput(buffer: AVAudioPCMBuffer, converter conv: AVAudioConverter, tapID: UInt64) {
         // Stop-gate: a tap callback already in flight when stopCapture ran must not emit PCM.
         guard state.withLock({ $0.isCapturing }) else { return }
         // A2: the (converter, format) pair is frozen at tap install; a reconfigure tears the tap
@@ -355,7 +503,7 @@ final class MicCapture: @unchecked Sendable {
         guard let channelData = outputBuffer.int16ChannelData?[0] else { return }
 
         let pcmData = Data(bytes: channelData, count: byteCount)
-        emitUplink(pcmData, rate: targetFormat.sampleRate, channels: targetFormat.channelCount)
+        emitUplink(pcmData, rate: targetFormat.sampleRate, channels: targetFormat.channelCount, tapID: tapID)
     }
 
     /// Cut the converted PCM into exact CH_MIC chunks, carrying the remainder, and account for the
@@ -363,14 +511,19 @@ final class MicCapture: @unchecked Sendable {
     /// 100 ms lump means the first frame of every lump is 80 ms late relative to a steady feed, which
     /// on a call is audible as choppiness rather than latency. Under mSBC the chunk is 7.5 ms because
     /// that is one air packet — the same argument, decided by the codec instead of by us.
-    private func emitUplink(_ pcm: Data, rate: Double, channels: AVAudioChannelCount) {
+    private func emitUplink(_ pcm: Data, rate: Double, channels: AVAudioChannelCount, tapID: UInt64) {
         var out: [Data] = []
+        var generation: UInt32?
+        var synthetic = false
         var line: (n: Int, rms: Double)? = nil
         tx.withLock { t in
+            guard t.tapID == tapID else { return }
+            generation = t.generation
+            synthetic = t.synthetic
             // Frame size and encoder are read as one under the lock: pairing a 20 ms cut with the
             // mSBC encoder (or a 7.5 ms cut with none) would put malformed packets on the SCO socket.
-            let frameBytes = Self.uplinkChunkBytes(rate: rate, channels: UInt32(channels),
-                                                   codec: t.msbc == nil ? 0 : OCBM.seamCodecMsbc)
+            let codec = t.eld != nil ? OCBM.uplinkCodecHostEld : (t.msbc != nil ? OCBM.seamCodecMsbc : 0)
+            let frameBytes = Self.uplinkChunkBytes(rate: rate, channels: UInt32(channels), codec: codec)
             t.residual.append(pcm)
             // RMS over the whole callback (not per frame): a silent uplink — muted input device, wrong
             // device selected, TCC granted but the mic capturing digital zero — is otherwise invisible.
@@ -385,16 +538,27 @@ final class MicCapture: @unchecked Sendable {
             while t.residual.count >= frameBytes {
                 let frame = Data(t.residual.prefix(frameBytes))
                 t.residual.removeFirst(frameBytes)
-                t.frames += 1
                 if let enc = t.msbc {
                     // 120 samples in, one 60-byte eSCO packet out. A nil return can only mean a
                     // wrong-sized frame, which `frameBytes` rules out — drop rather than hand the box
                     // a malformed packet it would write to the SCO socket verbatim.
                     if let pkt = enc.packet(from: frame) { out.append(pkt) }
+                } else if let enc = t.eld {
+                    if let au = enc.packet(from: frame) { out.append(au) }
                 } else {
                     out.append(frame)
                 }
             }
+            t.frames += out.count
+            #if DEBUG
+            if t.fixtureOutput != nil {
+                for au in out {
+                    t.fixtureOutput?.encoded.append(UInt8(au.count & 0xff))
+                    t.fixtureOutput?.encoded.append(UInt8(au.count >> 8))
+                    t.fixtureOutput?.encoded.append(au)
+                }
+            }
+            #endif
             let now = ProcessInfo.processInfo.systemUptime
             if t.lastLog == 0 {
                 t.lastLog = now
@@ -405,7 +569,14 @@ final class MicCapture: @unchecked Sendable {
                 t.frames = 0; t.sumSq = 0; t.samples = 0
             }
         }
-        for chunk in out { onPCMData?(chunk) }
+        for chunk in out {
+            guard tx.withLock({ $0.tapID == tapID }) else { break }
+            if let generation {
+                onELDData?(chunk, generation, synthetic)
+            } else {
+                onPCMData?(chunk)
+            }
+        }
         if let l = line {
             Self.logger.info("mic tx=\(l.n, privacy: .public) frames rms=\(l.rms, format: .fixed(precision: 4), privacy: .public)")
         }

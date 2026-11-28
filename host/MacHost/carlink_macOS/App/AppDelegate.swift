@@ -1108,16 +1108,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // AVAudioEngine lifecycle. onPCMData feeds straight into the client (its own queue serializes).
         let mic = MicCapture()
         mic.onPCMData = { [weak client] pcm in client?.sendMicPCM(pcm) }
+        mic.onELDData = { [weak client] au, generation, synthetic in
+            client?.sendMicELD(au, generation: generation, synthetic: synthetic)
+        }
         self.micCapture = mic
-        mic.requestPermission() // surface the TCC prompt now, not mid-Siri
-        client.onUplinkGate = { [weak self] on, rate, channels, codec in
+        #if DEBUG
+        let environment = ProcessInfo.processInfo.environment
+        if let wav = environment["CARLINK_DEBUG_MIC_WAV"] {
+            mic.configureDebugFixture(path: wav, outputPath: environment["CARLINK_DEBUG_MIC_AU_OUT"])
+        } else {
+            mic.requestPermission()
+        }
+        #else
+        mic.requestPermission()
+        #endif
+        let eldBackend = HostEldEncoder.availableBackend
+        client.supportsHostMicEld = eldBackend != nil
+        Self.logger.info("host AAC-ELD mic encoder: \(eldBackend ?? "unavailable", privacy: .public)")
+        client.onUplinkGate = { [weak self, weak client, weak mic] gate, revision in
             Task { @MainActor in
-                guard let self, let mic = self.micCapture else { return }
-                if on {
-                    // `codec` is 0 (S16LE PCM) for every CarPlay uplink and for HFP narrowband; the box
-                    // sends OCBM.seamCodecMsbc when the call negotiated wideband, and MicCapture then
-                    // ships 60-byte mSBC air packets instead of 20 ms PCM frames.
-                    mic.startCapture(sampleRate: Double(rate), channels: UInt32(channels), codec: codec)
+                guard let self, let mic, self.micCapture === mic,
+                      client?.isCurrentMicGate(revision) == true else { return }
+                if let gate {
+                    mic.startCapture(sampleRate: Double(gate.rate), channels: UInt32(gate.channels),
+                                     codec: gate.codec, generation: gate.generation)
                 } else {
                     mic.stopCapture()
                 }

@@ -1709,12 +1709,123 @@ do {
     check(lastPayload(t, channel: OCBM.chInput) == [OCBM.inputTelephony, 9], "telephony payload = [inputTelephony][index]")
 
     // Mic uplink rides CH_MIC (not CH_INPUT) as raw PCM bytes, no wrapper.
+    t.inject(ctrlFrame([OCBM.ctUplink, 1, 0x80, 0x3e, 0, 0, 1]))
     c.sendMicPCM(Data([0xDE, 0xAD, 0xBE, 0xEF]))
     check(waitUntil(2.0) { lastPayload(t, channel: OCBM.chMic) != nil }, "mic PCM frame emitted on CH_MIC")
     check(lastPayload(t, channel: OCBM.chMic) == [0xDE, 0xAD, 0xBE, 0xEF], "mic PCM payload is raw bytes, no wrapper")
 
     c.disconnect()
 }
+
+section("Host AAC-ELD microphone uplink")
+do {
+    let gate: [UInt8] = [OCBM.ctUplink, 1, 0x80, 0x3e, 0, 0, 1, OCBM.uplinkCodecHostEld,
+                         0xe0, 1, 0x78, 0x56, 0x34, 0x12]
+    let generation: UInt32 = 0x12345678
+    check(OCBM.micUplinkGate(gate, hostEld: true)?.generation == generation, "valid ELD gate")
+    check(OCBM.micUplinkGate(gate, hostEld: false) == nil, "ELD gate requires negotiation")
+    check(OCBM.micUplinkGate(Array(gate.dropLast()), hostEld: true) == nil, "truncated ELD gate is rejected")
+    check(OCBM.micUplinkGate(Array(gate.prefix(10)) + [0, 0, 0, 0], hostEld: true) == nil,
+          "ELD gate requires a nonzero generation")
+    check(OCBM.micUplinkGate(Array(gate.prefix(8)) + [0, 2] + Array(gate.suffix(4)), hostEld: true) == nil,
+          "ELD gate requires 480 samples")
+    check(OCBM.micHostEldPayload(Data(), generation: generation) == nil, "empty ELD AU is rejected")
+    check(OCBM.micHostEldPayload(Data(count: OCBM.hostEldMaxAu + 1), generation: generation) == nil,
+          "oversize ELD AU is rejected")
+    if let encoder = HostEldEncoder() {
+        let tone = (0..<480).map { Int16(sin(Double($0) * 0.17) * 12000) }
+        let pcm = tone.withUnsafeBytes { Data($0) }
+        check(encoder.packet(from: Data()) == nil, "encoder requires one PCM frame")
+        let first = encoder.packet(from: pcm)
+        let second = encoder.packet(from: pcm)
+        check((first?.count ?? 0) > 2 && (second?.count ?? 0) > 2,
+              "native encoder emits consecutive raw AUs for a nonzero tone")
+    } else {
+        check(HostEldEncoder.availableBackend == nil, "encoder absence disables negotiation")
+    }
+
+    let t = FakeTransport()
+    let c = OCBMClient(transport: t)
+    c.supportsHostMicEld = true
+    let firstMicWrite = DispatchSemaphore(value: 0)
+    let releaseMicWrite = DispatchSemaphore(value: 0)
+    let stall = Mutex(true)
+    let micWrites = Mutex<[UInt64]>([])
+    t.writeDecider = { frame in
+        if OCBM.readLE16(frame, 8) == OCBM.chMic {
+            micWrites.withLock { $0.append(DispatchTime.now().uptimeNanoseconds) }
+            if stall.withLock({ first in defer { first = false }; return first }) {
+                firstMicWrite.signal()
+                _ = releaseMicWrite.wait(timeout: .now() + 3)
+            }
+        }
+        return true
+    }
+    c.connect()
+    check(waitUntil(2) { ctrlCount(t, OCBM.ctHello) == 1 }, "host starts HELLO")
+    // The capability is in the second byte of the LE mask.
+    t.inject(ctrlFrame([OCBM.ctHelloAck, 1, 0, 1, 0, 0]))
+    check(waitUntil(2) { ctrlCount(t, OCBM.ctSubscribe) >= 1 }, "host subscribes")
+    let config = t.writes.first {
+        $0.count > OCBM.hdrLen && OCBM.readLE16($0, 8) == OCBM.chCtrl && $0[OCBM.hdrLen] == OCBM.ctSubscribe
+    }.map { String(decoding: $0.dropFirst(OCBM.hdrLen + 1), as: UTF8.self) }
+    check(config?.split(separator: "\n").contains("mic_host_eld: true") == true,
+          "SUBSCRIBE opts into host ELD when advertised")
+    t.inject(ctrlFrame(gate))
+    c.sendMicELD(Data([0x11, 0x22]), generation: generation)
+    check(firstMicWrite.wait(timeout: .now() + 2) == .success, "first ELD AU sent")
+    check(lastPayload(t, channel: OCBM.chMic) == [0x78, 0x56, 0x34, 0x12, 0x11, 0x22],
+          "CH_MIC carries generation u32 LE and one raw AU")
+    for i in UInt8(0)..<8 { c.sendMicELD(Data([i]), generation: generation) }
+    releaseMicWrite.signal()
+    check(waitUntil(2) { micWrites.withLock { $0.count } >= 7 }, "six queued AUs drain after stall")
+    let expected = (UInt8(2)..<8).map { [0x78, 0x56, 0x34, 0x12, $0] }
+    let written = t.writes.filter { OCBM.readLE16($0, 8) == OCBM.chMic }
+    check(written.dropFirst().map { Array($0.dropFirst(OCBM.hdrLen)) } == expected,
+          "blocked USB keeps only the latest six AUs")
+    check(written.allSatisfy { $0[10] == OCBM.fSom | OCBM.fEom | OCBM.micFlagHostEld },
+          "live host ELD marks the codec without synthetic provenance")
+    let times = micWrites.withLock { $0 }
+    check(times.count == 7 && zip(times.dropFirst(), times).allSatisfy { $0 - $1 >= 25_000_000 },
+          "queued AUs are paced without a catch-up burst")
+
+    stall.withLock { $0 = true }
+    c.sendMicELD(Data([0x33]), generation: generation)
+    check(firstMicWrite.wait(timeout: .now() + 2) == .success, "old generation starts a USB write")
+    c.sendMicELD(Data([0x44]), generation: generation)
+    t.inject(ctrlFrame([OCBM.ctUplink, 0, 0, 0, 0, 0, 0]))
+    t.inject(ctrlFrame(Array(gate.prefix(10)) + [0x79, 0x56, 0x34, 0x12]))
+    c.sendMicELD(Data([0x55]), generation: generation)
+    c.sendMicELD(Data([0x66]), generation: generation + 1, synthetic: true)
+    releaseMicWrite.signal()
+    check(waitUntil(2) { lastPayload(t, channel: OCBM.chMic)?.last == 0x66 },
+          "new generation drains after an old USB write completes")
+    c.disconnect()
+    check(channelFrameCount(t, channel: OCBM.chMic) == 9, "gate transition flushes and rejects old queued AUs")
+    #if DEBUG
+    let synthetic = t.writes.last { OCBM.readLE16($0, 8) == OCBM.chMic }
+    check(synthetic?[10] == OCBM.fSom | OCBM.fEom | OCBM.micFlagHostEld | OCBM.micFlagSynthetic,
+          "debug fixture marks synthetic provenance")
+    #endif
+}
+
+#if DEBUG
+section("Debug host microphone — WAV fixture validation")
+do {
+    let pcm = [UInt8](repeating: 0x22, count: 32000)
+    var wav = Array("RIFF".utf8) + [0, 0, 0, 0] + Array("WAVEfmt ".utf8)
+        + [16, 0, 0, 0, 1, 0, 1, 0] + [0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 16, 0]
+        + Array("data".utf8) + [0, 0, 0, 0] + pcm
+    OCBM.writeLE32(&wav, 4, UInt32(wav.count - 8))
+    OCBM.writeLE32(&wav, 24, 16000)
+    OCBM.writeLE32(&wav, 28, 32000)
+    OCBM.writeLE32(&wav, 40, UInt32(pcm.count))
+    check((try? DebugMicFixture.pcmWav(wav)) == Data(pcm), "WAV fixture preserves native PCM")
+    check((try? DebugMicFixture.pcmWav(Array(wav.dropLast()))) == nil, "truncated WAV rejected")
+    OCBM.writeLE16(&wav, 22, 2)
+    check((try? DebugMicFixture.pcmWav(wav)) == nil, "stereo WAV rejected")
+}
+#endif
 
 // ════════════════════════════════════════════════════════════════════════════
 // StreamMetrics gaps (top-5 test #3): idleGapMs cross-idle reset, fps_drop re-fire,
@@ -2758,35 +2869,37 @@ section("OCBM client — CT_UPLINK codec byte (7-byte = PCM, 8-byte = mSBC)")
 do {
     let t = FakeTransport()
     let c = OCBMClient(transport: t)
-    let gate = Mutex<(Bool, UInt32, UInt8, UInt8)?>(nil)
-    c.onUplinkGate = { on, rate, ch, codec in gate.withLock { $0 = (on, rate, ch, codec) } }
+    let gate = Mutex<(OCBM.MicUplinkGate?, UInt64)?>(nil)
+    c.onUplinkGate = { format, revision in gate.withLock { $0 = (format, revision) } }
+    c.connect()
+    check(waitUntil(2) { ctrlCount(t, OCBM.ctHello) >= 1 }, "HELLO sent")
+    t.inject(ctrlFrame([OCBM.ctHelloAck]))
+    check(waitUntil(2) { ctrlCount(t, OCBM.ctSubscribe) >= 1 }, "SUBSCRIBE sent")
 
     func le32(_ v: UInt32) -> [UInt8] { [UInt8(v & 0xFF), UInt8((v >> 8) & 0xFF), UInt8((v >> 16) & 0xFF), UInt8((v >> 24) & 0xFF)] }
 
     // The pre-2026-09-04 shape. It must keep meaning PCM forever: the box still sends OFF this way.
     t.inject(ctrlFrame([OCBM.ctUplink, 1] + le32(8000) + [1]))
-    check(waitUntil(1.0) { gate.withLock { $0 }?.1 == 8000 }, "7-byte CT_UPLINK still parses")
-    check(gate.withLock { $0 }?.3 == 0, "a 7-byte CT_UPLINK means codec 0 (PCM)")
+    check(gate.withLock { $0 }?.0?.rate == 8000, "7-byte CT_UPLINK still parses")
+    check(gate.withLock { $0 }?.0?.codec == 0, "a 7-byte CT_UPLINK means codec 0 (PCM)")
 
     // HFP wideband: 16 kHz mono, mSBC.
-    gate.withLock { $0 = nil }
     t.inject(ctrlFrame([OCBM.ctUplink, 1] + le32(16000) + [1, OCBM.seamCodecMsbc]))
-    check(waitUntil(1.0) { gate.withLock { $0 } != nil }, "8-byte CT_UPLINK parses")
-    let g = gate.withLock { $0 }
-    check(g?.0 == true && g?.1 == 16000 && g?.2 == 1 && g?.3 == 4,
+    let g = gate.withLock { $0 }?.0
+    check(g?.rate == 16000 && g?.channels == 1 && g?.codec == 4,
           "8-byte CT_UPLINK yields ON / 16000 Hz / 1 ch / codec 4 (mSBC)")
 
-    // OFF carries no format, and must zero the codec so a stale mSBC gate cannot survive a hangup.
+    // OFF clears the entire gate so a stale mSBC gate cannot survive hangup.
     gate.withLock { $0 = nil }
     t.inject(ctrlFrame([OCBM.ctUplink, 0] + le32(0) + [0]))
-    check(waitUntil(1.0) { gate.withLock { $0 } != nil }, "OFF gate delivered")
-    check(gate.withLock { $0 }?.0 == false && gate.withLock { $0 }?.3 == 0, "OFF zeroes rate/channels/codec")
+    check(gate.withLock { $0 } != nil && gate.withLock { $0 }?.0 == nil, "OFF clears the active gate")
 
-    // A truncated CT_UPLINK must not index past the payload.
+    // A truncated CT_UPLINK must stop capture without reading past the payload.
+    t.inject(ctrlFrame([OCBM.ctUplink, 1] + le32(16000) + [1, OCBM.seamCodecMsbc]))
     gate.withLock { $0 = nil }
     t.inject(ctrlFrame([OCBM.ctUplink, 1, 0x80, 0x3E]))
-    pump(0.2)
-    check(gate.withLock { $0 } == nil, "a truncated CT_UPLINK is ignored, not read past")
+    check(gate.withLock { $0 } != nil && gate.withLock { $0 }?.0 == nil, "a truncated CT_UPLINK clears the gate")
+    c.disconnect()
 }
 
 section("OCBMAVDecrypt — SEAM_FORMAT codec 4 + 60-byte SEAM_PKT_PLAIN (HFP wideband)")

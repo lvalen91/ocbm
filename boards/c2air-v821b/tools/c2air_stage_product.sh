@@ -1,0 +1,49 @@
+#!/bin/sh
+# Run from the C2Air rescue shell with the product scripts already in a staging directory.
+# This stages files but leaves the initramfs boot selection unchanged.
+set -eu
+umask 077
+S=${1:?pass the product script directory}
+R=/mnt/root
+P=$R/var/lib/ocbm
+
+grep -q '^mtd:rootfs /mnt/root jffs2 rw' /proc/mounts || {
+    echo 'C2Air JFFS2 is not mounted writable' >&2
+    exit 1
+}
+test -x "$R/bin/busybox"
+test -x "$R/usr/sbin/hostapd"
+test -x "$R/usr/sbin/hostapd_cli"
+test -s "$P/overlay.tgz"
+test ! -e "$R/etc/c2air-release" || { echo 'product boot is already armed' >&2; exit 1; }
+test "$(sha256sum "$P/overlay.tgz" | cut -d' ' -f1)" = "$(cat "$P/overlay.sha256")"
+
+mkdir -p "$R/dev" "$R/proc" "$R/sys" "$R/run" "$R/tmp" "$R/sbin" "$R/etc" "$R/opt/ocbm" "$R/usr/local/bin"
+for applet in $("$R/bin/busybox" --list); do
+    target="$R/bin/$applet"
+    if [ ! -e "$target" ] && [ ! -L "$target" ]; then ln -s busybox "$target"; fi
+done
+for h in radio-up radio-down radio-id radio-status bt-attach net-up net-down; do
+    test -x "/sbin/$h"
+    cp -L "/sbin/$h" "$R/sbin/$h"
+done
+for f in usb.conf ncm.sh radio.conf; do
+    test -r "/etc/$f"
+    cp -L "/etc/$f" "$R/etc/$f"
+done
+for h in c2air_product_init c2air_product_ocbm c2air_product_maintenance c2air_mainline_supervisor; do
+    sh -n "$S/$h.sh"
+done
+cp "$S/c2air_product_init.sh" "$R/init"
+cp "$S/c2air_product_ocbm.sh" "$R/sbin/c2air-ocbm-start"
+cp "$S/c2air_product_maintenance.sh" "$R/sbin/c2air-ocbm-maintenance"
+cp "$S/c2air_mainline_supervisor.sh" "$R/sbin/c2air-ocbm-supervisor"
+cat >"$R/sbin/reboot" <<'REBOOT'
+#!/bin/sh
+sync
+exec /bin/busybox reboot -f
+REBOOT
+chmod 755 "$R/init" "$R/sbin/c2air-ocbm-start" "$R/sbin/c2air-ocbm-maintenance" \
+    "$R/sbin/c2air-ocbm-supervisor" "$R/sbin/reboot"
+sync
+echo 'C2Air product root staged; boot selection remains unchanged'
