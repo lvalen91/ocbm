@@ -61,6 +61,9 @@ T0.1 (unpinned `crates/vendor`), N6 (CORE lock across the JNI upcall), HEVC read
 B-F2 (partial), N14/N15 (Kotlin-path gaps against the reference), R6.6.27-29 (box-side credential
 rotation/scrub), BP-1..BP-4 (found 2026-10-08 evening), N25 (READ_LOGS cause).
 
+Open test handoff, not started: CarPlay discovery and iAP2 over the GM radio's own Bluetooth, with the CCPA as MFi
+source only ([`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md)). It does not change the design in `04`.
+
 Unexplained: the radio cold-restart at 04:48:50 during rc2 testing and a ~13 min adb transport dropout with no
 reboot on `6c95684`; the first may have been the same kind of event (unconfirmed). Cause unknown, no kernel/USB
 lines found.

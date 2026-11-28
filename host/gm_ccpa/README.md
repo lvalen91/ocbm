@@ -96,6 +96,7 @@ apk/              build output (symlink into $OCBM_CACHE made by hand, ignored; 
 | [`11_HARDENING_PLAN.md`](docs/11_HARDENING_PLAN.md) | Status ledger: landed, open, deferred, device-verified |
 | [`12_OBSERVED_FLOW.md`](docs/12_OBSERVED_FLOW.md) | The session as observed on hardware, phase by phase, with failure points |
 | [`13_AUDIO_ROUTING.md`](docs/13_AUDIO_ROUTING.md) | Audio routing, volume groups, voice design, mic uplink |
+| [`14_GM_BT_OPEN_TEST.md`](docs/14_GM_BT_OPEN_TEST.md) | Open test handoff, not started: CarPlay discovery and iAP2 over the GM radio's own Bluetooth |
 
 ## Archive and rollback
 
