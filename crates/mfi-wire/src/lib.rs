@@ -21,6 +21,99 @@
 
 use std::io::{self, Read, Write};
 
+/// Read the coprocessor's authentication protocol, which is independent of
+/// its device revision. The 3.x challenge length register is read-only.
+pub fn hardware_auth_v3(read: impl FnMut(u8, &mut [u8]) -> bool, digest_len: usize) -> Option<bool> {
+    match (hardware_protocol_major(read)?, digest_len) {
+        (2, 20) => Some(false),
+        (3, 32) => Some(true),
+        _ => None,
+    }
+}
+
+fn hardware_protocol_major(mut read: impl FnMut(u8, &mut [u8]) -> bool) -> Option<u8> {
+    // On the CCPA, the first read immediately after copying the certificate can
+    // transfer successfully yet return a stale byte. Retry before using/denying a profile.
+    for attempt in 0..3 {
+        let mut version = [0];
+        if read(0x02, &mut version) && matches!(version[0], 2 | 3) {
+            return Some(version[0]);
+        }
+        if attempt < 2 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    None
+}
+
+/// Copy a hardware certificate using the AuthV3 register pages. Retain the
+/// bulk read used by the existing 2.x drivers.
+pub fn hardware_certificate(mut read: impl FnMut(u8, &mut [u8]) -> bool) -> Option<Vec<u8>> {
+    let major = hardware_protocol_major(&mut read)?;
+    let mut len = [0; 2];
+    if !read(0x30, &mut len) {
+        return None;
+    }
+    let len = usize::from(u16::from_be_bytes(len));
+    match (major, len) {
+        (2, 1..=2048) => {
+            let mut cert = vec![0; len];
+            read(0x31, &mut cert).then_some(cert)
+        }
+        (3, 1..=640) => {
+            let mut cert = vec![0; len];
+            for (page, bytes) in cert.chunks_mut(128).enumerate() {
+                if !read(0x31 + page as u8, bytes) {
+                    return None;
+                }
+            }
+            Some(cert)
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn hardware_auth_requires_protocol_register_and_matching_digest() {
+    let probe = |version, len| {
+        hardware_auth_v3(|reg, bytes| {
+            assert_eq!(reg, 0x02);
+            bytes[0] = version;
+            true
+        }, len)
+    };
+    assert_eq!(probe(2, 20), Some(false));
+    assert_eq!(probe(3, 32), Some(true));
+    assert_eq!(probe(2, 32), None);
+    assert_eq!(probe(3, 20), None);
+    assert_eq!(probe(4, 32), None);
+    assert_eq!(hardware_auth_v3(|_, _| false, 20), None);
+    let mut samples = [0xcd, 2].into_iter();
+    assert_eq!(
+        hardware_auth_v3(|_, out| { out[0] = samples.next().unwrap(); true }, 20),
+        Some(false)
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn auth_v3_certificate_reads_five_register_pages() {
+    let mut reads = Vec::new();
+    let cert = hardware_certificate(|reg, bytes| {
+        reads.push((reg, bytes.len()));
+        match reg {
+            0x02 => bytes[0] = 3,
+            0x30 => bytes.copy_from_slice(&608u16.to_be_bytes()),
+            _ => bytes.fill(reg),
+        }
+        true
+    }).unwrap();
+    assert_eq!(reads, [(0x02, 1), (0x30, 2), (0x31, 128), (0x32, 128), (0x33, 128), (0x34, 128), (0x35, 96)]);
+    assert_eq!(cert[128], 0x32);
+    assert_eq!(cert.len(), 608);
+}
+
 pub const MAGIC: [u8; 4] = *b"MFI1";
 pub const HEADER_LEN: usize = 9;
 

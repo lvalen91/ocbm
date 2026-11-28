@@ -4,6 +4,21 @@
 
 Every known-open item in one place, plus the ordered roadmap. An item leaves this file only when it is closed with evidence.
 
+## SBC/Pi wired CarPlay is not fully documented (2026-11-27)
+
+The owner states it was tested on SBC/Pi. Record in the owning documents: the tested boards and OS/kernel, how the
+phone-facing port switches between host and gadget (kernel and device-tree settings, commands), the gadget functions, the
+`iap2d` transport used (the in-tree `box/iap2d` opens `/dev/android_iap2`), the MFi source and the power arrangement.
+Current statement: [../ocbm/01_ROLES_AND_MFI_SOURCE.md](../ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).
+
+## CarlinkAndroid has no Android Auto engine (2026-11-27)
+
+Android Auto in `host/CarlinkAndroid` `:app` is unimplemented. Code check: no AA session, TLS or channel code;
+`CH_IP` and the `PM_*_AA` values appear as protocol constants and names only; `VehicleConfigYaml.kt` pushes
+`android_auto: false`. The box side hands the AA protocol to the host over `CH_IP`; the macOS client is in
+`host/MacHost/carlink_macOS/AA/`. Detail: *AA is not reachable with this app today* in
+`host/CarlinkAndroid/OCBMANDROID.md`. Implement, then test wired and wireless.
+
 ## State at 2026-10-28
 
 Commits on `main` that day: `bd78cef` (licence and credit: `baseline/` is derived from f-io/LIVI and is
@@ -1285,17 +1300,18 @@ not been run on the C2Air's new baseline image.)*
   management / the app's adapter/management tab), **RTSP** `0x41` (app-driven SETUP relay, seam `:9106`), ECHO
   `0xFF`, DISCARD `0x0FFF`. `CT_SETTIME` clock-sync verified. Authoritative constants:
   `crates/ocbm-proto/src/lib.rs`.
-- **Root + deploy** — open telnet/SSH over USB-NCM (no password set as shipped; no keys or certificates), UART console (persistent 115200), SPI programmer, live
+- **Root + deploy** — open telnet/SSH over USB-NCM (no password set as shipped; no keys or certificates), UART console (persistent 115200), live
   overlay iteration (on a CCPA: NXP i.MX, ARMv7; there is no FEL and no U-Boot console, and no
   recovery except a kernel-initramfs recovery boot or an SPI programmer, so a brick without one is
-  permanent — see `01_RECOVERY.md`); plus OCBM `push` for binaries once `ocbmd` is running. **Persistent FHS install**
+  permanent — see `01_RECOVERY.md`; corrected 2026-11-28: the SPI programmer was listed here as proven, but no
+  programmer restore has been run); plus OCBM `push` for binaries once `ocbmd` is running. **Persistent FHS install**
   (daemons in `/usr/sbin`, tools in `/usr/bin`, scripts in `/script`) + turnkey boot: a cold boot comes
   up with a live OCBM link, zero bootstrapping (reboot-proven). **CORRECTED 2026-08-16 — the installer:**
   the current path is `tools/ncm_base_install.sh` then `tools/ocbm_install.sh --full` (reversible trial
   before finalize; `--full` also places `btd` and the `radio_detect.sh`/`radio_hal.sh`/
   `radio_ap_up.sh` seam). `tools/install_fhs.sh` still works but is the older OCBM-era subset —
-  `ocbmd`/`iap2d`/`carplayd` + `iap_role_switch` only (it once also placed `rx-connect`, merged into
-  `carplayd` 2026-09-08), no wireless stack and no radio seam.
+  `ocbmd`/`iap2d`/`carplayd`, `iap_role_switch` and boot/supervisor scripts, which it overwrites (it once also placed
+  `rx-connect`, merged into `carplayd` 2026-09-08), no wireless stack and no radio seam.
   See [`../ops/01_RECOVERY.md`](../ops/01_RECOVERY.md).
 - **MFi** — a genuine Apple MFi coprocessor drives authentication; the project is MFi-version agnostic.
   On a CCPA it is the 2.0C part at `/dev/i2c-1 @0x11` (DeviceVersion 0x03, 945 B certificate, 128 B

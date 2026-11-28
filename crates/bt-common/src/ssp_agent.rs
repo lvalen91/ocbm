@@ -386,7 +386,7 @@ fn apply_setting(sock: &mut File, opcode: u16, index: u16, params: &[u8], name: 
 }
 
 /// Build one mgmt command frame: `[opcode LE16][controller index LE16][param len LE16][params]`.
-fn build_cmd(opcode: u16, index: u16, params: &[u8]) -> Vec<u8> {
+pub(crate) fn build_cmd(opcode: u16, index: u16, params: &[u8]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(6 + params.len());
     buf.extend_from_slice(&opcode.to_le_bytes());
     buf.extend_from_slice(&index.to_le_bytes());
@@ -395,7 +395,7 @@ fn build_cmd(opcode: u16, index: u16, params: &[u8]) -> Vec<u8> {
     buf
 }
 
-fn open_mgmt_socket() -> std::io::Result<File> {
+pub(crate) fn open_mgmt_socket() -> std::io::Result<File> {
     // SOCK_CLOEXEC — this HCI mgmt socket is live across av::ensure_av_layer()'s fork+exec of the
     // detached daemons (av.rs:13); see sdp_server::open_l2cap_listener for the full reasoning.
     let fd = unsafe {

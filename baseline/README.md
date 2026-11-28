@@ -793,7 +793,13 @@ libblkid the recipe does not build (§7).
 3. Write the kernel partition and erase env:
    - **from our recovery** (revision 1 or 2): `flash-kernel <kernel-part.img|host:port|/mnt/usb/...> <sha256>`
      (`--dry-run` first if in doubt). `flash-kernel` does NOT clear the bootstate mark: if recovery was entered with
-     `reboot-recovery`, run `flash_eraseall -q /dev/mtd5` before the final `reboot`, or the next boot stays in recovery (§7.0b);
+     `reboot-recovery`, run `NO_REBOOT=1 flash-kernel ...`, then `flash_eraseall -q /dev/mtd5`, then `reboot` (without
+     `NO_REBOOT=1`, `flash-kernel` reboots by itself and the unit comes back into recovery, §7.0b; if that happens,
+     erase mtd5 there and reboot);
+   - **The two routes below are manual and have none of `flash-kernel`'s on-unit checks** (staged-head match,
+     staged-head probe, read-back compare, U-Boot unchanged). Read back exactly the image's length from the written
+     partition, compare its sha256 with the staged image's, and **if they differ do NOT erase env, reboot or power off**:
+     rewrite and compare again. A hash of the whole partition differs from the image's whenever the image is shorter.
    - **from LIVI** (same partition map): what LIVI's own provisioner does, `flashcp img /dev/mtd2 &&
      sha256sum /dev/mtd2`, then `flash_eraseall -q /dev/mtd1` (env), verify, `reboot -f`, all under
      `setsid` (`flashcp` because LIVI's rescue has no `flash_erase`, `imx6ul/boot.rs:204-231`; the
@@ -801,7 +807,9 @@ libblkid the recipe does not build (§7).
    - **from the vendor/OCBM system** (vendor map: env inside mtd0, kernel = mtd1): the RUNBOOK's
      LIVI procedure (push the stock-compatible `flash_erase` first, the unit has none),
      `flash_erase /dev/mtd1 0 0; cat img > /dev/mtd1; sha256sum /dev/mtd1`, then
-     `flash_erase /dev/mtd0 196608 1` (byte offset, mtd-utils 1.4.8), reboot.
+     `flash_erase /dev/mtd0 196608 1` (byte offset, mtd-utils 1.4.8), reboot. **That last erase is inside vendor
+     `mtd0`, which also holds U-Boot: check the offset (196608 = 0x30000, the env block) and the count (1) before
+     running it.** Run it only after the read-back matches.
 4. The new kernel boots into recovery (unless the rootfs MTD already holds a baseline squashfs). There:
    `flash-rootfs <host>:5611 <sha256>` with `python3 -I common/tools/serve_once.py rootfs.img` on the
    host, or (revision 2) `scp -O rootfs.img root@192.168.50.2:/tmp/` then `flash-rootfs /tmp/rootfs.img
@@ -813,7 +821,12 @@ libblkid the recipe does not build (§7).
 5. Back to stock (UNTESTED): from recovery, flashcp the unit's `mtd2.bin` split into its first 0xc60000
    B (rootfs), next 0x10000 (customer), last 0x10000 (bootstate) — `flash-rootfs` refuses JFFS2, so this
    is manual — then `flash-kernel --restore mtd1.bin <sha256>`. Or the SPI programmer image.
-6. **Revision 3 on a unit that runs revision 2: the rootfs only** (the kernel config is unchanged and the
+   **Use only this unit's own backups.** `--restore` skips the head comparison; its remaining image-content guard only
+   checks that the staging area is not erased flash. The tracked `boards/ccpa-imx6ul/stock/mtd1.bin` has data there, so
+   another unit's dump can pass it. Whether any raw dump's staged blocks reproduce its head is unverified.
+6. *(A revision-specific procedure that assumes NCM. A unit that boots as the OCBM accessory has no NCM address
+   until it is switched to NCM (`ocbm-host ncm`, which changes the boot default, §2.8) or you use the UART.)*
+   **Revision 3 on a unit that runs revision 2: the rootfs only** (the kernel config is unchanged and the
    41 modules are byte-identical, §7.0, so the revision-2 kernel stayed; the unit has run revision 5's since 2026-10-20/21, §7.0b). `flash-rootfs` exists only in the
    recovery, and the rootfs MTD must not be written from the rootfs it runs, so: (a) into recovery from the
    running rootfs, `ssh root@192.168.50.2 reboot-recovery` (sets the bootstate mark, `reboot`; the next boot

@@ -83,6 +83,7 @@ client isolation never applies.
 
 Not implemented, deliberately: **wired CarPlay**. It needs OTG/UDC role toggling on the
 USB-C port, which currently carries adb.
+*(Scope, 2026-11-27: a limit of this Pi 4 build as recorded, not of OCBM or of SBCs; [support and requirements](../ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).)*
 
 ---
 
@@ -259,6 +260,7 @@ Two habits that actually catch it, both now in the code:
 5. **Mic uplink (AAC-ELD) is absent on arm64** — `mic-uplink-eld` needs a cross-built
    libfdk-aac. Already a known gap upstream.
 6. **Wired CarPlay** — out of scope for now (OTG/UDC role toggling).
+   *(Scope, 2026-11-27: a limit of this Pi 4 build as recorded, not of OCBM or of SBCs; [support and requirements](../ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).)*
 
 ---
 

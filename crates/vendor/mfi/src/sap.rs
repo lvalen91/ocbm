@@ -1,7 +1,7 @@
 //! MFi-SAP — the accessory (server) side of the MFi Secure Association Protocol used by the
 //! receiver's `/auth-setup`. Station-to-Station key exchange: X25519 ECDH for the shared secret,
-//! SHA-1-derived AES-128-CTR key/IV, and an RSA signature over `SHA1(ourPK ‖ peerPK)` produced by
-//! the MFi chip (via [`MfiSigner`]). Clean-room from the protocol behaviour (cf. `MFiSAP.c`) on
+//! SHA-1-derived AES-128-CTR key/IV, and a signature over the transcript digest produced by
+//! the configured [`MFiSigner`]. Clean-room from the protocol behaviour (cf. `MFiSAP.c`) on
 //! RustCrypto + x25519-dalek — no Apple source transliterated.
 //!
 //! Exchange (server): in `M1 = <1:version><32:peer X25519 pub>`, out
@@ -9,11 +9,16 @@
 
 use aes::cipher::{KeyIvInit, StreamCipher};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use x25519_dalek::{PublicKey, StaticSecret};
 
 use crate::auth_client::MfiSigner;
 
 type Aes128Ctr = ctr::Ctr128BE<aes::Aes128>;
+
+/// CarPlay Simulator's MFi-SAP v1 uses SHA-256 for compact coprocessor
+/// certificates up to and including 0x280 bytes.
+pub const AUTH_V3_CERT_MAX_LEN: usize = 0x280;
 
 /// The only supported MFi-SAP version.
 pub const VERSION1: u8 = 1;
@@ -88,7 +93,11 @@ impl MfiSapServer {
     }
 
     /// Process client M1 and produce server M2, generating a fresh random ECDH key.
-    pub fn exchange<S: MfiSigner>(&mut self, m1: &[u8], signer: &mut S) -> Result<Vec<u8>, SapError> {
+    pub fn exchange<S: MfiSigner>(
+        &mut self,
+        m1: &[u8],
+        signer: &mut S,
+    ) -> Result<Vec<u8>, SapError> {
         let mut sk = [0u8; 32];
         getrandom::getrandom(&mut sk).map_err(|_| SapError::Rng)?;
         self.exchange_with_secret(m1, signer, sk)
@@ -121,11 +130,27 @@ impl MfiSapServer {
         // Salted SHA-1 of the shared secret → AES key (first 16 of the 20-byte hash) and IV.
         let aes_key = sha1_of(&[b"AES-KEY", &shared[..]]);
         let aes_iv = sha1_of(&[b"AES-IV", &shared[..]]);
-        // The MFi chip signs SHA1(ourPK ‖ peerPK); the cert lets the phone verify it.
-        let digest = sha1_of(&[our_pk.as_bytes(), &peer]);
-
-        let mut sig = signer.create_signature(&digest).map_err(SapError::Signer)?;
         let cert = signer.copy_certificate().map_err(SapError::Signer)?;
+        // The transcript and AES derivation are shared. Only the signing digest
+        // changes with the compact AuthV3 certificate format.
+        let mut sig = if !cert.is_empty() && cert.len() <= AUTH_V3_CERT_MAX_LEN {
+            let mut hash = Sha256::new();
+            hash.update(our_pk.as_bytes());
+            hash.update(peer);
+            let signature = signer
+                .create_signature(&hash.finalize())
+                .map_err(SapError::Signer)?;
+            if signature.len() != 64 {
+                return Err(SapError::Signer(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "MFi AuthV3 requires a 64-byte ECDSA signature",
+                )));
+            }
+            signature
+        } else {
+            let digest = sha1_of(&[our_pk.as_bytes(), &peer]);
+            signer.create_signature(&digest).map_err(SapError::Signer)?
+        };
 
         let mut cipher =
             Aes128Ctr::new_from_slices(&aes_key[..16], &aes_iv[..16]).expect("16-byte key/iv");
@@ -145,7 +170,10 @@ impl MfiSapServer {
     /// Encrypt/decrypt post-auth data in place. AES-CTR is symmetric, and the counter continues
     /// from where M2 left off (matching `MFiSAP_Encrypt`/`MFiSAP_Decrypt` sharing one context).
     pub fn crypt(&mut self, data: &mut [u8]) -> Result<(), SapError> {
-        self.aes.as_mut().ok_or(SapError::NotReady)?.apply_keystream(data);
+        self.aes
+            .as_mut()
+            .ok_or(SapError::NotReady)?
+            .apply_keystream(data);
         Ok(())
     }
 }

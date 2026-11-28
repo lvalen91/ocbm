@@ -125,7 +125,7 @@ boot-reconnect target (`revisions.txt:274`). The list and the preferred pointer 
 
 ## 3. Architecture decisions
 
-### D1. Wire: `MGMT_SET_PREFERRED = 0x06` on CH_MGMT — not the pushed YAML
+### D1. Wire: `MGMT_SET_PREFERRED = 0x07` on CH_MGMT — not the pushed YAML
 
 Agents 4 and 8 argued for a YAML field. **Rejected** on agent 3's evidence:
 
@@ -196,7 +196,7 @@ if it happened to be a 25-byte multiple — **parsed as a bogus bond and loaded 
 controller** by rolled-back code. It would also race `ssp_agent`'s unlocked read-modify-write
 `persist_link_key`. Separate file, always.
 
-### D6. Feature-gate on `CAP_KNOWN_DEV = 0x40`
+### D6. Feature-gate on `CAP_KNOWN_DEV = 0x100`
 
 An old box drops unknown MGMT verbs at `_ => {}` (`main.rs:2060`, end of `handle_mgmt`'s match) with
 **no ACK at all**, leaving the
@@ -232,20 +232,22 @@ app's own model. Malformed MACs are still rejected with `status 1`.
 
 ```rust
 // crates/ocbm-proto/src/lib.rs
-pub const MGMT_SET_PREFERRED: u8 = 0x06; // [MGMT_SET_PREFERRED][ascii MAC "AA:BB:.."] -> the reconnect
+pub const MGMT_SET_PREFERRED: u8 = 0x07; // [MGMT_SET_PREFERRED][ascii MAC "AA:BB:.."] -> the reconnect
                                          // loop pages this bond FIRST each round. PREFER, not ONLY:
                                          // the other bonds stay in the rotation. Empty payload =
                                          // clear. EPHEMERAL (docs/carplay/02_SESSION_LIFECYCLE.md): held per session, cleared on
                                          // go_idle/startup, never persisted; the app re-asserts after
                                          // every SUBSCRIBE. ACKed via MGMT_ACK; the live value is
                                          // reported as MGMT_INFO's "preferred".
-pub const CAP_KNOWN_DEV: u32 = 0x0000_0040; // box honours MGMT_SET_PREFERRED + reports "preferred"
+pub const CAP_KNOWN_DEV: u32 = 0x0000_0100; // box honours MGMT_SET_PREFERRED + reports "preferred"
 ```
 
-Opcode audit: host→box MGMT `0x01`-`0x05` taken, box→host `0x81`/`0x82` taken; `0x06` is free. CT_*
-is taken through `0x18` (`CT_PHONE_IDENT`); this proposal adds no CT_*.
+Opcode audit: host→box MGMT `0x01`-`0x05` taken, box→host `0x81`/`0x82` taken; `0x07` is free. This proposal adds no CT_*.
+*(Corrected 2026-11-28: the plan used MGMT `0x06` and capability `0x40`. Both are now taken, by `MGMT_ENTER_NCM`
+(reboots the box into NCM) and `CAP_AIRPLAY`; `0x80` is `CAP_MFI_TEST_SIGNER`. Recheck `crates/ocbm-proto` before
+implementing.)*
 
-ACK: the existing `[MGMT_ACK][0x06][status]`, `0` = stored, `1` = malformed. Correlation is the
+ACK: the existing `[MGMT_ACK][0x07][status]`, `0` = stored, `1` = malformed. Correlation is the
 echoed verb byte only — there is no sequence token.
 
 ### 4.2 `ocbmd`
@@ -502,8 +504,8 @@ rather than an injected `now`. Still to build: the Rust seams `parse_preferred` 
 
 ### JVM — wire (Kotlin, over `FakeTransport`)
 
-- **T1** Golden request bytes, verb hand-written as literal `0x06`, plus one assert pinning
-  `Ocbm.MGMT_SET_PREFERRED == 0x06`. *Mutation:* change the const; lowercase the MAC.
+- **T1** Golden request bytes, verb hand-written as literal `0x07`, plus one assert pinning
+  `Ocbm.MGMT_SET_PREFERRED == 0x07`. *Mutation:* change the const; lowercase the MAC.
 - **T2** Full-envelope golden (16-byte header, `channel = 40 00` LE, hand-computed hcheck).
 - **T3** ACK round-trip, status 0 and 1. *Mutation:* swap `r[2]` for `r[1]`.
 - **T4** A stale ACK for a *different* verb must not satisfy the call. *Mutation:* change
@@ -515,7 +517,7 @@ rather than an injected `now`. Still to build: the Rust seams `parse_preferred` 
 
 ### JVM — wire (Rust, ocbmd `mod tests`)
 
-- **T8** `assert_eq!(p::MGMT_SET_PREFERRED, 0x06)` — with T1, makes cross-language drift impossible.
+- **T8** `assert_eq!(p::MGMT_SET_PREFERRED, 0x07)` — with T1, makes cross-language drift impossible.
 - **T9** `set_preferred(mac, path)` path-parameterized (as `forget_one_bond`'s hardcoded const is
   untestable today): normalized uppercase, atomic rename. *Mutation:* drop the rename.
 - **T10** Malformed args → `status 1` **and no file written** (pre-create, assert unchanged).
@@ -564,7 +566,7 @@ rather than an injected `now`. Still to build: the Rust seams `parse_preferred` 
 The house rule is stated three times already (`OcbmFramingTest.kt:12-16`, `BinaryPlistTest.kt:9-14`,
 `hid.rs:110`). Three places it will try to sneak in here:
 
-1. **Verb bytes** — hand-write `0x06`; asserting against the constant tests nothing about the number.
+1. **Verb bytes** — hand-write `0x07`; asserting against the constant tests nothing about the number.
 2. **MAC byte order** — hand-type both forms. A shared reversal error is the single most likely bug.
 3. **Store round-trip** — `read(write(x)) == x` passes for any self-consistent format, including one
    a future version cannot read.

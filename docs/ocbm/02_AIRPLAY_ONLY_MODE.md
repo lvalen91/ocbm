@@ -138,6 +138,11 @@ likely sender (INFERRED); unexplained, OPEN.
 
 ### 4.3 Pairing and MFi (VERIFIED)
 
+`airplayd` shares the MFi-SAP SHA-1/SHA-256 selection with `carplayd` and accepts the
+same opt-in `OCBM_MFI_TEST_SIGNER` environment variable. The capture below used the CCPA's
+2.0C chip. End-to-end AuthV3 AirPlay testing remains open.
+See [MFi sources](01_ROLES_AND_MFI_SOURCE.md).
+
 - Transient pair-setup is SRP-6a only (no Ed25519 exchange, no M5/M6); the 64-byte SRP session key is the
   pairing secret for the control channel and for the stream keys below. `pk` is advertised but unused in
   this flow.

@@ -40,8 +40,12 @@ protocol can be adapted to other hardware and operating systems.
 
 ## Status
 
-CarPlay and Android Auto both work end to end, wired and wireless, with the macOS and AAOS host
-apps. The C2Air and the Pi ports are earlier-stage. Per-feature detail:
+With a box running the full OCBM stack, CarPlay works end to end, wired and wireless, with the macOS
+and `CarlinkAndroid` (AAOS) host apps, and so does Android Auto with the macOS app (the in-tree `CarlinkAndroid` `:app` has no
+Android Auto engine yet). AirPlay mirroring is experimental and needs a host app that supports it.
+What each mode needs from the hardware:
+[support and requirements](docs/ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).
+The C2Air and the Pi ports are earlier-stage. Per-feature detail:
 [docs/carplay/](docs/README.md#carplay--the-carplay-protocol-and-session) and
 [docs/androidauto/01_SESSION_AND_AV.md](docs/androidauto/01_SESSION_AND_AV.md). Open work:
 [docs/ops/04_OPEN_ITEMS.md](docs/ops/04_OPEN_ITEMS.md).

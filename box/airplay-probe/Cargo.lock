@@ -425,6 +425,7 @@ dependencies = [
  "ctr",
  "getrandom",
  "sha1",
+ "sha2",
  "x25519-dalek",
 ]
 

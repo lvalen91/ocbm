@@ -426,7 +426,7 @@ arm() {
     return 1
   fi
   echo "[sup] host PRESENT -> go projection-ready + ARM"
-  /script/projection_up.sh; _pu=$?
+  env $(mfi_signer_env) /script/projection_up.sh; _pu=$?
   if [ "$_pu" = 2 ]; then
     # Exit 2 = the BOX is missing something (projection_up's prerequisite check), not a phone fault.
     # Propagated so the caller can refuse to count it toward the ladder — see the PROJ_ENV branch.
@@ -476,7 +476,7 @@ arm() {
   # ONE process now: carplayd starts its own mDNS advertise/browse thread after it binds :5000
   # (box/carplayd/src/discovery.rs). That ordering is why the separate launch is gone rather than
   # merely moved — rx-connect used to advertise before the RTSP port was listening.
-  env OCBM_FWD_ENC=1 $CM $LT $MB setsid carplayd >>"$AL" 2>&1 &   # /usr/sbin/carplayd
+  env $(mfi_signer_env) OCBM_FWD_ENC=1 $CM $LT $MB setsid carplayd >>"$AL" 2>&1 &   # /usr/sbin/carplayd
   armed=1
   claim_carplay_owner   # tell the box (and aa-bridge) that wired CarPlay owns the port
   # fresh establishment window for this session
@@ -831,6 +831,13 @@ pairing_mode() {
 # SDIO driver), so dropping wlan_on.sh leaves Bluetooth fully working.
 wifi_ap_enabled() { ! grep -qiE '^[[:space:]]*wifi_ap:[[:space:]]*false' "$WIRELESS_CFG" 2>/dev/null; }
 
+# The host can select the staged signer. Only the adapter controls its executable path.
+mfi_signer_env() {
+  if grep -qE '^mfi_test_signer:[[:space:]]*true[[:space:]]*$' "$WIRELESS_CFG" 2>/dev/null; then
+    printf '%s\n' 'OCBM_MFI_TEST_SIGNER=/opt/ocbm/bin/authv3-sign'
+  fi
+}
+
 # Pull one scalar out of the host YAML, stripping any surrounding quotes. Values may contain spaces
 # (an SSID like `myChevrolet 32D4`), so everything after the colon is taken verbatim.
 cfg_value() {
@@ -883,6 +890,10 @@ apply_host_wifi_creds() {
 }
 
 wireless_up() {
+  if [ "$(cat "$FLAG" 2>/dev/null)" != 1 ] || [ ! -s "$WIRELESS_CFG" ]; then
+    echo "[sup] waiting for a host subscription with projection configuration"
+    return
+  fi
   if radio_off; then
     echo "[sup] radios inhibited (CT_RADIO off) — skipping wireless bring-up"
     return
@@ -983,23 +994,38 @@ wireless_up() {
   # BOX_WIFI_AP is read by the inner shell at runtime (the body is single-quoted on purpose, so the
   # decision travels as an env var rather than by interpolating into the wrapper's argv).
   # shellcheck disable=SC2086  # AV_SUPPRESS is a deliberate word-split of VAR=VAL assignments
-  env $AV_SUPPRESS BT_PAIRING_MODE="$mode" BT_SSP_INTERACTIVE="$(pairing_interactive)" BOX_WIFI_AP="$ap" OCBM_WL_REAPED="$_wl_reaped" setsid sh -c '
+  env $(mfi_signer_env) $AV_SUPPRESS BT_PAIRING_MODE="$mode" BT_SSP_INTERACTIVE="$(pairing_interactive)" BOX_WIFI_AP="$ap" OCBM_WL_REAPED="$_wl_reaped" OCBM_WL_PRESENT="$FLAG" OCBM_WL_CONFIG="$WIRELESS_CFG" setsid sh -c '
+    projection_config_ready() {
+      [ "$(cat "$OCBM_WL_PRESENT" 2>/dev/null)" = 1 ] &&
+        [ -s "$OCBM_WL_CONFIG" ] && [ ! -f /tmp/radio_off ]
+    }
+    projection_config_ready || exit 0
+    radio_event() {
+      radio_uptime=$(cut -d " " -f 1 /proc/uptime 2>/dev/null)
+      printf "[radio_startup] event=%s uptime_s=%s\\n" "$1" "${radio_uptime:-unknown}" >>/tmp/box.log
+    }
     # Radio bring-up goes through the chipset-neutral seam. It resolves this unit'"'"'s own
     # bring-up mapping at runtime, so the supervisor never names a chip, a module or an attach
     # helper. Exit codes: 0 converged / 1 failed / 2 already up / 3 unsupported on this variant.
-    # Previously these were /script/wlan_on.sh and /script/bt_on.sh — the IW416 baseline'"'"'s own
-    # scripts, which simply do not exist on a Realtek or Broadcom unit, so wireless bring-up
-    # failed SILENTLY here (the calls sit in this detached wrapper, redirected, exit status
-    # unread) while wired projection kept working and nothing looked wrong.
     if [ "$BOX_WIFI_AP" = "0" ]; then
       echo "[sup] wifi_ap:false -> box SoftAP SUPPRESSED (BT-only bridge role; the head-unit app owns Wi-Fi)" >/tmp/wlan.log
+      radio_event external_ap
     else
       sh /script/radio_hal.sh wifi_ap_on >/tmp/wlan.log 2>&1
+      ap_rc=$?
+      case "$ap_rc" in
+        0|2) radio_event ap_ready ;;
+        *) radio_event ap_failed; echo "[sup] Wi-Fi AP bring-up stopped (radio HAL status $ap_rc)" >>/tmp/box.log; exit 1 ;;
+      esac
     fi
-    # bt.log stays the small truncated per-attempt status file that docs/wireless/01_BT_AND_RADIO.md
-    # tells an operator to cat directly. This call is foreground (no trailing ampersand), so teeing
-    # its combined stdout/stderr into the universal log costs nothing and changes no lifecycle.
-    sh /script/radio_hal.sh bt_on 2>&1 | tee -a /tmp/box.log >/tmp/bt.log
+    projection_config_ready || exit 0
+    sh /script/radio_hal.sh bt_on >/tmp/bt.log 2>&1
+    bt_rc=$?
+    cat /tmp/bt.log >>/tmp/box.log
+    case "$bt_rc" in
+      0|2) radio_event bluetooth_ready ;;
+      *) radio_event bluetooth_failed; echo "[sup] Bluetooth bring-up stopped (radio HAL status $bt_rc)" >>/tmp/box.log; exit 1 ;;
+    esac
     # BENCH LEVER (2026-09-03): opt-in btmon capture for this wireless session. Armed by either the
     # file flag or the env var -- the outer `env BT_PAIRING_MODE=... setsid sh -c` wrapper
     # above only lists the vars it OVERRIDES, so CARPLAY_BTMON, if exported by the caller, still
@@ -1037,6 +1063,7 @@ wireless_up() {
         _i=$((_i + 1)); sleep 0.2
       done
     fi
+    projection_config_ready || exit 0
     : > /tmp/carplayd_wl.log
     # S5: O_APPEND (>>), not >. The in-place tail-truncate in bound_logs (~:551-555) relies on
     # the writer fd being O_APPEND so writes after truncation land at the new end-of-file; a

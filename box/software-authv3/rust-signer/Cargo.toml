@@ -1,0 +1,11 @@
+[package]
+name = "authv3-sign"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+hex = "0.4"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+
+[build-dependencies]
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }

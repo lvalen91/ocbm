@@ -43,6 +43,7 @@ dependencies = [
 name = "airplayd"
 version = "0.1.0"
 dependencies = [
+ "box-common",
  "chacha20poly1305",
  "libc",
  "mdns-sd",
@@ -51,6 +52,7 @@ dependencies = [
  "ocbm-proto",
  "pairing",
  "plist",
+ "portable-atomic",
  "rtsp",
 ]
 
@@ -120,6 +122,7 @@ dependencies = [
  "libc",
  "mfi-wire",
  "ocbm-proto",
+ "portable-atomic",
  "sha2",
  "signal-hook",
 ]
@@ -154,6 +157,7 @@ dependencies = [
 name = "carplayd"
 version = "0.1.0"
 dependencies = [
+ "box-common",
  "carplay-iap2-core",
  "libc",
  "mdns-sd",
@@ -448,8 +452,10 @@ dependencies = [
 name = "iap2d"
 version = "0.1.0"
 dependencies = [
+ "box-common",
  "carplay-iap2-core",
  "libc",
+ "mfi-wire",
 ]
 
 [[package]]
@@ -547,6 +553,7 @@ dependencies = [
  "ctr",
  "getrandom",
  "sha1",
+ "sha2",
  "x25519-dalek",
 ]
 
@@ -635,7 +642,9 @@ version = "0.1.0"
 dependencies = [
  "box-common",
  "libc",
+ "mfi-wire",
  "ocbm-proto",
+ "portable-atomic",
 ]
 
 [[package]]

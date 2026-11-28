@@ -285,35 +285,29 @@ mod remote {
 /// Fetch the accessory certificate. CopyCertificate: reg `0x30` len (2 BE), reg `0x31` cert. Same
 /// return shape as `carplay_iap2_core::mfi::cert()` (the auth op `0x01`), fed to iAP2 0xAA01.
 pub fn cert() -> Option<Vec<u8>> {
+    if let Some(path) = box_common::mfi_test_signer::configured_path().ok()? {
+        return box_common::mfi_test_signer::certificate(&path);
+    }
     if let Some(addr) = remote_addr() {
         return remote::cert(addr);
     }
     let _lock = MfiLock::acquire()?; // serialize vs iap2d for the whole cert read (#109)
-    let mut lb = [0u8; 2];
-    if !i2c_rd(0x30, &mut lb) {
-        return None;
-    }
-    let n = ((lb[0] as usize) << 8) | lb[1] as usize;
-    if n == 0 || n > 2048 {
-        return None;
-    }
-    let mut o = vec![0u8; n];
-    if !i2c_rd(0x31, &mut o) {
-        return None;
-    }
-    Some(o)
+    mfi_wire::hardware_certificate(i2c_rd)
 }
 
 /// Sign a challenge digest. CreateSignature: write challenge (`0x20` len, `0x21` data), go
 /// (`0x10`=1), poll status bit4, read `0x11` len / `0x12` sig. Same as the auth op `0x02`, fed to
 /// iAP2 0xAA03.
 pub fn sign(chal: &[u8]) -> Option<Vec<u8>> {
+    if let Some(path) = box_common::mfi_test_signer::configured_path().ok()? {
+        return box_common::mfi_test_signer::sign(&path, chal);
+    }
     if let Some(addr) = remote_addr() {
         return remote::sign(addr, chal);
     }
     let _lock = MfiLock::acquire()?; // hold the lock across the ENTIRE stateful sequence (#109)
-    let clen = chal.len();
-    if !i2c_wr(0x20, &[(clen >> 8) as u8, clen as u8]) {
+    let auth_v3 = mfi_wire::hardware_auth_v3(i2c_rd, chal.len())?;
+    if !auth_v3 && !i2c_wr(0x20, &[0, 20]) {
         return None;
     }
     if !i2c_wr(0x21, chal) {
@@ -357,7 +351,7 @@ pub fn sign(chal: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let n = ((sl[0] as usize) << 8) | sl[1] as usize;
-    if n == 0 || n > 256 {
+    if n == 0 || n > 256 || (auth_v3 && n != 64) {
         return None;
     }
     let mut sig = vec![0u8; n];

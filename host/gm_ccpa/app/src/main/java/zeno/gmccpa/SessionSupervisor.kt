@@ -1008,6 +1008,7 @@ class SessionSupervisor internal constructor(
             }
             rung1Skipped = false
             val done = runRung(rung, why, fast)
+            if (done) PortStatus.step("recovery rung $rung ran: $why")
             // The latest rung-1 attempt decides (v5.7 F010): a re-entry at rung 1 ([onBoxRelinked])
             // that now runs replaces an earlier skip.
             if (rung == 1) skipped1 = rung1Skipped
@@ -1190,6 +1191,7 @@ class SessionSupervisor internal constructor(
         if (next != phase) {
             val line = "${phase.label} -> ${next.label}  ($detail)"
             if (next.isFailure) log.e(line) else log.i(line)
+            PortStatus.step("phase: $line")
             // The phase is the one piece of standing state a capture most needs at a random
             // offset, so it lives on the Board alongside the listener, adverts and core. FAILED for
             // the failure phases (Board.failed is its own E line and leaves the dump reading

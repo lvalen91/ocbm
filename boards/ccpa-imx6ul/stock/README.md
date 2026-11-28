@@ -53,6 +53,10 @@ A restore uses the local copies; only `mtd0.bin`/`mtd1.bin` are in this folder.
   ownership headers + dead-line removal across the retained scripts.
 
 ## SPI programmer restore (Macronix MX25L12835F, 16MB SOP8)
+**These dumps are from one unit. Restore another unit only from its own backup.** The first three 64 KiB kernel blocks
+are DCP-encrypted per chip, so this `mtd1.bin` or full image on another unit is expected to leave it with no bootable
+kernel (inferred, not tested). The full image also carries this unit's credentials. A programmer restore is untested.
+
 Write CPC200-CCPA_full_nor_16MB.bin to chip offset 0x000000 (full-chip erase+program+verify).
 Or per-region: mtd0->0x0, mtd1->0x40000, mtd2->0x380000.
 Both use the local copies above (`CPC200-CCPA_full_nor_16MB.bin`, `mtd2.bin`).

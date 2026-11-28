@@ -32,14 +32,20 @@ Source: `baseline/README.md` section 2.2 (Recovery, inside the kernel image) and
 The mainline kernel carries a recovery initramfs. Ways in: the UART shell (respawned); on NCM 192.168.50.2
 telnet :23 (unauthenticated) and SSH :22 (SSH, SCP, SFTP). USB-stick flashing: `usb-update` mounts the first
 suitable FAT/exFAT partition and, if the stick has `ccpa-baseline/{rootfs.img,kernel-part.img}` plus
-`.sha256`, runs the flash helpers. `flash-rootfs` and `flash-kernel` refuse without a matching sha256; an
+`.sha256`, runs the flash helpers.
+**WARNING: in the default build (`RECOVERY_USB=1`) this is automatic.** Every recovery boot starts `usb-update` in the
+background. With a bundle on the stick it writes the rootfs, then the kernel (skipped if the rootfs step failed),
+unattended, and reboots if it wrote anything. Power loss during a kernel write can need a SPI programmer. **Remove the
+stick unless you intend to install.** Installing from a stick is untested on hardware (`baseline/README.md` section 2.2).
+ `flash-rootfs` and `flash-kernel` refuse without a matching sha256; an
 interrupted rootfs write is repairable. `reboot-recovery` from the rootfs works (README section 7.5).
 Limit: recovery cannot repair an interrupted write of its own kernel (power loss between the kernel write and
 the env erase leaves no bootable kernel; a SPI programmer is then needed, README section 2.2). U-Boot is
 never written; only its 64 KB env block is erased. Hardware status: proven on one IW416 unit, 2026-10-20
-(README Status and sections 7.4, 7.5). Update flow: the Carlinkit firmware accepts the update, then a
-recovery-capable boot image (kernel + initramfs) installs the baseline rootfs image (README section 5;
-the detailed flow was not re-read for this edit).
+(README Status and sections 7.4, 7.5). Install flow from vendor firmware (corrected 2026-11-28; README section 5): the
+image is staged on the host with `stage_kernel.py`, the kernel partition is written by hand from a root shell, U-Boot
+converts the staged head at the next boot, and the new kernel's recovery installs the rootfs with `flash-rootfs`
+(or boots straight to a baseline squashfs already there).
 
 ### OCBM `CONSOLE` mode
 
@@ -97,7 +103,11 @@ is `/dev/mtd1` and the kernel `/dev/mtd2`, `baseline/README.md`), so do not reus
 
 **Commission a unit with `tools/ncm_base_install.sh` then `tools/ocbm_install.sh`**, whose
 `manifest()` is the authoritative file set. `tools/install_fhs.sh` is NOT the commissioning path any
-more — it is the quick live-overlay refresh of an already-commissioned box. The FHS layout it lays
+more — it is the quick live-overlay refresh of an already-commissioned box.
+**WARNING:** it overwrites `ocbm_boot.sh`, `session_supervisor.sh` and other scripts, but installs neither the radio
+scripts the supervisor calls (`radio_detect.sh`, `radio_hal.sh`, `radio_ap_up.sh`) nor `btd` or `aa-bridge`. On a unit
+without a matching radio seam, expect radio bring-up to fail. Use `tools/ocbm_install.sh --full` unless you know the
+installed files match. The FHS layout it lays
 down is still what ships:
 
 The rootfs is **jffs2 (rw)**, so the open userspace persists across reboots. `tools/install_fhs.sh`

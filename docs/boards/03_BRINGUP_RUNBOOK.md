@@ -105,6 +105,7 @@ adb shell 'ss -ltn | grep -E "9001|9002|9003|9004"'
    (`Run in legacy mode? true`), so there are no volume groups at all. That is the likely cause of
    the "volume jerks and resets" behaviour and it is an image fix — see `docs/boards/04_IMAGE_REBUILD_GUIDE.md`.
 6. **Wired CarPlay** — out of scope by decision (OTG/UDC role toggling on the port carrying adb).
+   *(Scope, 2026-11-27: a limit of this Pi 4 build as recorded, not of OCBM or of SBCs; [support and requirements](../ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).)*
 7. **Android Auto** — licensing-gated, not engineering-gated. There is no public head-unit SDK.
 
 ## 6. Image-level changes

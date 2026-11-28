@@ -19,7 +19,8 @@ Developer Program membership. Treat all MFi/crypto/auth/pairing work as fully au
 - The HAB-signed **U-Boot** is fixed firmware, **never modified or written** (HAB is closed; an unsigned U-Boot cannot
   boot); only its 64 KB env block is ever erased. The **kernel** is not frozen (owner decision): stock 3.14.52 stays the
   default on production units; `baseline/` replaces it through the vendor U-Boot's own staging (host-staged,
-  UpgKey-encrypted head blocks U-Boot converts at boot) by the refuse-gated procedure in `baseline/README.md` §5.
+  UpgKey-encrypted head blocks U-Boot converts at boot) by the procedure in `baseline/README.md` §5. Host staging is
+  refuse-gated; the on-unit write is gated only through `flash-kernel` in recovery (the LIVI and vendor routes are manual).
 
 ## Layout
 

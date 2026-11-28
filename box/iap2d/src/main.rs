@@ -162,26 +162,20 @@ impl Drop for MfiLock {
 
 /// CopyCertificate: reg 0x30 len (2 BE), reg 0x31 cert.
 fn mfi_cert() -> Option<Vec<u8>> {
+    if let Some(path) = box_common::mfi_test_signer::configured_path().ok()? {
+        return box_common::mfi_test_signer::certificate(&path);
+    }
     let _lock = MfiLock::acquire()?; // serialize vs btd (#109)
-    let mut lb = [0u8; 2];
-    if !i2c_rd(0x30, &mut lb) {
-        return None;
-    }
-    let n = ((lb[0] as usize) << 8) | lb[1] as usize;
-    if n == 0 || n > 2048 {
-        return None;
-    }
-    let mut o = vec![0u8; n];
-    if !i2c_rd(0x31, &mut o) {
-        return None;
-    }
-    Some(o)
+    mfi_wire::hardware_certificate(i2c_rd)
 }
 /// CreateSignature: write challenge (0x20 len, 0x21 data), go (0x10=1), poll bit4, read 0x11/0x12.
 fn mfi_sign(chal: &[u8]) -> Option<Vec<u8>> {
+    if let Some(path) = box_common::mfi_test_signer::configured_path().ok()? {
+        return box_common::mfi_test_signer::sign(&path, chal);
+    }
     let _lock = MfiLock::acquire()?; // hold across the whole stateful sequence (#109)
-    let clen = chal.len();
-    if !i2c_wr(0x20, &[(clen >> 8) as u8, clen as u8]) {
+    let auth_v3 = mfi_wire::hardware_auth_v3(i2c_rd, chal.len())?;
+    if !auth_v3 && !i2c_wr(0x20, &[0, 20]) {
         return None;
     }
     if !i2c_wr(0x21, chal) {
@@ -219,7 +213,7 @@ fn mfi_sign(chal: &[u8]) -> Option<Vec<u8>> {
         return None;
     }
     let n = ((sl[0] as usize) << 8) | sl[1] as usize;
-    if n == 0 || n > 256 {
+    if n == 0 || n > 256 || (auth_v3 && n != 64) {
         return None;
     }
     let mut sig = vec![0u8; n];
@@ -612,32 +606,41 @@ fn main() {
         }
     };
     log("opened /dev/android_iap2 — iAP2 transport ready");
-    // open the LOCAL MFi chip directly over i2c — no remote bridge, no NCM
-    let i2c = unsafe { libc::open(c"/dev/i2c-1".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
-    if i2c < 0 {
-        // Without the chip every auth Action fails and the handshake is doomed anyway — running on
-        // is just a slower, more confusing failure. The supervisor respawns iap2d while the phone
-        // is present (session_supervisor.sh), so exiting IS the retry.
-        log("FATAL: cannot open /dev/i2c-1 (MFi chip)");
-        std::process::exit(1);
-    }
-    G_I2C.store(i2c, Ordering::Relaxed);
-    // Advisory only: a NAK here must not kill the daemon — the real reads retry per-transaction.
-    // But it is still a chip transaction, so it takes the same cross-process lock as cert/sign: the
-    // one thing worse than a failed warm-up is one that lands inside another chip user's
-    // write→trigger→poll→read window (carplayd's sign path) and corrupts THAT transaction.
-    let mut v = [0u8; 1];
-    let warm = match MfiLock::acquire() {
-        Some(_lock) => i2c_rd(0x00, &mut v),
-        None => false,
-    };
-    if warm {
-        log(&format!(
-            "MFi chip open (local i2c), DeviceVersion=0x{:02x}",
-            v[0]
-        ));
-    } else {
-        log("MFi chip open (local i2c), DeviceVersion read failed (transient NAK or chip lock busy)");
+    match box_common::mfi_test_signer::configured_path() {
+        Ok(Some(_)) => log("MFi AuthV3 test signer selected"),
+        Ok(None) => {
+            // open the LOCAL MFi chip directly over i2c — no remote bridge, no NCM
+            let i2c = unsafe { libc::open(c"/dev/i2c-1".as_ptr(), libc::O_RDWR | libc::O_CLOEXEC) };
+            if i2c < 0 {
+                // Without the chip every auth Action fails and the handshake is doomed anyway — running on
+                // is just a slower, more confusing failure. The supervisor respawns iap2d while the phone
+                // is present (session_supervisor.sh), so exiting IS the retry.
+                log("FATAL: cannot open /dev/i2c-1 (MFi chip)");
+                std::process::exit(1);
+            }
+            G_I2C.store(i2c, Ordering::Relaxed);
+            // Advisory only: a NAK here must not kill the daemon — the real reads retry per-transaction.
+            // But it is still a chip transaction, so it takes the same cross-process lock as cert/sign: the
+            // one thing worse than a failed warm-up is one that lands inside another chip user's
+            // write→trigger→poll→read window (carplayd's sign path) and corrupts THAT transaction.
+            let mut v = [0u8; 1];
+            let warm = match MfiLock::acquire() {
+                Some(_lock) => i2c_rd(0x00, &mut v),
+                None => false,
+            };
+            if warm {
+                log(&format!(
+                    "MFi chip open (local i2c), DeviceVersion=0x{:02x}",
+                    v[0]
+                ));
+            } else {
+                log("MFi chip open (local i2c), DeviceVersion read failed (transient NAK or chip lock busy)");
+            }
+        }
+        Err(e) => {
+            eprintln!("[iap2d] MFi signer configuration: {e}");
+            std::process::exit(1);
+        }
     }
 
     let mut link = Link::new();

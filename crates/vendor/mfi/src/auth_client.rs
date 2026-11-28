@@ -5,11 +5,10 @@
 
 use std::io;
 
-/// Supplies the MFi certificate + RSA signatures (the genuine MFi chip on the CCPA, reached directly
-/// over local I2C). Abstracted as a trait so the MFi-SAP server can be unit-tested with a mock signer.
+/// Supplies the accessory certificate and its corresponding RSA or ECDSA signatures.
 pub trait MfiSigner {
     /// The accessory's MFi certificate (DER), used by the phone to verify the signature.
     fn copy_certificate(&mut self) -> io::Result<Vec<u8>>;
-    /// RSA signature over a 20-byte SHA-1 digest.
+    /// Sign the protocol's prehashed digest (SHA-1 for 2.x, SHA-256 for 3.x).
     fn create_signature(&mut self, digest: &[u8]) -> io::Result<Vec<u8>>;
 }

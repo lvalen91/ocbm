@@ -701,6 +701,7 @@ class CarPlayActivity : Activity() {
             } catch (e: Exception) {
                 runCatching { ss?.close() }   // deliberate: discarding a socket whose bind failed
                 log.e("bind :$port attempt ${attempt + 1}/$BIND_RETRIES failed: ${e.message}")
+                zeno.gmccpa.PortStatus.error("seam tcp :$port", "bind failed: ${e.message}")
                 try { Thread.sleep(BIND_BACKOFF_MS) } catch (_: InterruptedException) { return null }
             }
         }
@@ -710,6 +711,8 @@ class CarPlayActivity : Activity() {
     private fun serve(gen: AtomicBoolean, srv: ServerSocket, label: String, body: (java.io.InputStream) -> Unit) {
         val port = srv.localPort
         val board = boardFor(label)
+        val statusName = "seam tcp :$port"
+        zeno.gmccpa.PortStatus.state(statusName, "open ($label), waiting")
         Thread({
             var acceptFailures = 0
             try {
@@ -728,11 +731,13 @@ class CarPlayActivity : Activity() {
                         if (srv.isClosed) {
                             log.e("$label accept: socket closed while live — ${t.javaClass.simpleName}: ${t.message}")
                             SessionTrace.Board.failed(board, "server socket closed with the session live — listener retired (${t.javaClass.simpleName})")
+                            zeno.gmccpa.PortStatus.error(statusName, "socket closed with the session live: ${t.javaClass.simpleName}")
                             break
                         }
                         if (++acceptFailures >= SEAM_ACCEPT_FAILURES_FATAL) {
                             log.e("$label accept: $acceptFailures consecutive failures — retiring the listener: ${t.javaClass.simpleName}: ${t.message}")
                             SessionTrace.Board.failed(board, "accept failed $acceptFailures times in a row — listener retired (${t.javaClass.simpleName})")
+                            zeno.gmccpa.PortStatus.error(statusName, "accept failed $acceptFailures times: ${t.javaClass.simpleName}")
                             break
                         }
                         log.w("$label accept failed ($acceptFailures/$SEAM_ACCEPT_FAILURES_FATAL) — ${t.javaClass.simpleName}: ${t.message}; retrying in $SEAM_ACCEPT_RETRY_MS ms")
@@ -743,6 +748,9 @@ class CarPlayActivity : Activity() {
                     liveSockets.add(s)
                     log.i("$label seam connected")
                     SessionTrace.Board.up(board, "connected :$port")
+                    zeno.gmccpa.PortStatus.state(statusName, "connected ($label)")
+                    zeno.gmccpa.PortStatus.connection(statusName, label)
+                    zeno.gmccpa.PortStatus.step("$label seam connected")
                     if (label == "video") SessionTrace.met(EXPECT_VIDEO_CONNECT)
                     // Catch Throwable, not Exception: an 8 MB per-message allocation can throw
                     // OutOfMemoryError (an Error), which would otherwise escape to the outer finally
@@ -752,10 +760,13 @@ class CarPlayActivity : Activity() {
                     finally {
                         liveSockets.remove(s); runCatching { s.close() }   // deliberate: teardown
                         if (gen.get()) SessionTrace.Board.up(board, "bound :$port, listening (producer disconnected)")
+                        if (gen.get()) zeno.gmccpa.PortStatus.state(statusName, "open ($label), sender disconnected")
                     }
                 }
             } finally {
                 runCatching { srv.close() }   // deliberate: never leave a bound socket behind
+                // A late exit from a stopped session must not overwrite its replacement's state.
+                if (gen.get() || generation == null) zeno.gmccpa.PortStatus.state(statusName, "closed ($label)")
             }
         }, "cp-$label").apply { isDaemon = true }.start()
     }

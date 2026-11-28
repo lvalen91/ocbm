@@ -69,6 +69,7 @@ final class VehicleConfigModel {
     // `wifi_ap: <bool>` is emitted UNCONDITIONALLY since 2026-10-19, so the default document carries
     // `wifi_ap: true`; the OFF branch is the same line with `false` and is NOT covered here.
     var wifiAccessPoint = true
+    var mfiTestSignerEnabled = false
     var rightHandDrive = false, nightMode = false
     var mainWidth = 1920, mainHeight = 1080, maxFPS = 60
     var altWidth = 640, altHeight = 480, altFPS = 30

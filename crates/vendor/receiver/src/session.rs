@@ -353,6 +353,7 @@ impl SessionDelegate for NoSession {
 /// The real A/V session. Forwards decoded streams to carlink_linux's IPC ports.
 pub struct AvSession {
     shared: Option<[u8; 32]>,
+    record_observer: Option<Box<dyn Fn(bool) + Send>>,
     /// Whether the control plane (timing / event / keepAlive) is already set up.
     ///
     /// Apple's reference makes phase-1 SETUP idempotent: `AirPlayReceiverServer.c:3227` creates a
@@ -469,6 +470,7 @@ impl AvSession {
     pub fn new() -> Self {
         Self {
             shared: None,
+            record_observer: None,
             control_setup: AtomicBool::new(false),
             timing_port: 0,
             event_port: 0,
@@ -483,6 +485,12 @@ impl AvSession {
             negotiated_features: Vec::new(),
             resolution: (0, 0, 0),
         }
+    }
+
+    /// Observe local RECORD completion. The argument indicates whether the
+    /// event channel started, which can fail even when the handler returns.
+    pub fn set_record_observer(&mut self, observer: impl Fn(bool) + Send + 'static) {
+        self.record_observer = Some(Box::new(observer));
     }
 
     /// Allocate a fresh liveness flag for an A/V stream of type `ty`, first stopping any prior thread
@@ -633,14 +641,17 @@ impl AvSession {
         // a transient port-exhaustion. Instead fail just this SETUP (return an empty response; the iPhone
         // tears the one session down) and keep the daemon serving.
         if !reuse {
+            crate::portstat::new_session();
             let timing = match UdpSocket::bind("[::]:0") {
                 Ok(s) => s,
                 Err(e) => {
                     eprintln!("[session] bind timing UDP failed: {e} — failing this SETUP");
+                    crate::portstat::error("timing udp", 0, &format!("bind failed: {e}"));
                     return Err(SetupError);
                 }
             };
             self.timing_port = timing.local_addr().map(|a| a.port()).unwrap_or(0);
+            crate::portstat::state("timing udp", self.timing_port, "open");
             spawn_timing(timing, self.alive.clone());
         }
 
@@ -651,10 +662,12 @@ impl AvSession {
                 Ok(l) => l,
                 Err(e) => {
                     eprintln!("[session] bind event TCP failed: {e} — failing this SETUP");
+                    crate::portstat::error("event tcp", 0, &format!("bind failed: {e}"));
                     return Err(SetupError);
                 }
             };
             self.event_port = events.local_addr().map(|a| a.port()).unwrap_or(0);
+            crate::portstat::state("event tcp", self.event_port, "open, accepted at RECORD");
             self.event_listener = Some(events);
         }
 
@@ -681,6 +694,7 @@ impl AvSession {
             match UdpSocket::bind("[::]:0") {
                 Ok(ka) => {
                     self.keepalive_port = ka.local_addr().map(|a| a.port()).unwrap_or(0);
+                    crate::portstat::state("keepalive udp", self.keepalive_port, "open");
                     // spawn_keepalive (not spawn_udp_drain) so beacons feed the idle watchdog (#1130).
                     spawn_keepalive(ka, self.alive.clone(), self.activity.clone());
                     d.insert(
@@ -688,9 +702,10 @@ impl AvSession {
                         Value::Integer((self.keepalive_port as i64).into()),
                     );
                 }
-                Err(e) => eprintln!(
-                    "[session] bind keepAlive UDP failed: {e} — no keepAlivePort advertised"
-                ),
+                Err(e) => {
+                    eprintln!("[session] bind keepAlive UDP failed: {e} — no keepAlivePort advertised");
+                    crate::portstat::error("keepalive udp", 0, &format!("bind failed: {e}"));
+                }
             }
         }
 
@@ -915,6 +930,7 @@ impl AvSession {
                                 eprintln!(
                                     "[session] bind screen TCP failed: {e} — skipping stream 110"
                                 );
+                                crate::portstat::error("video tcp", 0, &format!("bind failed: {e}"));
                                 continue;
                             }
                         };
@@ -922,6 +938,7 @@ impl AvSession {
                         eprintln!(
                             "[session] SETUP phase2 screen(110) scid={scid} → dataPort {port}"
                         );
+                        crate::portstat::state("video tcp", port, "open, waiting for the phone");
                         let flag = self.stream_flag(110);
                         spawn_screen(listener, shared, scid, 9001, flag, self.activity.clone());
                         let mut r = Dictionary::new();
@@ -986,6 +1003,7 @@ impl AvSession {
                             Ok(s) => s,
                             Err(e) => {
                                 eprintln!("[session] bind audio data UDP failed: {e} — skipping stream {ty}");
+                                crate::portstat::error("audio udp", 0, &format!("stream {ty} bind failed: {e}"));
                                 continue;
                             }
                         };
@@ -1267,6 +1285,7 @@ impl AvSession {
                                     eprintln!(
                                         "[session] DataStream(130) dedicated socket listening on {dport}"
                                     );
+                                    crate::portstat::state("data stream tcp", dport, "open, waiting for the phone");
                                     // Per-stream flag, not the session-wide `alive` (F13). Two things
                                     // this buys: a PARTIAL TEARDOWN naming type 130 now actually reaps
                                     // this listener+thread (`reset_stream` removes the entry and flips
@@ -1351,6 +1370,7 @@ impl AvSession {
                                                         accepted_one = true;
                                                     }
                                                     eprintln!("[datastream] connected from {peer}");
+                                                    crate::portstat::connected("data stream tcp", dport, &peer.to_string());
                                                     // Undo the listener's non-blocking mode on the
                                                     // ACCEPTED socket (same as `spawn_screen` and
                                                     // `record`). Linux does not inherit O_NONBLOCK
@@ -1618,6 +1638,7 @@ impl AvSession {
                                                 }
                                                 Err(e) => {
                                                     eprintln!("[datastream] accept error: {e}");
+                                                    crate::portstat::error("data stream tcp", dport, &format!("accept failed: {e}"));
                                                     return;
                                                 }
                                             }
@@ -1635,6 +1656,7 @@ impl AvSession {
                                     eprintln!(
                                         "[session] *** DataStream(130) dedicated socket bind FAILED: {e} ***"
                                     );
+                                    crate::portstat::error("data stream tcp", 0, &format!("bind failed: {e}"));
                                     eprintln!(
                                         "[session] *** streamID {stream_id} is returned WITHOUT a dataPort \
                                          and with no listener — inbound delivery for this channel will be \
@@ -2002,6 +2024,7 @@ impl SessionDelegate for AvSession {
                 match listener.accept() {
                     Ok((stream, peer)) => {
                         eprintln!("[session] RECORD: event channel accepted from {peer}");
+                        crate::portstat::connected("event tcp", self.event_port, &peer.to_string());
                         stream.set_nonblocking(false).ok();
                         // Wire the encrypted event channel (receiver→iPhone commands, e.g. touch
                         // hidSendReport) — the C's _ControlStart. Was a plain drain before.
@@ -2047,12 +2070,14 @@ impl SessionDelegate for AvSession {
                     }
                     Err(e) => {
                         eprintln!("[session] RECORD: event accept error: {e}");
+                        crate::portstat::error("event tcp", self.event_port, &format!("accept failed: {e}"));
                         break;
                     }
                 }
             }
             if !accepted {
                 eprintln!("[session] RECORD: event channel not connected within timeout");
+                crate::portstat::state("event tcp", self.event_port, "closed: never accepted at RECORD");
             }
             control_started = accepted;
         }
@@ -2095,6 +2120,9 @@ impl SessionDelegate for AvSession {
             crate::events::mark_session_started(true);
         }
         eprintln!("[session] RECORD done");
+        if let Some(observer) = &self.record_observer {
+            observer(control_started);
+        }
         Vec::new()
     }
 }
@@ -2199,6 +2227,7 @@ fn read_full(sock: &mut TcpStream, buf: &mut [u8], alive: &AtomicBool) -> bool {
 fn spawn_timing(sock: UdpSocket, alive: Arc<AtomicBool>) {
     thread::spawn(move || {
         sock.set_read_timeout(Some(SHUTDOWN_POLL)).ok();
+        let lport = sock.local_addr().map(|a| a.port()).unwrap_or(0);
         let mut buf = [0u8; 64];
         while alive.load(Ordering::Acquire) {
             match sock.recv_from(&mut buf) {
@@ -2213,10 +2242,14 @@ fn spawn_timing(sock: UdpSocket, alive: Arc<AtomicBool>) {
                     r[16..24].copy_from_slice(&t2.to_be_bytes()); // T2 receive
                     r[24..32].copy_from_slice(&ntp_now().to_be_bytes()); // T3 transmit
                     let _ = sock.send_to(&r, peer);
+                    crate::portstat::received("timing udp", lport);
                 }
                 Ok(_) => {}
                 Err(ref e) if is_timeout(e) => {} // wake to re-check `alive` at the top of the loop
-                Err(_) => break,
+                Err(e) => {
+                    crate::portstat::ended("timing udp", lport, &format!("receive failed: {e}"));
+                    break;
+                }
             }
         }
     });
@@ -2349,7 +2382,8 @@ fn forward_screen2(
                     }
                 });
             }
-            Err(_) => {
+            Err(e) => {
+                crate::portstat::error("video to app", port, &format!("connect failed, a message was dropped: {e}"));
                 if *up {
                     eprintln!("[screen] carlink :{port} down — dropping frames, will reconnect");
                     *up = false;
@@ -2409,17 +2443,22 @@ fn spawn_screen(
         let cipher = ChaCha20Poly1305::new(Key::from_slice(&keys.output));
         // Accept the iPhone's screen connection, but poll so we bail if the session ends first.
         listener.set_nonblocking(true).ok();
+        let label = if sink_port == 9001 { "video tcp" } else { "alt video tcp" };
+        let lport = listener.local_addr().map(|a| a.port()).unwrap_or(0);
+        crate::portstat::state(label, lport, "open, waiting for the phone");
         let (mut sock, peer) = loop {
             match listener.accept() {
                 Ok(x) => break x,
                 Err(ref e) if is_timeout(e) => {
                     if !alive.load(Ordering::Acquire) {
+                        crate::portstat::ended(label, lport, "session ended before the phone connected");
                         return;
                     }
                     thread::sleep(SHUTDOWN_POLL);
                 }
                 Err(e) => {
                     eprintln!("[screen] accept failed: {e}");
+                    crate::portstat::error(label, lport, &format!("accept failed: {e}"));
                     return;
                 }
             }
@@ -2429,6 +2468,7 @@ fn spawn_screen(
         eprintln!(
             "[screen] iPhone connected from {peer}; forwarding video → 127.0.0.1:{sink_port}"
         );
+        crate::portstat::connected(label, lport, &peer.to_string());
         // Lazy, self-healing sink (C8 hardening): connect on the first frame and reconnect after any
         // write failure, dropping frames while carlink is down — a momentary carlink blip must NOT
         // permanently kill video for the session (was: connect-once + `break` on error). Mirrors the
@@ -2680,6 +2720,7 @@ fn spawn_screen(
             }
         }
         eprintln!("[screen] stream ended after {frames} frames");
+        crate::portstat::ended(label, lport, &format!("stream ended after {frames} frames"));
     });
 }
 
@@ -2979,6 +3020,7 @@ fn forward_to_sink(sink: &Sink, port: u16, framed: &[u8]) -> bool {
                 }
                 Err(e) => {
                     eprintln!("[audio] connect carlink :{port} failed: {e}");
+                    crate::portstat::error("audio to app", port, &format!("connect failed: {e}"));
                     sink.release(None, epoch);
                     return false;
                 }
@@ -3107,6 +3149,7 @@ fn forward_to_sink_with(
                 }
                 Err(e) => {
                     eprintln!("[audio] connect carlink :{port} failed: {e}");
+                    crate::portstat::error("audio to app", port, &format!("connect failed: {e}"));
                     sink.release(None, epoch);
                     vw.last_failed = true;
                     return V2Write::Failed;
@@ -3233,6 +3276,8 @@ fn spawn_audio(
 ) {
     thread::spawn(move || {
         sock.set_read_timeout(Some(SHUTDOWN_POLL)).ok();
+        let lport = sock.local_addr().map(|a| a.port()).unwrap_or(0);
+        crate::portstat::state("audio udp", lport, &format!("open, stream {stream_type}"));
         let key = derive_stream_keys(&shared, scid).output;
         // COMMITTED MODEL: forward encrypted — hand the key once, then the raw RTP packets, so the HOST
         // decrypts (mirror of spawn_screen). Audio needs no counter: its nonce is the packet's trailing
@@ -3339,6 +3384,7 @@ fn spawn_audio(
                     break;
                 }
             };
+            crate::portstat::received("audio udp", lport);
             // Plan v5.8 V1a: the flag on EVERY packet, not only in the timeout branch, so a
             // TEARDOWN on a stream still receiving ends it at the next packet (≤ one packet late).
             #[cfg(feature = "voice-tag-v2")]
@@ -3579,10 +3625,14 @@ fn spawn_udp_drain(sock: UdpSocket, alive: Arc<AtomicBool>) {
 fn spawn_keepalive(sock: UdpSocket, alive: Arc<AtomicBool>, activity: Arc<AtomicU64>) {
     thread::spawn(move || {
         sock.set_read_timeout(Some(SHUTDOWN_POLL)).ok();
+        let lport = sock.local_addr().map(|a| a.port()).unwrap_or(0);
         let mut buf = [0u8; 256];
         loop {
             match sock.recv_from(&mut buf) {
-                Ok(_) => activity.store(now_ms(), Ordering::Relaxed),
+                Ok(_) => {
+                    activity.store(now_ms(), Ordering::Relaxed);
+                    crate::portstat::received("keepalive udp", lport);
+                }
                 Err(ref e) if is_timeout(e) => {
                     if !alive.load(Ordering::Acquire) {
                         break;

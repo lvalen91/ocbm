@@ -232,25 +232,24 @@ final class CCPABridge: ObservableObject {
     func forgetAll() { setBusy(); client?.boxForgetAll() }
     func forgetDevice(_ mac: String) { setBusy(); client?.boxForgetDevice(mac) }
     func reboot() { setBusy("Rebooting adapter…"); client?.boxReboot() }
-    /// Sticky NCM maintenance mode (ssh/telnet over USB-NCM, no OCBM). Return via ssh:
-    /// `rm /script/ncm_only; reboot`. Also reachable without the UI via `carlink://box/enter-ncm`.
-    func enterNCM() { setBusy("Entering NCM mode…"); client?.boxEnterNCM() }
+    /// Sticky NCM maintenance mode. Also reachable via `carlink://box/enter-ncm`.
+    func enterNCM() { setBusy("Entering NCM mode…", timeout: 12); client?.boxEnterNCM() }
 
     /// Enter the busy state with a self-healing timeout: if no ACK/info clears it within 6 s (a lost ACK,
     /// or an action that tore the link down before replying), reset so the form isn't stuck disabled.
-    private func setBusy(_ status: String? = nil) {
+    private func setBusy(_ status: String? = nil, timeout: Int = 6) {
         busy = true
         if let status { statusText = status }
-        armTimeout()
+        armTimeout(timeout)
     }
     /// Arm the shared 6 s self-heal deadline (generation-guarded — a newer action, receiveInfo's
     /// clearBusy or a re-arm voids it). Shared by setBusy() and refresh() so a query with no reply
     /// resolves to "No response from adapter" instead of latching its "…" status forever.
-    private func armTimeout() {
+    private func armTimeout(_ seconds: Int = 6) {
         busyGen += 1
         let gen = busyGen
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self, self.busyGen == gen else { return } // a newer action / a completion voided it
             self.busy = false
             if self.statusText.hasSuffix("…") { self.statusText = "No response from adapter" }
@@ -414,6 +413,13 @@ struct AdapterTab: View {
                 }
             }
 
+            Section("MFi Authentication") {
+                Toggle("Use AuthV3 test signer", isOn: $model.mfiTestSignerEnabled)
+                Text("Save to select the signer for the next pairing. An active CarPlay session keeps its current signer until reconnect.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
             // ---- 2. Live box state. `.disabled(store.busy)` is scoped to THIS half so a pending
             // CH_MGMT action (6 s self-heal at most) does not freeze the enables above. Phase 3: the
             // telemetry stack (`boxState`) moves behind a `Section(isExpanded:)` whose HEADER is the
@@ -449,7 +455,7 @@ struct AdapterTab: View {
         .confirmationDialog("Reboot into NCM maintenance mode?", isPresented: $confirmEnterNCM) {
             Button("Enter NCM Mode", role: .destructive) { store.enterNCM() }
             Button("Cancel", role: .cancel) {}
-        } message: { Text("The adapter reboots as a USB network device with ssh/telnet enabled and no projection of any kind; any live session drops. It stays in NCM mode until returned over ssh (rm /script/ncm_only; reboot).") }
+        } message: { Text("The adapter reboots into USB networking and stops projection. On the baseline image, return over SSH with usb-mode default ocbm && reboot.") }
         .confirmationDialog("Forget this device?", isPresented: Binding(
             get: { forgetMac != nil }, set: { if !$0 { forgetMac = nil } }
         )) {

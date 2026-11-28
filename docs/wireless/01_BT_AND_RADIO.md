@@ -2,32 +2,265 @@
 
 > **STATUS:** CURRENT · single owner for this topic. Consolidated 2026-08-31 from pre-consolidation docs 57, 51, 41, 40; the originals are in git history and in the 2026-08-31 backup. Correct this file in place — do not add a sibling.
 
-**Contents:** the chipset-agnostic radio HAL → accessory-initiated reconnect → the HCI event-mask regression → the bring-up race and its health check.
+**Contents:** radio variants and startup investigations → the chipset-agnostic radio HAL → accessory-initiated reconnect → the HCI event-mask regression → the bring-up race and its health check.
 
 ## Radio HAL — chipset-agnostic bring-up
 
 <!-- absorbed: ../wireless/01_BT_AND_RADIO.md -->
 
-Status: **wireless CarPlay demonstrated end-to-end on an RTL8822CS unit (2026-08-15)** — a
-chipset with no backend in this repo — over a SoftAP and Bluetooth controller brought up
-entirely from command lines extracted from the unit's own vendor dispatcher. Detection, mapping
-extraction, driver load, BT attach with convergence, the owned SoftAP, and the supervisor wiring
-are all landed and hardware-validated. Read §7 for what is still open; Broadcom remains untested
-and is the known-hardest case.
+**Scope.** The historical vendor-dispatcher work in §§1–7 describes the CCPA running its stock
+3.14.52 kernel with the NCM base installed by `tools/ncm_base_install.sh`. The RTL8822CS completed
+wireless CarPlay on that image on 2026-08-15. The current mainline CCPA supervisor also calls
+`radio_hal.sh`. Its baseline backend delegates driver bring-up to `radio up`, which matches the
+SDIO vendor/device pair and validates the Bluetooth device-tree node. It uses `mlan0` on IW416.
+The Raspberry Pi / AAOS port and Linux workstation tests used their own radios and a CCPA as
+an MFi source. [Supervisor](../../tools/session_supervisor.sh) ·
+[HAL](../../boards/ccpa-imx6ul/rootfs/script/radio_hal.sh) ·
+[Mainline radio controller](../../baseline/arm-imx6ul/rootfs/usr/sbin/radio)
 
-**Scope: stock 3.14.52 units.** Everything below (the vendor `init_bluetooth_wifi.sh` dispatcher, the
-`*_ko.tar.gz` driver tarballs, `hciattach`/`bluetoothDaemon`, kernel `hci_core.c` references) describes the
-stock-kernel CCPA with its vendor rootfs, converted by `tools/ncm_base_install.sh`. In this file "the
-baseline" and "the IW416 baseline" mean that NCM base, not the `baseline/` mainline tree. The mainline
-baseline loads the radio stack as modules and names the IW416 interface `mlan0`. It does not use
-`radio_hal.sh`; it has its own `radio up|down|status`, which supports only the IW416 (`mwifiex_sdio` +
-`btnxpuart`, verified on hardware), the RTL8822CS and the RTL8822BS (`baseline/README.md` §2.5). It has no
-Broadcom, RTL8733BS or SD8987 mapping. A CCPA unit probed 2026-10-28 is an NXP IW416 (SDIO 02df:9159,
-`mwifiex_sdio` + `btnxpuart`, Bluetooth 5.4). The C2Air is a different box (Allwinner V821 rv32, AIC8800D80
-Wi-Fi/BT, Bluetooth reports AIC8820 5.4, MFi 3.x); its bring-up is in `boards/c2air-v821b/README.md`, not here.
-The Raspberry Pi / AAOS port and a Linux workstation have reached full CarPlay A/V with a CCPA in NCM mode
-as the MFi source only (own Bluetooth and Wi-Fi radios, light testing); none of the radio HAL applies to
-them.
+### Radio variants and startup tuning (2026-11-28)
+
+The live IW416 box supports a Bluetooth page-scan experiment. The longer Wi-Fi handoff
+interval still needs event timestamps. Keep measurements common across boards and enable
+radio tuning only for an explicitly selected, verified hardware and software combination.
+The evidence below covers read-only inspection and two fresh wireless CarPlay attempts.
+
+| Board and radio | Driver and Bluetooth path | Evidence and rollout |
+|---|---|---|
+| CCPA i.MX6UL, NXP IW416 `02df:9159` | `mwifiex_sdio` and `btnxpuart` with DT `nxp,88w8987-bt`. The live controller reports Marvell HCI and Bluetooth 5.4. NXP lists IW416 as Bluetooth 5.2 certified. | Mainline wireless CarPlay verified. First opt-in tuning target. [Mainline setup](../../baseline/README.md) · [NXP datasheet](https://www.nxp.com/docs/en/data-sheet/IW416.pdf) |
+| CCPA i.MX6UL, Realtek RTL8822CS `024c:c822` | Mainline `rtw88_8822cs` and Realtek H5 over `hci_uart`/`btrtl`, with DT `realtek,rtl8822cs-bt`. The stock image reported Realtek Bluetooth 4.2. | End-to-end verified on stock 3.14.52. Mainline mapping builds and awaits hardware validation. Keep existing settings. [Stock hardware run](#5-hardware-validated-results-rtl8822cs-2026-08-15) · [Mainline mapping](../../baseline/README.md) |
+| CCPA i.MX6UL, Realtek RTL8822BS `024c:b822` | Mainline `rtw88_8822bs` Wi-Fi mapping. This image has no Bluetooth recipe for the part. | Mainline hardware validation pending. [Mainline radio controller](../../baseline/arm-imx6ul/rootfs/usr/sbin/radio) |
+| CCPA i.MX6UL, RTL8733BS, BCM4354/4335/4358, SD8987 | Historical vendor dispatcher candidates. Live Bluetooth identity and current mainline mapping are unverified. Generic extraction rejects unresolved Broadcom and NXP dispatcher commands. | Keep existing support and settings. [Stock dispatcher mapping](../../boards/ccpa-imx6ul/rootfs/script/radio_detect.sh) · [Extraction limits](#6d-what-single-line-extraction-cannot-represent--and-why-that-was-dangerous) |
+| C2Air Allwinner V821 rv32, AIC8800D80 | Controller reports AIC8820 Bluetooth 5.4. Native HCI over H4 on `ttyS1` at 500000 baud with RTS/CTS. AIC lists Wi-Fi 6 capability up to 80 MHz. The stock-derived AP helper uses different settings for 2.4 and 5 GHz. | The stock-derived image verified OCBM transport, MFi relay and Bluetooth discovery. Clean mainline OCBM and effective Wi-Fi 6 AP operation await validation. [C2Air bring-up](../../boards/c2air-v821b/README.md) · [AP helper](../../boards/c2air-v821b/tools/c2air_ap_up.sh) · [AIC datasheet](https://serv.aicsemi.com/redmine/attachments/download/2448/AIC8800D80_Datasheet_v1.0.1.pdf) |
+
+**Live IW416.** The AP was on channel 36 at 5180 MHz and 20 MHz width. `iw phy` exposed
+HT20, HT40 and short guard intervals at both widths. `btmgmt info` listed Fast Connectable,
+BR/EDR, SSP, LE, Secure Connections and PHY Configuration as supported. The current
+settings included Classic BR/EDR, SSP, connectable and discoverable. Fast Connectable and LE
+were off. NXP documents 1/2/3 Mbit/s BR/EDR, adaptive frequency hopping, interlaced scanning,
+automatic ACL packet selection and simultaneous 5 GHz WLAN and BT even with one antenna.
+Its 2 Mbit/s LE PHY applies to LE links. CarPlay discovery and setup here use Classic iAP2
+over RFCOMM. [NXP datasheet](https://www.nxp.com/docs/en/data-sheet/IW416.pdf) ·
+[Bluetooth setup](../../crates/vendor/wireless/src/bt_bringup.rs)
+
+#### The Wi-Fi handoff needs finer timing
+
+| Interval | Hardware MFi | AuthV3 binary |
+|---|---:|---:|
+| First Wi-Fi configuration reply intent → listener and mDNS advertisement | 0.382 s | 0.638 s |
+| First → second Wi-Fi configuration reply intent | 1.520 s | 1.464 s |
+| Local mDNS advertisement → peer service discovery | ~7.50 s | ~7.49 s |
+| Second Wi-Fi configuration reply intent → first AirPlay pairing request | 6.862 s | 6.664 s |
+| First Wi-Fi configuration reply intent → `/auth-setup` | 8.915 s | 9.651 s |
+
+The recorded reply intent precedes the RFCOMM write. `carplayd` starts after the first
+successful reply write. These runs used the supervisor path that requested AP bring-up
+before Bluetooth and could continue after AP bring-up failed. The AP helper checks
+hostapd, the local address, and DHCP when enabled. The 2026-11-28 worktree change gates
+session radio startup on host presence and a nonempty, committed host SUBSCRIBE
+configuration. It stops the detached bring-up on failure of a required HAL operation.
+The external-AP role keeps its independent Bluetooth path. On 2026-11-28, a live
+CCPA IW416 run confirmed that HELLO alone and an empty SUBSCRIBE left the AP and
+Bluetooth idle, including while the empty subscription held host presence. With
+the macOS host's configuration committed, the AP reported ready after 18.54 s
+and Bluetooth after 19.59 s.
+The receiver was already advertising well before the second reply, so an earlier
+receiver start within a configured session can save at most its observed 0.64 s startup
+time unless it also changes when the peer is found. The reason for the repeated Wi-Fi
+request is unverified. [Wi-Fi reply and receiver launch](../../crates/vendor/wireless/src/bt_driver.rs) ·
+[Host configuration commit](../../box/ocbmd/src/main.rs) ·
+[Supervisor](../../tools/session_supervisor.sh) ·
+[AP readiness checks](../../boards/ccpa-imx6ul/rootfs/script/radio_ap_up.sh)
+
+The 7.5 s discovery interval is consistent with the approximately 0, 1, 3 and 7 s PTR
+query schedule in the pinned `mdns-sd` 0.11.5 implementation. OCBM starts browsing when
+it advertises the receiver. This is a hypothesis. The traces lack query/reply and Wi-Fi
+association or IP readiness events, so they cannot distinguish that schedule from a
+late association, phone advertisement, or other delay. If capture confirms discovery
+starts before the peer is reachable, align the first peer browse with link/IP readiness.
+Keep the listener and local advertisement early, preserve standard backoff and use a
+bounded fallback when readiness is unobservable. The hardware trace
+showed an unreachable address falling through immediately to another address. Time lost
+to the 3 s per-address connect timeout or 1 s failed-round retry remains unmeasured.
+[Discovery code](../../box/carplayd/src/discovery.rs) ·
+[Pinned dependency](../../Cargo.lock) ·
+[mDNS query implementation](https://github.com/keepsimple1/mdns-sd/blob/d5e9d9caa919f9b4e4e62c6e2b5fb88decca9fc9/src/service_daemon.rs#L1868-L1902) ·
+[RFC 6762 §5.2](https://www.rfc-editor.org/rfc/rfc6762.html#section-5.2)
+
+#### Gate tuning on the observed controller
+
+OCBM's existing `CH_LOG` stream reports `[radio_profile]` at USB daemon startup
+(`event=hardware_observed`) and at Bluetooth worker startup (`event=profile_selected`).
+The events record the board family, SDIO device IDs and bound drivers, observed HCI
+controller and device-tree binding, hardware match, and effective policy. This build
+reports `profile=baseline tuning=off`. A device that has not enumerated is reported as
+unobserved. The IW416 match requires the mainline CCPA model and independent WLAN and
+Bluetooth driver evidence. Future tuning must also verify the required controller
+capabilities before it reports a profile applied.
+
+The `[radio_startup]` events share the box's monotonic uptime and record the host
+configuration commit, AP and Bluetooth readiness or failure, completed Wi-Fi reply
+write, and initial peer browse and resolution. Use these timestamps to correlate
+startup stages. Station authorization and IP readiness still need instrumentation.
+
+The same 2026-11-28 run identified `ccpa-iw416` and selected the baseline profile.
+Peer resolution took 4.41 s after the first browse. The box reached `RECORD` and the
+macOS host enqueued the first video frame. This single baseline run captured no
+timestamped station authorization, IP readiness or mDNS packet evidence, so it does
+not establish whether changing browse timing would help.
+
+A bonded reconnect on the same running AP showed the station reappear by
+uptime 455.05 s after an absent sample at 446.31 s. The next Bluetooth Wi-Fi
+configuration replies completed at 460.00 s and 460.02 s. The IPv4 neighbour
+entry was present even with no station, so its presence cannot time IP readiness.
+The driver's station dump supplied no authorization field. The receiver log
+advanced from one to three `RECORD` completions during the observation window,
+with no additional initial-browse or first-resolution event in that log. Use a
+per-connection marker for future reconnect measurements.
+
+The live CCPA image exposes `/run/hostapd/mlan0`. Temporary bench observers
+recorded the following box uptime during a bonded reconnect after relaunching the
+macOS host. The packet observer records protocol and direction without retaining
+addresses, DNS names, or packet contents. The receiver correlates TCP accept and
+local `RECORD` completion by connection ID.
+
+| Event | Box uptime |
+|---|---:|
+| Host configuration committed | 552.95 s |
+| AP ready / Bluetooth ready | 559.79 s / 560.24 s |
+| First peer browse | 568.29 s |
+| First outgoing mDNS query | 568.301 s |
+| hostapd station authorized (`AP-STA-CONNECTED`) | 568.41 s |
+| DHCP ACK sent | 568.577 s |
+| First incoming mDNS response | 568.691 s |
+| Peer service resolved | 569.74 s |
+| Control TCP accepted | 569.78 s |
+| Local `RECORD` handling complete | 570.25 s |
+
+The host enqueued a first video frame. The first observed mDNS query preceded
+authorization by 0.11 s and the DHCP ACK by 0.28 s. The packet observer does not
+identify which response supplied the discovered service. DHCP ACK transmission
+and received mDNS traffic are observable milestones. The ACK alone cannot prove
+the client installed its IPv4 address.
+
+A fresh pair after clearing the iPhone and box pairing state reproduced the
+ordering. The first outgoing mDNS query (950.059 s uptime) preceded station
+authorization by 0.30 s and the DHCP ACK by 1.63 s. Incoming mDNS traffic arrived
+at 950.741 s, before the IPv4 DHCP ACK. Peer discovery took 4.10 s from browse
+start. TCP accept to local `RECORD` completion took 1.83 s, and the host
+enqueued its first frame. These observations support an A/B test of a bounded
+readiness gate. Waiting exclusively for an IPv4 DHCP ACK could delay browsing
+even when mDNS traffic is already reaching the AP.
+
+A repeat bonded baseline reached the first frame about 16.6 s after host
+configuration, using Mac wall time aligned to box uptime with a UART sample.
+The first query preceded station authorization by 0.18 s, and browse-to-peer
+resolution was 1.29 s. The packet trace showed outgoing queries at roughly
+0, 1, 3 and 7 s after browse began.
+
+#### IW416 initial browse bench experiment
+
+Wireless `carplayd` starts the listener and registers its local advertisement
+before the gate. A root-owned regular file at `/tmp/ocbm-iw416-mdns-align` with
+no group or world write permission enables the experiment for the next receiver
+start. It requires a verified mainline CCPA IW416 and the `mlan0` wireless path.
+The gate waits up to 700 ms for hostapd to report an authorized station, then
+starts the standard browse. An unavailable control socket falls back to
+baseline. `event=mdns_browse_gate` reports the effective profile and outcome.
+
+The 2026-11-28 bonded runs below used the same final receiver build and existing
+pairing, with a host relaunch per run. The enabled run logged
+`profile=iw416-mdns-align outcome=authorized elapsed_ms=8` and reached the first
+frame. The disabled run logged `profile=baseline outcome=disabled`.
+
+| Gate | Browse → peer resolved | Host configuration → first frame, approximate |
+|---|---:|---:|
+| Enabled | 1.14 s | 18.07 s |
+| Disabled | 1.28 s | 16.88 s |
+
+This pair shows a shorter browse interval with the gate enabled and a longer
+end-to-end interval. It does not demonstrate an end-to-end gain. The gate
+remains off by default.
+
+The enabled fresh-pair run hit the 700 ms deadline and started browsing 0.79 s
+before station authorization. Browse-to-resolution took 4.43 s (4.10 s in the
+earlier gate-off fresh pair). The enabled run reached `RECORD` and the first
+frame. The two fresh pairs are individual observations. The deadline worked as
+designed and the results do not support changing the default.
+
+The tested receiver and gate opt-in are installed in this bench box's
+flash-backed OCBM overlay. Its boot hook creates the root-owned marker before
+the accessory starts. The source build still requires opt-in. Replacing this
+box's overlay can remove the boot opt-in and the locally provisioned signer.
+
+1. **Instrument the existing path first.** Use monotonic timestamps and a per-attempt
+   correlation ID for actual Bluetooth connect and Wi-Fi reply completion, AP readiness,
+   station association and WPA completion, IPv4 lease or usable IPv6 neighbour, mDNS query
+   and response, route dial or TCP accept, AirPlay setup, `RECORD`, and first video frame.
+   Collect BT/WLAN counter deltas for the same window. Use the hostapd control socket event
+   stream when present. `hostapd_cli` is absent on the measured image. Record event types,
+   status and durations and omit credentials and device identifiers. Measure USB queue
+   latency separately under media/control load. USB carries projection and control traffic
+   between the box and the host. [hostapd control events](https://w1.fi/hostapd/devel/wpa__ctrl_8h.html) ·
+   [Box and host roles](../ocbm/01_ROLES_AND_MFI_SOURCE.md)
+2. **Try Classic Fast Connectable on IW416 only.** Check the board and image, the full SDIO
+   vendor/device pair, bound WLAN driver and active AP interface/phy, and separately the
+   selected HCI controller, its driver and DT binding, manufacturer and firmware, and
+   advertised commands/features. Require an explicit bench opt-in and leave it off by
+   default. Apply before pairing from one owner and check command completion, effective
+   page-scan state, discoverability and SSP. Preserve the existing HCI scan-enable/EIR
+   and HFP setup. Restore and verify the prior policy on failure, shutdown or teardown,
+   and reconcile it on restart. BlueZ documents that the setting survives controller
+   power cycling. Linux selects a shorter page-scan interval and uses interlaced page
+   scan when the controller supports it. A gain here affects incoming Classic link
+   establishment and trades for a higher scan duty cycle and power use.
+   [BlueZ management API](https://bluez.readthedocs.io/en/latest/mgmt-api/#set-fast-connectable-command) ·
+   [Linux HCI implementation](https://github.com/torvalds/linux/blob/master/net/bluetooth/hci_sync.c) ·
+   [Existing HCI setup](../../crates/bt-common/src/hci.rs)
+
+   On the live IW416 bench box, BlueZ reported Fast Connectable supported and
+   initially off. An enable/disable trial verified the controller's page-scan
+   interval change from 2048 to 256 slots (1.28 s to 160 ms). The window stayed
+   at 18 slots (11.25 ms) and the scan type changed from standard to interlaced.
+   Disabling restored the original interval, window and scan type. Discoverable,
+   connectable and SSP flags remained set throughout. The mDNS gate stayed
+   enabled for this trial. These are controller measurements, without a
+   connection-latency result.
+
+   The bench `btd` build checks the IW416 hardware match, firmware identity,
+   and controller capability before applying the opt-in. A bonded reconnect
+   verified `action=apply outcome=verified` before RFCOMM listen and reached
+   `RECORD` with the mDNS gate held enabled. App shutdown logged a verified
+   restore to 2048/18 slots and standard scan, then cleared the recovery marker.
+   This bonded run did not produce an incoming RFCOMM accept event. Use fresh
+   pairing to measure the incoming link the feature targets. The opt-in is off
+   after this test, and the bench `btd` is staged in RAM.
+
+   The Fast Connectable-off fresh pair reached the first macOS video frame.
+   Incoming RFCOMM accept to the first Wi-Fi configuration reply took 0.29 s,
+   to local `RECORD` took 7.31 s, and to first frame took about 8.02 s.
+   The 20.34 s listener-to-accept interval includes the operator's wait before
+   selecting the box and is not a measurement of Bluetooth paging latency.
+
+   The enabled fresh-pair retry after clearing both stores verified interlaced
+   page scan and recorded an incoming RFCOMM accept. Accept to first Wi-Fi
+   reply took 0.32 s, to local `RECORD` 7.47 s, and to first frame about
+   8.20 s. The mDNS gate stayed enabled. These post-accept intervals do not
+   measure the time the phone spent paging before the link came up.
+3. **Keep the baseline on other boards.** A different driver/firmware, an unverified
+   controller, or a missing or ambiguous match keeps existing settings. Test any AP or
+   channel proposal against the active phy and regulatory state on the actual target.
+   HT40 increases potential throughput. 802.11r accelerates roaming between APs.
+   Neither provides evidence of a shorter first join here. Leave inquiry parameters,
+   forced PHY/packet changes, UART speed and AP security alone during the page-scan
+   experiment. [NXP datasheet](https://www.nxp.com/docs/en/data-sheet/IW416.pdf) ·
+   [Cisco fast-transition documentation](https://www.cisco.com/c/en/us/td/docs/wireless/controller/9800/17-18/config-guide/b_wl_17_18_cg/m_fast_transition_ewlc.html)
+4. **Run separate fresh-pair and bonded-reconnect A/B series.** Alternate baseline and
+   opt-in with the same phone, image, channel, auth source and controlled RF conditions.
+   Compare per-stage medians, high percentiles and failure counts. Check reconnect
+   reliability, HFP/coexistence and stable video. Repeat after a reboot and a radio
+   restart to verify rollback. Repeat the same checks on each additional CCPA variant
+   or C2Air image before enabling tuning there.
 
 ### 1. The problem, stated precisely
 
@@ -352,14 +585,13 @@ each IDR — suggests the decoder session is being rebuilt against every re-sync
 brief feedback loop. Note the *decrypt* counters are clean (`fail=0`) throughout, so this is
 strictly downstream of decryption.
 
-**Why this session worked is also why it would not have on Broadcom.** `WLAN_IFACE` in `av.rs` pins
-`"wlan0"` and `AP_IP` (one constant, `box_common::net::AP_IP`, re-exported by `av.rs`) pins `"192.168.43.1"`. On this Realtek unit both constants happen to
-be correct — `wlan0` is primary and the owned AP layer serves 192.168.43.1 — so the Rust side
-never noticed it was hardcoded. On a Broadcom unit the interface is `sta0` and `wlan0` does not
-exist at all, so the identical session would fail with the radios up and perfectly healthy.
-That makes §7's Rust item load-bearing risk rather than tidiness. The mainline baseline has the same
-problem on the IW416: its interface is `mlan0` (mwifiex), so `wlan0` does not exist there either
-(`baseline/README.md` §2.5). *(Fixed 2026-10-30: the interface is enumerated, §7.)*
+**Interface selection (corrected 2026-10-30).** This Realtek run used `wlan0`, the name
+the Rust side hardcoded at the time. Shared Rust now enumerates wireless interfaces through
+`/sys/class/net/*/phy80211`, prefers `wlan0` among multiple candidates and falls back to
+`wlan0` if enumeration finds none. Mainline IW416 uses `mlan0`. For radio tuning, identify
+the actual AP interface and phy from the live AP state. The compatibility fallback provides
+no evidence of hardware capability, and Broadcom remains untested. [Interface selection](../../crates/box-common/src/net.rs) ·
+[Receiver setup](../../crates/vendor/wireless/src/av.rs)
 
 ### 6c. What the box does with app-pushed config
 
@@ -512,9 +744,9 @@ the box cannot be reached by Bluetooth for the *next* session.
 * The startup decode transient described in §6b.
 * **Broadcom is entirely untested** and is the known-hardest case: `wlan0` there does not exist
   until it is explicitly created on top of `sta0` (`iw dev sta0 interface add wlan0 type
-  managed`). No Broadcom hardware is available to this project. RTL8733BS and SD8987 are
-  likewise unexercised — the seam resolves them on paper from their own dispatchers, which is
-  the whole design claim, but that claim is only measured on 0xc822 so far.
+  managed`). No Broadcom hardware is available to this project. RTL8733BS has an
+  untested stock mapping. SD8987 and Broadcom require dispatcher variable resolution
+  that generic single-line extraction currently refuses as described in §6d.
 
 ---
 

@@ -158,7 +158,16 @@ pub fn connect_to(peer: [u8; 6], channel: u8, connect_timeout_secs: i64) -> std:
 /// Block until one RFCOMM client connects on `channel`, or `shutdown` is set. Returns `Ok(None)` on
 /// shutdown, `Ok(Some(file))` on an accepted connection ready for iAP2 traffic.
 pub fn accept_one(channel: u8, shutdown: &AtomicBool) -> std::io::Result<Option<std::fs::File>> {
+    accept_one_with_listener(channel, shutdown, || {})
+}
+
+pub fn accept_one_with_listener(
+    channel: u8,
+    shutdown: &AtomicBool,
+    on_listening: impl FnOnce(),
+) -> std::io::Result<Option<std::fs::File>> {
     let listener = open_listener(channel)?;
+    on_listening();
     let listen_fd = listener.as_raw_fd();
     while !shutdown.load(Ordering::Relaxed) {
         let mut ra: SockaddrRc = unsafe { std::mem::zeroed() };

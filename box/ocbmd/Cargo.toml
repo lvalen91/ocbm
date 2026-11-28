@@ -9,6 +9,8 @@ name = "ocbmd"
 path = "src/main.rs"
 
 [dependencies]
+mfi-wire = { path = "../../crates/mfi-wire" }
+portable-atomic = "1"
 ocbm-proto = { path = "../../crates/ocbm-proto" }
 box-common = { path = "../../crates/box-common" }
 libc = "0.2"

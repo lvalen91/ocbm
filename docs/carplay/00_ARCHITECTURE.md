@@ -139,8 +139,10 @@ only after a measured failure plus owner approval (the docs/carplay/04_CAPABILIT
   under docs/carplay/04_CAPABILITIES_AND_CONFIG.md — hardware-bound, or simply not yet migrated to the app — not a claim of
   transparency. Describing it as transparency understated how much protocol actually lives on the box.
 
-The design is MFi-version agnostic by intent (the CCPA chip is 2.0C, 128-byte RSA signature; the C2Air chip is 3.x, 64-byte ECDSA). Apple keeps the pairing lifecycle backward-compatible across MFi versions; only genuinely MFi-3/4-gated *features* are unsupported, which we don't claim. So this layer never
-changes — putting it on the adapter costs nothing in future-proofing.
+The OCBM transport carries either MFi signature format. The box's local authentication code detects
+protocol majors 2 and 3 and uses the corresponding digest and signature formats. The CCPA's 2.0C
+path has been exercised end to end. The C2Air's earlier hardware trial verified the OCBM relay, and
+end-to-end MFi 3.x pairing remains to be verified. See [MFi sources](../ocbm/01_ROLES_AND_MFI_SOURCE.md).
 
 #### The host app owns the EVOLVING session (where SDK changes live)
 

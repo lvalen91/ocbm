@@ -16,6 +16,7 @@
 
 pub mod cloexec;
 pub mod hci;
+pub mod mgmt_fast_connectable;
 pub mod rfcomm;
 pub mod rfcomm_uspace;
 pub mod sdp_record;

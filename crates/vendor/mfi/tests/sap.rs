@@ -6,6 +6,7 @@ use aes::cipher::{KeyIvInit, StreamCipher};
 use mfi::auth_client::MfiSigner;
 use mfi::sap::{MfiSapServer, VERSION1};
 use sha1::{Digest, Sha1};
+use sha2::Sha256;
 use std::io;
 use x25519_dalek::{PublicKey, StaticSecret};
 
@@ -73,6 +74,51 @@ fn rejects_bad_version_and_length() {
     assert!(srv
         .exchange_with_secret(&[VERSION1, 0, 0, 0], &mut MockSigner, [0u8; 32])
         .is_err());
+}
+
+#[test]
+fn compact_certificate_selects_sha256_and_requires_raw_ecdsa() {
+    struct AuthV3Signer {
+        expected_digest: [u8; 32],
+        cert_len: usize,
+        sig_len: usize,
+    }
+    impl MfiSigner for AuthV3Signer {
+        fn copy_certificate(&mut self) -> io::Result<Vec<u8>> {
+            Ok(vec![0x30; self.cert_len])
+        }
+        fn create_signature(&mut self, digest: &[u8]) -> io::Result<Vec<u8>> {
+            assert_eq!(digest, self.expected_digest);
+            Ok(vec![0x42; self.sig_len])
+        }
+    }
+    let sk = [7; 32];
+    let peer = [2; 32];
+    let our_pk = PublicKey::from(&StaticSecret::from(sk));
+    let mut hash = Sha256::new();
+    hash.update(our_pk.as_bytes());
+    hash.update(peer);
+    let expected_digest = hash.finalize().into();
+    let mut m1 = vec![VERSION1];
+    m1.extend_from_slice(&peer);
+    for cert_len in [607, 640] {
+        let mut signer = AuthV3Signer {
+            expected_digest,
+            cert_len,
+            sig_len: 64,
+        };
+        let m2 = MfiSapServer::new()
+            .exchange_with_secret(&m1, &mut signer, sk)
+            .unwrap();
+        let sig_offset = 36 + cert_len;
+        assert_eq!(&m2[sig_offset..sig_offset + 4], &64u32.to_be_bytes());
+        assert_eq!(m2.len(), sig_offset + 4 + 64);
+
+        signer.sig_len = 128;
+        assert!(MfiSapServer::new()
+            .exchange_with_secret(&m1, &mut signer, sk)
+            .is_err());
+    }
 }
 
 fn sha1(parts: &[&[u8]]) -> [u8; 20] {

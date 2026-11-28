@@ -1,9 +1,13 @@
 # CarlinkAndroid — the AAOS host app (OCBM)
 
 The head-unit counterpart to `host/MacHost/`: an Android app for a GM **gminfo3.7** unit (2024
-Silverado, Intel, AAOS 12L / API 32) that claims the CPC200-CCPA over **OCBM** and runs **full**
-wireless CarPlay — the adapter's own WiFi and Bluetooth, the adapter as the AirPlay endpoint, all
-media crossing the USB bulk pipe.
+Silverado, Intel, AAOS 12L / API 32) that claims the CPC200-CCPA over **OCBM**. With the box running
+the **full** OCBM stack, it supports wired and wireless CarPlay, with media crossing
+the USB bulk pipe. The in-tree `:app` has no Android Auto engine yet (see *AA is not reachable with
+this app today* below); in wireless CarPlay the adapter uses its own WiFi and Bluetooth and is the AirPlay
+endpoint. This app has been tested on the full stack but is not the primary test environment (owner, 2026-11-27), so it may
+lag `host/MacHost/` and need code updates. Hardware requirements:
+[support and requirements](../../docs/ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).
 
 > Not to be confused with the sibling `gm_ccpa` project, which offloads WiFi to the *vehicle's* SoftAP
 > and reduces the adapter to BT + MFi. That is a different architecture. This one uses the full OCBM
@@ -238,7 +242,8 @@ Do not re-litigate these; they are hardware records, not inference.
   (`crates/vendor/receiver/src/info.rs`, `pub fn preset_wireless_8` — currently `:1008-1035`),
   device-proven in
   `ocbm/docs/ops/captures/2026-07-25_SUCCESS_airplayd_wl_handshake.txt:71-75`. Wireless is this
-  project's architecture, so AAC stereo is the default, not an aspiration.
+  project's architecture, so AAC stereo is the default, not an aspiration. *(Superseded: the app supports wired and
+  wireless CarPlay; wired media is PCM, see *Audio/video format matrix* below.)*
 
 ## `ocbm/seam/` — the forward-encrypted A/V seam
 
@@ -436,6 +441,8 @@ bounded join. `media/` and all UI files are byte-identical to `carlink_native_pe
 - **PCM media is dropped, not played.** `AudioSeam.route` gates the media leg on AAC-LC. Correctly
   never misrouted to the voice sink, but silent — so a *wired* phone has no media audio. This makes
   the wireless-only decision load-bearing rather than incidental.
+  *(Superseded: the wired CarPlay media PCM path landed 2026-09-25; see *Audio/video format matrix* below,
+  including its verification status.)*
 - **Audio focus is taken at lanes-armed** (box subscribe), not at phone presence — so the adapter
   plugged in with no iPhone holds media focus and mutes other vehicle sources. Decided 2026-08-15 to
   keep: it guarantees focus before any audio can arrive. Revisit if it annoys on hardware.

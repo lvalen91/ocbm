@@ -53,13 +53,17 @@ Four of those are real work; two are free. Taking them in order of how much they
    So the phone leg needs a controller that is host-then-device and the host leg needs one that is
    always a device. On one controller you can have either, never both:
 
+   *(Scope, 2026-11-27: this compares box roles that also feed a **separate OCBM host** over USB. It is not a limit on
+   wired CarPlay on SBCs in general:
+   [support and requirements](../../docs/ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).)*
+
    | Role | Ports needed | Pi Zero 2 W |
    |---|---|---|
    | **Wireless-only accessory** | 1 (OCBM gadget; phone arrives over BT then Wi-Fi) | **fits** |
-   | Wired CarPlay accessory | 2 | no |
+   | Wired CarPlay box with a separate USB OCBM host | 2 | no |
    | Dual-transport arbitration (`docs/wireless/00_WIRELESS_CARPLAY.md` §3 design intent) | 2 | no |
 
-   **Wireless-only is therefore the role this board can actually fill**, and it is not a degenerate
+   **Wireless-only is therefore the role this board can actually fill when it must also feed a separate USB OCBM host**, and it is not a degenerate
    one — it is the transport the whole `crates/vendor/wireless` + `carplayd` stack was built for.
 
    The *endpoint* budget on that one controller is not a second constraint, though it looks like one.

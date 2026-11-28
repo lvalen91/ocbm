@@ -16,7 +16,8 @@
 #                       etc/BUNDLE                bundle identity: commit, dirty flag, profile, content_id (read by ocbmd)
 #                       etc/MANIFEST              sha256 of every file above (BUNDLE included)
 #
-# usage: tools/ocbm_overlay.sh [--minimal|--full] [--out FILE]
+# usage: tools/ocbm_overlay.sh [--minimal|--full] [--out FILE] [--authv3-signer FILE]
+#   --authv3-signer FILE  provision an ARMv7 bench signer; output contains private key material
 #   --minimal  ocbmd only (link, MFi, console, file, log, settime, heartbeat): the Stage-A image
 #   --full     (default) + btd, carplayd, session_supervisor.sh, projection_up.sh, radio_detect.sh,
 #              radio_hal.sh, radio_ap_up.sh: the app-driven wireless stack (Stage B); + airplayd and
@@ -32,12 +33,16 @@ ARM="$REPO/target/armv7-unknown-linux-musleabihf/release"
 OV="$REPO/boards/ccpa-imx6ul/overlay"
 PROFILE=full
 OUT=""
+SIGNER=""
 REGION=4587520 # board.env OVERLAY_SIZE (0x460000)
 while [ $# -gt 0 ]; do
   case "$1" in
     --minimal) PROFILE=minimal; shift ;;
     --full) PROFILE=full; shift ;;
     --out) OUT="$2"; shift 2 ;;
+    --authv3-signer)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || { echo "--authv3-signer requires a file" >&2; exit 2; }
+      SIGNER="$2"; shift 2 ;;
     -h|--help) sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -46,7 +51,17 @@ STAMP=$(date -u +%Y%m%dT%H%MZ)
 CACHE="${OCBM_CACHE:-${TMPDIR:-/tmp}/ocbm-cache}"
 [ -n "$OUT" ] || OUT="${CACHE%/}/carlink-artifacts/ocbm-overlay/ocbm-overlay-$PROFILE-$STAMP.img"
 case "$OUT" in "$REPO"/*) echo "refusing to write inside the working tree $REPO (it may be cloud-synced; CLAUDE.md)" >&2; exit 2 ;; esac
+if [ -n "$SIGNER" ]; then
+  umask 077
+fi
 mkdir -p "$(dirname "$OUT")"
+OUT="$(cd "$(dirname "$OUT")" && pwd -P)/$(basename "$OUT")"
+case "$OUT" in "$REPO"/*) echo "refusing to write inside the working tree $REPO" >&2; exit 2 ;; esac
+if [ -n "$SIGNER" ]; then
+  for path in "$OUT" "$OUT.sha256"; do
+    [ ! -e "$path" ] && [ ! -L "$path" ] || { echo "signer overlay output already exists: $path" >&2; exit 2; }
+  done
+fi
 
 W=$(mktemp -d /tmp/ocbm-overlay.XXXXXX)
 trap 'rm -rf "$W"' EXIT
@@ -61,6 +76,9 @@ put "$OV/bin/ocbmd-launch" "$R/bin/ocbmd-launch" 755
 put "$OV/etc/rc.ocbm" "$R/etc/rc.ocbm" 755
 put "$OV/etc/hostapd.conf" "$R/etc/hostapd.conf" 644
 put "$OV/etc/udhcpd.conf" "$R/etc/udhcpd.conf" 644
+if [ -n "$SIGNER" ]; then
+  put "$SIGNER" "$R/bin/authv3-sign" 700
+fi
 if [ "$PROFILE" = full ]; then
   put "$ARM/btd" "$R/bin/btd" 755
   put "$ARM/carplayd" "$R/bin/carplayd" 755
@@ -74,13 +92,15 @@ if [ "$PROFILE" = full ]; then
     put "$REPO/boards/ccpa-imx6ul/rootfs/script/$s" "$R/script/$s" 755
   done
 fi
+CHECK_SCRIPTS=()
 for s in "$R"/script/*.sh "$R/etc/rc.ocbm" "$R/bin/ocbmd-launch"; do
   [ -f "$s" ] || continue
   sh -n "$s" || { echo "syntax error: $s" >&2; exit 1; }
+  CHECK_SCRIPTS+=("$s")
 done
 # a detached `sh -c` block whose own text matches its `pkill -f "[x]yz"` kills itself (2026-10-30)
-python3 -I "$REPO/tools/pkill_selfmatch_check.py" "$R"/script/*.sh "$R/etc/rc.ocbm" || { echo "self-matching pkill in a packed script" >&2; exit 1; }
-for b in "$R"/bin/ocbmd "$R"/bin/btd "$R"/bin/carplayd "$R"/bin/airplayd; do
+python3 -I "$REPO/tools/pkill_selfmatch_check.py" "${CHECK_SCRIPTS[@]}" || { echo "self-matching pkill in a packed script" >&2; exit 1; }
+for b in "$R"/bin/ocbmd "$R"/bin/btd "$R"/bin/carplayd "$R"/bin/airplayd "$R"/bin/authv3-sign; do
   [ -f "$b" ] || continue
   file "$b" | grep -q 'ARM, EABI5' || { echo "not an armv7 binary: $b ($(file -b "$b"))" >&2; exit 1; }
 done

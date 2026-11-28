@@ -1178,7 +1178,16 @@ pub fn connect_to(
 /// can re-check its shutdown flag — so `main.rs` can dispatch between the two without caring which
 /// implementation is live.
 pub fn accept_one(channel: u8, shutdown: &AtomicBool) -> io::Result<Option<std::fs::File>> {
+    accept_one_with_listener(channel, shutdown, || {})
+}
+
+pub fn accept_one_with_listener(
+    channel: u8,
+    shutdown: &AtomicBool,
+    on_listening: impl FnOnce(),
+) -> io::Result<Option<std::fs::File>> {
     let lfd = listener()?;
+    on_listening();
     // CONTRACT: `Ok(None)` means SHUTDOWN, never "timed out" — `main.rs` breaks its accept loop on
     // it. The 1 s socket timeout exists only so the shutdown flag is polled promptly, so a timeout
     // must loop here rather than return. Returning `Ok(None)` on timeout killed the accept thread

@@ -12,5 +12,20 @@
 # The relay hands ocbmd a fresh pty per generation and respawns it when it exits; nothing else may start a
 # second ocbmd (the session supervisor's L2 restart is inhibited on the baseline: rc.ocbm).
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export OCBM_ENTER_NCM_CMD='usb-mode default ncm'
+if [ "${1:-}" = enter-ncm ]; then
+    # An early HELLO can succeed before rcS clears the recovery boot marker.
+    . /lib/baseline/mtd.sh
+    bootstate=$(mtd_num bootstate) || exit 1
+    attempts=0
+    while [ "$(bootstate_read "$bootstate")" != "$ERASED8_HEX" ]; do
+        if [ "$attempts" -ge 7 ]; then
+            echo "ENTER_NCM: baseline boot verification has not completed" >&2
+            exit 1
+        fi
+        attempts=$((attempts + 1))
+        sleep 1
+    done
+    exec usb-mode default ncm
+fi
+export OCBM_ENTER_NCM_CMD='/opt/ocbm/bin/ocbmd-launch enter-ncm'
 exec /usr/sbin/ocbmd >> /tmp/box.log 2>&1

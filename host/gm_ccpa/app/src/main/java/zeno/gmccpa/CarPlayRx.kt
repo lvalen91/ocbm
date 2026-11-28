@@ -578,12 +578,16 @@ class CarPlayRx(
             ServerSocket().apply { reuseAddress = true; bind(InetSocketAddress(port)) }
         } catch (t: Throwable) {
             log.e("listen bind FAILED on :$port — ${t.javaClass.simpleName}: ${t.message}")
+            PortStatus.state(PortStatus.CONTROL, "NOT open :$port")
+            PortStatus.error(PortStatus.CONTROL, "bind ${t.javaClass.simpleName}: ${t.message}")
             SessionTrace.Board.failed(B_LISTENER, "bind :$port ${t.javaClass.simpleName}")
             null
         }
         server = srv
         if (srv != null) {
             log.i("listening on :$port")
+            PortStatus.state(PortStatus.CONTROL, "open :$port, accepting")
+            PortStatus.step("listening on :$port")
             SessionTrace.Board.up(B_LISTENER, ":$port")
             pool.execute { acceptLoop(srv) }
         }
@@ -617,6 +621,10 @@ class CarPlayRx(
         SessionTrace.cancel(X_ADVERT, "receiver stopped")
         try { server?.close() } catch (_: Throwable) {}
         SessionTrace.Board.down(B_LISTENER, "receiver stopped")
+        PortStatus.state(PortStatus.CONTROL, "closed: receiver stopped")
+        PortStatus.state(PortStatus.ADVERT_NSD, "stopped")
+        PortStatus.state(PortStatus.ADVERT_SELF, "stopped")
+        PortStatus.state(PortStatus.BROWSE, "stopped")
         // Close the live control socket so its pump thread unblocks, breaks, and destroys its own
         // native generation in the finally. Without this, stop() left the native core running and the
         // pump blocked in read() for up to 30 s — a zombie session that collides with the next instance.
@@ -683,6 +691,11 @@ class CarPlayRx(
                 log.i("advertise _airplay._tcp:$listenPort REGISTERED as '${s.serviceName}'")
                 advertisedAt = android.os.SystemClock.elapsedRealtime()
                 SessionTrace.met(X_ADVERT)
+                // A callback arriving after stop() must not report a stopped advert as up.
+                if (!stopped) {
+                    PortStatus.state(PortStatus.ADVERT_NSD, "registered :$listenPort")
+                    PortStatus.step("NsdManager advert registered")
+                }
                 SessionTrace.Board.up(B_ADVERT_NSD, "'${s.serviceName}' _airplay._tcp:$listenPort")
             }
             override fun onRegistrationFailed(s: NsdServiceInfo, c: Int) {
@@ -783,16 +796,20 @@ class CarPlayRx(
                     val fam = family(r)
                     log.i("self-hosted advert up: $SELF_HOSTED_NAME.local -> br0:$port ($fam)")
                     SessionTrace.Board.up(B_ADVERT_SELF, "$SELF_HOSTED_NAME.local -> br0:$port ($fam)")
+                    PortStatus.state(PortStatus.ADVERT_SELF, "up ($fam)")
+                    PortStatus.step("self-hosted advert up ($fam)")
                 } else {
                     // Failed, not degraded: 2026-10-06 iPhone logs show no <ACCESSORY_DEVICE_ID>
                     // endpoint without gmccpa-rx — the NsdManager advert alone gets "No matching
                     // endpoint found".
                     log.e("self-hosted advert did not start — no '$SELF_HOSTED_NAME' endpoint expected; autoconnect will find no match")
                     SessionTrace.Board.down(B_ADVERT_SELF, "did not start — no '$SELF_HOSTED_NAME' endpoint for iOS")
+                    PortStatus.state(PortStatus.ADVERT_SELF, "did NOT start")
                 }
             }.onFailure {
                 log.w("self-hosted advert threw: ${it.javaClass.simpleName}: ${it.message}")
                 SessionTrace.Board.down(B_ADVERT_SELF, "threw ${it.javaClass.simpleName}")
+                PortStatus.state(PortStatus.ADVERT_SELF, "did NOT start: ${it.javaClass.simpleName}")
             }
         }
     }
@@ -918,9 +935,12 @@ class CarPlayRx(
                 // Value is constant across the 12 s rediscover restarts, so the Board only logs the
                 // first time — the restart itself is already narrated by rediscoverLoop.
                 SessionTrace.Board.up(B_BROWSE, "_carplay-ctrl._tcp")
+                if (!stopped) PortStatus.state(PortStatus.BROWSE, "browsing")
             }
             override fun onServiceFound(s: NsdServiceInfo) {
                 log.i("found _carplay-ctrl peer '${s.serviceName}' — resolving")
+                PortStatus.connection(PortStatus.BROWSE, "phone found")
+                PortStatus.step("browse found the phone")
                 resolve(s)
             }
             override fun onServiceLost(s: NsdServiceInfo) {
@@ -932,6 +952,8 @@ class CarPlayRx(
             override fun onDiscoveryStopped(t: String) {}
             override fun onStartDiscoveryFailed(t: String, c: Int) {
                 log.e("browse FAILED code=$c")
+                PortStatus.state(PortStatus.BROWSE, "FAILED to start")
+                PortStatus.error(PortStatus.BROWSE, "start failed code=$c")
                 SessionTrace.Board.failed(B_BROWSE, "onStartDiscoveryFailed code=$c — the phone cannot be found, so it will never be nudged")
             }
             // W, not silent: a failed stop is the one line that would show a browse outliving its
@@ -950,7 +972,10 @@ class CarPlayRx(
     private fun resolve(s: NsdServiceInfo) {
         @Suppress("DEPRECATION")
         nsd?.resolveService(s, object : NsdManager.ResolveListener {
-            override fun onResolveFailed(si: NsdServiceInfo, code: Int) = log.w("resolve FAILED '${si.serviceName}' code=$code")
+            override fun onResolveFailed(si: NsdServiceInfo, code: Int) {
+                PortStatus.error(PortStatus.BROWSE, "resolve failed code=$code")
+                log.w("resolve FAILED '${si.serviceName}' code=$code")
+            }
             override fun onServiceResolved(si: NsdServiceInfo) {
                 // Every exit from here is logged. A resolve that produces no dial used to leave no
                 // line at all (22:22:08 on 2026-10-05: a resolve, then silence, cause unknown), so
@@ -1276,6 +1301,8 @@ class CarPlayRx(
                 }
                 s.getOutputStream().write(req.toByteArray()); s.getOutputStream().flush()
                 log.i(">> GET /ctrl-int/1/connect -> ${host.hostAddress}:$peerPort  (device-id=$deviceIdDec decimal)")
+                PortStatus.connection(PortStatus.NUDGE, "sent to port $peerPort")
+                PortStatus.step("asked the phone to connect (port $peerPort)")
                 val ins = BufferedInputStream(s.getInputStream())
                 val status = readLine(ins)
                 // Match carplayd's `connect_out` response handling (`box/carplayd/src/discovery.rs`) exactly: an empty response, a read
@@ -1284,9 +1311,11 @@ class CarPlayRx(
                 // Scoring silence as failure turned the most likely real outcome into nine more dials.
                 if (status == null) {
                     log.i("<< connect-out: no response body — tentatively accepted (phone may dial async)")
+                    nudgeResult("no reply (connection ended) — counted as accepted")
                     return true
                 }
                 log.i("<< connect-out response: $status")
+                nudgeResult("replied '$status'")
                 while (true) { val h = readLine(ins) ?: break; if (h.isBlank()) break; log.i("     $h") }
                 log.i("=> now waiting for the phone to open the control connection INBOUND on :$port")
                 val code = status.split(" ").getOrNull(1)
@@ -1305,14 +1334,27 @@ class CarPlayRx(
             // the socket ever connected.
             if (!connected) {
                 log.w("connect-out to ${host.hostAddress}:$peerPort — connect timed out")
+                nudgeError("connect timed out (port $peerPort)")
                 return false
             }
             log.i("<< connect-out: read timed out after connecting — tentatively accepted")
+            nudgeResult("no reply (read timed out) — counted as accepted")
             return true
         } catch (t: Throwable) {
             log.w("connect-out to ${host.hostAddress}:$peerPort failed: ${t.javaClass.simpleName}: ${t.message}")
+            nudgeError("${t.javaClass.simpleName} (port $peerPort): ${t.message}")
             return false
         }
+    }
+
+    private fun nudgeResult(what: String) {
+        PortStatus.state(PortStatus.NUDGE, what)
+        PortStatus.step("connect request: $what")
+    }
+
+    private fun nudgeError(what: String) {
+        PortStatus.error(PortStatus.NUDGE, what)
+        PortStatus.step("connect request failed: $what")
     }
 
     // ---- inbound control --------------------------------------------------------------------------
@@ -1353,6 +1395,7 @@ class CarPlayRx(
                         fault = "$acceptFailures consecutive accept failures — last: ${t.javaClass.simpleName}: ${t.message}"
                         break
                     }
+                    PortStatus.error(PortStatus.CONTROL, "accept ${t.javaClass.simpleName}: ${t.message}")
                     log.w("accept failed ($acceptFailures/$ACCEPT_FAILURES_FATAL) — ${t.javaClass.simpleName}: ${t.message}; retrying in $ACCEPT_RETRY_MS ms")
                     try { Thread.sleep(ACCEPT_RETRY_MS) } catch (_: InterruptedException) { return }
                     continue
@@ -1368,6 +1411,8 @@ class CarPlayRx(
                 val admitted = acceptGate.admit(c, android.os.SystemClock.elapsedRealtime()) ?: continue
                 val verdict = admitted.verdict
                 log.i(">>> INBOUND CONTROL CONNECTION from ${c.inetAddress?.hostAddress}:${c.port}")
+                PortStatus.connection(PortStatus.CONTROL, "from ${c.inetAddress?.hostAddress}")
+                PortStatus.step("inbound connection on :$port")
                 dialsSinceInbound.set(0)
                 // The record every party names this connection by (F040). Built by the gate, before the
                 // liveness increment.
@@ -1430,6 +1475,10 @@ class CarPlayRx(
             // vouching for a bound socket nobody is accepting on.
             try { s.close() } catch (_: Throwable) {}
             fault?.let {
+                if (running.get()) {
+                    PortStatus.state(PortStatus.CONTROL, "closed: listener retired")
+                    PortStatus.error(PortStatus.CONTROL, it)
+                }
                 // Gate on `running`: if stop() raced the fault it has already marked the slot DOWN, and
                 // a FAILED on top would be a spurious E line on a teardown the user asked for.
                 if (running.get()) {
@@ -1459,6 +1508,8 @@ class CarPlayRx(
                 // likely MFi). Close and say so: there is no fallback, and a busy core frees up, so the
                 // phone's redial is the recovery. See [NativeCore.BUSY].
                 log.w("native core BUSY — closing so the phone redials into a free generation")
+                PortStatus.error(PortStatus.CONTROL, "connection closed: native core busy")
+                PortStatus.step("inbound connection closed: native core busy")
                 try { c.close() } catch (_: Throwable) {}
                 incumbent.release(rec)
                 return
@@ -1467,6 +1518,7 @@ class CarPlayRx(
             // No core at all (h == 0; startNativeFor logged which bail). Same shape as BUSY above:
             // there is no fallback, so close, release the incumbent slot and let finally decrement.
             log.e("native core unavailable — closing; there is no fallback (see the startNativeFor error above)")
+            PortStatus.error(PortStatus.CONTROL, "connection closed: native core unavailable")
             try { c.close() } catch (_: Throwable) {}
             incumbent.release(rec)
         } finally {
@@ -1702,6 +1754,7 @@ class CarPlayRx(
                     // A success marker is narration, not a warning. Three of these were W and made
                     // `NETPROBE:W` useless as a problem filter (2026-09-09 capture).
                     log.i("*** MILESTONE: control channel is ENCRYPTED — pair-verify completed (gen=$handle)")
+                    PortStatus.step("pair-verify completed (gen=$handle)")
                     log.i("*** next on the wire: POST /auth-setup (MFi-SAP, chip calls #3 and #4)")
                     SessionTrace.met(xVerify)
                     SessionTrace.Board.up(B_CTRL, "$peer gen=$handle ENCRYPTED")
@@ -1728,6 +1781,8 @@ class CarPlayRx(
             // through pair-verify — and the line that says so is here, not the watchdog's. Whatever
             // was still armed for this generation is then moot: dropped, not missing.
             if (!wasEncrypted) log.w("control connection gen=$handle from $peer ended BEFORE pair-verify completed")
+            PortStatus.step("control connection gen=$handle ended, reason=$reason" +
+                if (wasEncrypted) "" else ", BEFORE pair-verify completed")
             SessionTrace.cancel(xVerify, if (wasEncrypted) "connection ended" else "connection ended unencrypted — reported above")
             SessionTrace.cancel("auth-setup gen=$handle", "connection gen=$handle ended")
             SessionTrace.cancel("auth-setup chip ops gen=$handle", "connection gen=$handle ended")
@@ -1842,10 +1897,18 @@ class CarPlayRx(
         val n = dialsSinceInbound.incrementAndGet()
         if (n != STALL_DIALS) return   // report the crossing once, not every dial after it
         log.e("!! STALLED: $n consecutive connect-outs accepted with no inbound control connection on :$port")
+        PortStatus.step("STALLED: $n accepted connect requests with no inbound connection")
         log.e("!! The phone can reach this receiver and is answering the nudge — it is choosing not to")
         log.e("!! dial back. Cause not determined from this side. Reconnecting Bluetooth to the car")
         log.e("!! FROM THE IPHONE cleared it on 2026-08-27.")
         onStalled?.let { cb -> fenced("onStalled") { cb(n) } }
+    }
+
+    /** The control listener as it is right now, for the port report. A local check only. */
+    fun listenerLine(): String {
+        val srv = server
+        return "  live check :$port: " + if (srv == null) "no socket"
+            else "bound=${srv.isBound} closed=${srv.isClosed} running=${running.get()} connections=${liveConnections.get()}"
     }
 
     /** One readiness probe: what was checked, and what was found. */

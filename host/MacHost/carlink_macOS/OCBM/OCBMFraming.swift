@@ -230,6 +230,7 @@ enum OCBM {
     static let capIp: UInt32 = 0x0000_0008
     static let capFile: UInt32 = 0x0000_0010
     static let capEth: UInt32 = 0x0000_0020
+    static let capMfiTestSigner: UInt32 = 0x0000_0080
 
     // CT_HELLO_ACK bundle tail (2026-11-11): bytes 7..39 = the box's bundle content_id (sha256, zero when it
     // has none), byte 39 = bundle state. A box older than the tail sends 7 bytes: read it only when

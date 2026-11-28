@@ -12,12 +12,38 @@ How the box binaries are built, what they cost in flash/RAM, and how they are pu
   `tools/ocbm_overlay.sh [--minimal|--full]` (output under `$OCBM_CACHE/carlink-artifacts/ocbm-overlay/`, refuses
   the working tree; runs `tools/pkill_selfmatch_check.py` on the packed scripts) and written on the unit with
   `ocbm-overlay write <img> <sha256>` into the last 0x460000 B of its rootfs MTD, outside the GPL image; the rootfs
-  verifies it by sha256 and unpacks it into RAM at boot. Nothing is staged by hand any more. The full profile now also carries `airplayd` (AirPlay-only mode, `docs/ocbm/02_AIRPLAY_ONLY_MODE.md`; image 2,132,664 B of the 4,587,520 B region). Files copied into `/opt/ocbm` (a tmpfs) for a quick test are lost at the next boot, and a power loss reboots the unit into the last overlay written to flash: flash the overlay (`ocbm-overlay write`) before relying on new daemons. *(Corrected
+  verifies it by sha256 and unpacks it into RAM at boot. The full profile includes
+  `airplayd`. Files copied into `/opt/ocbm` for a quick test are lost at the next boot.
+  The last overlay written to flash supplies the deployed daemons. Use the optional
+  `--authv3-signer FILE` argument only for a private bench overlay. See the
+  [signer installation guide](../../box/software-authv3/README.md). *(Corrected
   2026-10-30: this said "no OCBM yet", then that ocbmd "is still staged onto the unit from this tree's build".)*
 - `boards/c2air-v821b/README.md`: the C2Air (Allwinner V821, riscv32), a different box; shared Rust sources, own toolchain.
 - `docs/boards/00_PI_AAOS_PORT.md`: the Raspberry Pi / AAOS arm64 port of the box daemons.
 - Research repo `CPC200-CCPA_resources` (a separate checkout outside the repo; `custom/kernel_rootfs/`):
   baseline hardware test records, backups, handoff.
+
+## Bench SSH access
+
+### Switch USB modes
+
+1. Close the host app to release the USB interface. Run `ocbm-host ncm 1314 2d00`. The
+   command sends `MGMT_ENTER_NCM` and waits for its acknowledgment. The box reboots.
+2. Connect with `ssh ccpa-ncm`. On the baseline, return to OCBM with
+   `usb-mode default ocbm && reboot`. On the stock overlay, clear `/script/ncm_only`
+   and reboot.
+3. Verify the returned box with `ocbm-host hello 1314 2d00`.
+
+### Bench credentials
+
+For the local CCPA bench checkout, `.bench-ssh-password` holds the root test password. Keep the
+file local with mode `0600` and exclude it from Git. Set a unit-specific password before using a
+board in production.
+
+The local `.bench-ssh-authorized-keys` contains the bench Mac's OpenSSH public key. To provision
+another bench unit, transfer the public key file and run `persist add-key <public-key-file>` on
+the baseline root filesystem, or pass `AUTHORIZED_KEYS=<public-key-file>` to `baseline/build.sh`.
+Keep the private key in the tester's SSH client configuration.
 
 ## Build footprint
 

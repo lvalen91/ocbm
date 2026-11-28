@@ -214,6 +214,11 @@ fn chip_retry<T>(what: &str, mut op: impl FnMut() -> Result<T, mfi_i2c_local::Mf
 
 impl MfiSigner for ChipSigner {
     fn copy_certificate(&mut self) -> std::io::Result<Vec<u8>> {
+        if let Some(path) = box_common::mfi_test_signer::configured_path()? {
+            return box_common::mfi_test_signer::certificate(&path)
+                .filter(|cert| cert.len() <= mfi::sap::AUTH_V3_CERT_MAX_LEN)
+                .ok_or_else(|| std::io::Error::other("AuthV3 test signer must return a certificate of 1–640 bytes"));
+        }
         // The certificate is public and constant: one chip transaction per process, not per phone.
         if let Some(c) = CERT.get() {
             return Ok(c.clone());
@@ -222,6 +227,10 @@ impl MfiSigner for ChipSigner {
         Ok(CERT.get_or_init(|| c).clone())
     }
     fn create_signature(&mut self, digest: &[u8]) -> std::io::Result<Vec<u8>> {
+        if let Some(path) = box_common::mfi_test_signer::configured_path()? {
+            return box_common::mfi_test_signer::sign(&path, digest)
+                .ok_or_else(|| std::io::Error::other("AuthV3 test signer requires a 32-byte digest and a successful signing command"));
+        }
         chip_retry("signature", || mfi_i2c_local::try_sign(digest)).map_err(|e| std::io::Error::other(format!("MFi chip sign: {e:?}")))
     }
 }
@@ -379,7 +388,7 @@ impl Conn {
         match self.sap.exchange(&req.body, &mut signer) {
             Ok(m2) => {
                 self.authed = true;
-                lg!("#{} auth-setup: answered by the MFi coprocessor ({} B reply)", self.id, m2.len());
+                lg!("#{} auth-setup: MFi signer answered ({} B reply)", self.id, m2.len());
                 let mut r = Response::ok(req, Some(OCTET), m2);
                 if let Some(et) = req.header("X-Apple-ET") {
                     r.headers.push(("X-Apple-ET".into(), et.into()));
@@ -906,8 +915,8 @@ fn main() {
     );
     // The chip, before the phone can ask: a NAK at start is common (§4.3) and retried here.
     match ChipSigner.copy_certificate() {
-        Ok(c) => lg!("MFi self-test: coprocessor answered, certificate {} B", c.len()),
-        Err(e) => lg!("MFi self-test FAILED ({e}): auth-setup is retried per request and answers 500 until the chip does"),
+        Ok(c) => lg!("MFi self-test: signer answered, certificate {} B", c.len()),
+        Err(e) => lg!("MFi self-test FAILED ({e}): auth-setup is retried per request and answers 500 until the signer responds"),
     }
     let tunnel = Arc::new(Tunnel::new("127.0.0.1:9001", "127.0.0.1:9002", "127.0.0.1:9004", Some(state.clone().into())));
     let listener = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).unwrap_or_else(|e| {

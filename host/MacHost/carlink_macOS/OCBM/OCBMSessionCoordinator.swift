@@ -70,6 +70,10 @@ final class OCBMSessionCoordinator: OCBMClientDelegate, USBTransportDelegate, @u
         hop { self.status("Adapter not responding — check the box…") }
     }
 
+    func ocbmMfiTestSignerUnavailable() {
+        hop { self.status("AuthV3 test signer unavailable on the adapter") }
+    }
+
     // All watchdog state (streaming/lastTotal/idleTicks/announcedWaiting) is mutated ONLY inside
     // `hop` (i.e. on the main queue). The delegate callbacks arrive on two different executors —
     // ocbmDidUpdateStats on the control `queue` (heartbeat), ocbmPhonePresence/ocbmSessionEvent on

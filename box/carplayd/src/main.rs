@@ -11,6 +11,8 @@
 //! `MfiSigner` trait, proving the remote→local redirection and the crate reuse compile + work.
 
 mod discovery;
+#[cfg(any(target_os = "linux", test))]
+mod mdns_browse_gate;
 
 use mfi::auth_client::MfiSigner;
 use pairing::setup::PeerSaver;
@@ -93,6 +95,7 @@ struct I2cRdwr {
 /// access, so the MFi private key never leaves the adapter.
 pub struct LocalMfiSigner {
     fd: libc::c_int,
+    test_signer: Option<std::path::PathBuf>,
 }
 
 /// Close the i2c handle on drop. A fresh `LocalMfiSigner` is opened per iPhone connection, so without
@@ -108,12 +111,15 @@ impl Drop for LocalMfiSigner {
 
 impl LocalMfiSigner {
     pub fn open() -> io::Result<Self> {
+        if let Some(path) = box_common::mfi_test_signer::configured_path()? {
+            return Ok(Self { fd: -1, test_signer: Some(path) });
+        }
         // Remote coprocessor (Raspberry Pi port): there is no /dev/i2c-1 on this host, so opening it
         // here would fail the whole control connection before a single trait method ran — which is
         // exactly what "MFi open: No such file or directory" was. Hand back a signer with no fd; the
         // trait impls below dispatch over the network and never touch `self.fd`.
         if mfi_wire::client::addr().is_some() {
-            return Ok(Self { fd: -1 });
+            return Ok(Self { fd: -1, test_signer: None });
         }
         // O_CLOEXEC: never let the chip handle leak into a child process.
         let fd = unsafe {
@@ -122,7 +128,7 @@ impl LocalMfiSigner {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self { fd })
+        Ok(Self { fd, test_signer: None })
     }
 
     fn rd(&self, reg: u8, out: &mut [u8]) -> bool {
@@ -241,6 +247,17 @@ impl Drop for MfiLock {
 impl MfiSigner for LocalMfiSigner {
     /// CopyCertificate: reg 0x30 = length (2 BE), reg 0x31 = cert bytes (the genuine ~945-byte cert).
     fn copy_certificate(&mut self) -> io::Result<Vec<u8>> {
+        if let Some(path) = &self.test_signer {
+            let cert = box_common::mfi_test_signer::certificate(path)
+                .ok_or_else(|| io::Error::other("AuthV3 test signer certificate command failed"))?;
+            if cert.len() > mfi::sap::AUTH_V3_CERT_MAX_LEN {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "AuthV3 test certificate exceeds the 640-byte MFi-SAP v1 limit",
+                ));
+            }
+            return Ok(cert);
+        }
         // Remote coprocessor (Raspberry Pi port): this host has no /dev/i2c-1, so the chip is
         // reached over USB-NCM. Dispatching INSIDE the impl keeps `LocalMfiSigner`'s type identical,
         // so `ControlServer<_, LocalMfiSigner>` and every other generic instantiation are unchanged.
@@ -248,44 +265,26 @@ impl MfiSigner for LocalMfiSigner {
             return mfi_wire::client::cert(addr).map_err(io::Error::from);
         }
         let _lock = MfiLock::acquire()?; // held for the whole 0x30→0x31 transaction
-        let mut lb = [0u8; 2];
-        if !self.rd(0x30, &mut lb) {
-            return Err(io::Error::other("MFi cert length read failed"));
-        }
-        let n = ((lb[0] as usize) << 8) | lb[1] as usize;
-        if n == 0 || n > 2048 {
-            return Err(io::Error::other(format!("MFi cert length {n} out of range")));
-        }
-        let mut cert = vec![0u8; n];
-        if !self.rd(0x31, &mut cert) {
-            return Err(io::Error::other("MFi cert read failed"));
-        }
-        Ok(cert)
+        mfi_wire::hardware_certificate(|reg, out| self.rd(reg, out))
+            .ok_or_else(|| io::Error::other("MFi hardware certificate read failed"))
     }
 
-    /// CreateSignature over a 20-byte SHA-1 digest: write challenge (0x20 len / 0x21 data), trigger
-    /// (0x10=1), poll status (0x10 bit4), read sig (0x11 len / 0x12 data) — genuine 128-byte RSA-1024.
+    /// CreateSignature over a SHA-1 (2.x) or SHA-256 (3.x) digest.
     fn create_signature(&mut self, digest: &[u8]) -> io::Result<Vec<u8>> {
+        if let Some(path) = &self.test_signer {
+            return box_common::mfi_test_signer::sign(path, digest)
+                .ok_or_else(|| io::Error::other("AuthV3 test signer requires a 32-byte digest and a successful signing command"));
+        }
         if let Some(addr) = mfi_wire::client::addr() {
             return mfi_wire::client::sign(addr, digest).map_err(io::Error::from);
-        }
-        // Same length guard the remote path applies, so a wrong-length digest is refused here
-        // instead of being written to reg 0x20/0x21 for the chip to NAK opaquely.
-        if digest.len() != mfi_wire::DIGEST_LEN {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!(
-                    "digest is {} bytes, expected {}",
-                    digest.len(),
-                    mfi_wire::DIGEST_LEN
-                ),
-            ));
         }
         // Held across the ENTIRE write→trigger→poll→read sequence, not just the first register: the
         // poll window is exactly where an interleaving writer would corrupt the in-flight challenge.
         let _lock = MfiLock::acquire()?;
-        let clen = digest.len();
-        if !self.wr(0x20, &[(clen >> 8) as u8, clen as u8]) {
+        let auth_v3 = mfi_wire::hardware_auth_v3(|reg, out| self.rd(reg, out), digest.len())
+            .ok_or_else(|| io::Error::other("MFi hardware protocol is unreadable, unsupported, or incompatible with the digest length"))?;
+        // AuthV3 has a fixed 32-byte challenge and does not write register 0x20.
+        if !auth_v3 && !self.wr(0x20, &[0, 20]) {
             return Err(io::Error::other("MFi challenge-len write failed"));
         }
         if !self.wr(0x21, digest) {
@@ -322,7 +321,7 @@ impl MfiSigner for LocalMfiSigner {
             return Err(io::Error::other("MFi sig length read failed"));
         }
         let n = ((sl[0] as usize) << 8) | sl[1] as usize;
-        if n == 0 || n > 256 {
+        if n == 0 || n > 256 || (auth_v3 && n != 64) {
             return Err(io::Error::other(format!("MFi sig length {n} out of range")));
         }
         let mut sig = vec![0u8; n];
@@ -446,12 +445,15 @@ impl PeerSaver for DiskPeers {
 /// Diagnostic: exercise the local MfiSigner on the chip (cert + a dummy signature).
 fn mfi_selftest() {
     let mut signer = LocalMfiSigner::open().unwrap_or_else(|e| {
-        eprintln!("[carplayd] open /dev/i2c-1: {e}");
+        eprintln!("[carplayd] open MFi signer: {e}");
         std::process::exit(1);
     });
     let remote = mfi_wire::client::addr();
     match signer.device_version() {
         Some(v) => println!("[carplayd] MFi chip open (local i2c), DeviceVersion=0x{v:02x}"),
+        None if signer.test_signer.is_some() => {
+            println!("[carplayd] MFi via AuthV3 test signer")
+        }
         // The remote path has no local register to read; cert + sign below still exercise the real
         // chip over the wire, so failing the whole self-test here would be a false negative.
         None if remote.is_some() => {
@@ -462,15 +464,19 @@ fn mfi_selftest() {
             std::process::exit(1);
         }
     }
-    match signer.copy_certificate() {
-        Ok(cert) => println!("[carplayd] copy_certificate: {} bytes  first8={}", cert.len(), hex8(&cert)),
+    let cert_len = match signer.copy_certificate() {
+        Ok(cert) => {
+            println!("[carplayd] copy_certificate: {} bytes  first8={}", cert.len(), hex8(&cert));
+            cert.len()
+        }
         Err(e) => {
             eprintln!("[carplayd] copy_certificate failed: {e}");
             std::process::exit(1);
         }
-    }
-    match signer.create_signature(&[0x5Au8; 20]) {
-        Ok(sig) => println!("[carplayd] create_signature(20B digest): {} bytes  first8={}", sig.len(), hex8(&sig)),
+    };
+    let digest_len = if cert_len <= mfi::sap::AUTH_V3_CERT_MAX_LEN { 32 } else { 20 };
+    match signer.create_signature(&[0x5A; 32][..digest_len]) {
+        Ok(sig) => println!("[carplayd] create_signature({digest_len}B digest): {} bytes  first8={}", sig.len(), hex8(&sig)),
         Err(e) => {
             eprintln!("[carplayd] create_signature failed: {e}");
             std::process::exit(1);
@@ -505,7 +511,11 @@ fn arm_keepalive(stream: &std::net::TcpStream) -> io::Result<()> {
     }
     unsafe {
         set(fd, libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1)?;
-        set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 3)?; // Linux idle seconds (Darwin: TCP_KEEPALIVE)
+        #[cfg(target_vendor = "apple")]
+        const TCP_IDLE: i32 = libc::TCP_KEEPALIVE;
+        #[cfg(not(target_vendor = "apple"))]
+        const TCP_IDLE: i32 = libc::TCP_KEEPIDLE;
+        set(fd, libc::IPPROTO_TCP, TCP_IDLE, 3)?;
         set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 3)?; // probe interval
         set(fd, libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3)?; // probe count
     }
@@ -1444,6 +1454,11 @@ fn clear_transport_flag() {
 }
 
 fn run_pairing_server() -> io::Result<()> {
+    if std::env::var_os("OCBM_MFI_TEST_SIGNER").is_some() {
+        let signer = LocalMfiSigner::open()?;
+        receiver::iap_tunnel::set_remote_signer(std::sync::Arc::new(std::sync::Mutex::new(signer)));
+        eprintln!("[carplayd] MFi-SAP and iAP2 tunnel are using the AuthV3 test signer");
+    }
     let identity = Identity::new(pairing_identity().as_bytes().to_vec(), accessory_ed_seed());
 
     let peers = DiskPeers::new();
@@ -1481,6 +1496,9 @@ fn run_pairing_server() -> io::Result<()> {
     let current: std::sync::Arc<std::sync::Mutex<Option<(u64, TcpStream)>>> =
         std::sync::Arc::new(std::sync::Mutex::new(None));
     let accept_current = current.clone();
+    // A control-connection ID is local to this daemon instance and carries no
+    // peer data. Include the PID to distinguish ordinary daemon restarts.
+    let pid = std::process::id();
     std::thread::spawn(move || {
         let mut generation = 0u64;
         for conn in listener.incoming() {
@@ -1492,6 +1510,10 @@ fn run_pairing_server() -> io::Result<()> {
                 }
             };
             generation += 1;
+            eprintln!(
+                "[radio_startup] event=control_tcp_accepted connection={pid}:{generation} uptime_s={}",
+                box_common::radio_identity::uptime()
+            );
             {
                 let mut cur = plock(&accept_current);
                 if let Some((_, s)) = cur.as_ref() {
@@ -1558,6 +1580,12 @@ fn run_pairing_server() -> io::Result<()> {
             }
         };
         let mut av = receiver::session::AvSession::new();
+        av.set_record_observer(move |control_started| {
+            eprintln!(
+                "[radio_startup] event=record_complete connection={pid}:{generation} uptime_s={} control_started={control_started}",
+                box_common::radio_identity::uptime()
+            );
+        });
         if let Ok(addr) = stream.peer_addr() {
             av.set_peer_addr(addr);
         }

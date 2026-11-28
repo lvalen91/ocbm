@@ -159,6 +159,15 @@ object NativeCore {
      */
     fun releaseMainAudio(): Int = if (available) nativeReleaseMainAudio() else 0
 
+    /**
+     * The receiver's session ports as text. NON-BLOCKING with respect to the native core's lock.
+     * Never loads the library: null when no session ever loaded it, or for a stale `.so`.
+     */
+    fun portReport(): String? {
+        if (!loaded) return null
+        return try { nativePortReport() } catch (_: UnsatisfiedLinkError) { null }
+    }
+
     /** True once pair-verify has completed and the channel flipped to ChaCha20-Poly1305. */
     fun isEncrypted(handle: Long): Boolean = handle > 0L && nativeIsEncrypted(handle)
 
@@ -241,6 +250,7 @@ object NativeCore {
         peerAddr: String, mfiRelay: MfiRelay
     ): Long
     private external fun nativeFeed(handle: Long, input: ByteArray): ByteArray?
+    private external fun nativePortReport(): String?
     private external fun nativeIsEncrypted(handle: Long): Boolean
     private external fun nativeAvIdleMs(handle: Long): Long
     private external fun nativeTouch(phase: Int, nx: Float, ny: Float, w: Int, h: Int): Boolean

@@ -22,6 +22,7 @@ mod box_identity;
 mod bt_bringup;
 mod bt_driver;
 mod control;
+mod fast_connectable;
 mod hfp_hf;
 mod mfi_local;
 mod reconnect;
@@ -70,6 +71,13 @@ const ARBITER_SOCK: &str = "/run/proj/arbiter.sock";
 /// parses this prefix and uses it instead of the millisecond it happened to READ the line at.
 fn log(m: &str) {
     println!("@{} [wireless] {m}", now_ms());
+}
+
+fn radio_startup(event: &str) {
+    log(&format!(
+        "[radio_startup] event={event} uptime_s={}",
+        box_common::radio_identity::uptime()
+    ));
 }
 
 /// Does this box own a SoftAP? `BOX_WIFI_AP=0` is the BT-only bridge role (gm_ccpa: the head
@@ -152,10 +160,18 @@ fn rfcomm_accept(
     channel: u8,
     shutdown: &AtomicBool,
 ) -> std::io::Result<Option<std::fs::File>> {
+    rfcomm_accept_with_listener(channel, shutdown, || {})
+}
+
+fn rfcomm_accept_with_listener(
+    channel: u8,
+    shutdown: &AtomicBool,
+    on_listening: impl FnOnce(),
+) -> std::io::Result<Option<std::fs::File>> {
     if rfcomm_uspace::selected() {
-        rfcomm_uspace::accept_one(channel, shutdown)
+        rfcomm_uspace::accept_one_with_listener(channel, shutdown, on_listening)
     } else {
-        rfcomm::accept_one(channel, shutdown)
+        rfcomm::accept_one_with_listener(channel, shutdown, on_listening)
     }
 }
 
@@ -322,17 +338,21 @@ fn run_active_session(
     // Per-device name derived once per session (reads the Wi-Fi MAC / SoC serial). Used for the EIR
     // Complete Local Name (what the iPhone shows) and the wireless iAP2 identify.
     let accessory_name = carplay_iap2_core::message::accessory_name(ACCESSORY_BRAND);
-    if let Err(e) = bt_bringup::bring_up(HCI_DEV, &accessory_name) {
-        log(&format!("Bluetooth bring-up failed: {e} -- retrying"));
-        // Chunked so SIGTERM isn't stuck behind the full 5s retry delay.
-        for _ in 0..5 {
-            if shutdown.load(Ordering::Relaxed) {
-                break;
+    let fast_connectable = match bt_bringup::bring_up(HCI_DEV, &accessory_name) {
+        Ok(lease) => lease,
+        Err(e) => {
+            log(&format!("Bluetooth bring-up failed: {e} -- retrying"));
+            // Chunked so SIGTERM isn't stuck behind the full 5s retry delay.
+            for _ in 0..5 {
+                if shutdown.load(Ordering::Relaxed) {
+                    break;
+                }
+                thread::sleep(Duration::from_secs(1));
             }
-            thread::sleep(Duration::from_secs(1));
+            return;
         }
-        return;
-    }
+    };
+    radio_startup("bluetooth_discoverable");
     log(&format!(
         "discoverable as \"{accessory_name}\" -- waiting for pairing or preempt"
     ));
@@ -437,8 +457,9 @@ fn run_active_session(
         if t.load(Ordering::Relaxed) {
             break;
         }
-        match rfcomm_accept(RFCOMM_CHANNEL, &t) {
+        match rfcomm_accept_with_listener(RFCOMM_CHANNEL, &t, || radio_startup("bt_rfcomm_listening")) {
             Ok(Some(sock)) => {
+                radio_startup("bt_rfcomm_accepted");
                 log("RFCOMM client connected -- starting iAP2 handshake");
                 // Claim the single-session slot ATOMICALLY (compare_exchange, not a plain store) so the
                 // accept path and the Model-B reconnect path can never run two concurrent bt_driver::run
@@ -690,6 +711,7 @@ fn run_active_session(
     if let Err(e) = bt_bringup::go_quiet(HCI_DEV) {
         log(&format!("go_quiet failed (non-fatal): {e}"));
     }
+    drop(fast_connectable);
     // Ordering is load-bearing (audit #3, a re-occurrence of the #106 leak): JOIN the RFCOMM producer
     // thread BEFORE tearing down the A/V layer. bt_driver::run can be mid-handshake handling a 0x5702
     // and call av::ensure_av_layer() (which spawns carplayd) with no abort re-check between
@@ -745,6 +767,10 @@ fn main() {
     // return ECHILD and break bt_bringup + av::running(). See spawn_detached.)
 
     log("starting -- wireless CarPlay (Phase A1: Bluetooth discoverable + pairing + SDP)");
+    log(&format!(
+        "{} event=profile_selected stage=wireless_startup",
+        box_common::radio_identity::event(HCI_DEV)
+    ));
     log_radio_caps();
 
     // A fresh process asserts idle (audit 3.3): `/tmp/bt_phase` survives a crash/restart of this

@@ -108,6 +108,7 @@ final class VehicleConfigModel: ObservableObject {
     // role (radio_ap_up.sh: Bluetooth + MFi only, no SoftAP is raised, so no wireless projection
     // gets a Wi-Fi leg). Until 2026-09-04 this key had no UI at all (DESIGN.md §7 defect 8).
     @Published var wifiAccessPoint: Bool { didSet { markDirty() } }
+    @Published var mfiTestSignerEnabled: Bool { didSet { markDirty() } }
 
     // Main video
     @Published var mainWidth: Int { didSet { markDirty() } }
@@ -484,6 +485,7 @@ final class VehicleConfigModel: ObservableObject {
         pairingInteractiveAnswer = b("pairingInteractiveAnswer", false)
         androidAutoEnabled = b("androidAutoEnabled", true)
         wifiAccessPoint = b("wifiAccessPoint", true)
+        mfiTestSignerEnabled = b("mfiTestSignerEnabled", false)
         mainWidth = i("mainWidth", 1920); mainHeight = i("mainHeight", 1080); maxFPS = i("maxFPS", 60)
         mainSafeLeft = i("mainSafeLeft", 0); mainSafeTop = i("mainSafeTop", 0)
         mainSafeRight = i("mainSafeRight", 0); mainSafeBottom = i("mainSafeBottom", 0)
@@ -669,6 +671,7 @@ final class VehicleConfigModel: ObservableObject {
         d.set(pairingInteractiveAnswer, forKey: s + "pairingInteractiveAnswer")
         d.set(androidAutoEnabled, forKey: s + "androidAutoEnabled")
         d.set(wifiAccessPoint, forKey: s + "wifiAccessPoint")
+        d.set(mfiTestSignerEnabled, forKey: s + "mfiTestSignerEnabled")
         d.set(mainWidth, forKey: s + "mainWidth"); d.set(mainHeight, forKey: s + "mainHeight"); d.set(maxFPS, forKey: s + "maxFPS")
         d.set(mainSafeLeft, forKey: s + "mainSafeLeft"); d.set(mainSafeTop, forKey: s + "mainSafeTop")
         d.set(mainSafeRight, forKey: s + "mainSafeRight"); d.set(mainSafeBottom, forKey: s + "mainSafeBottom")
@@ -1183,6 +1186,7 @@ final class VehicleConfigModel: ObservableObject {
         // configurable values are app-pushed). The drift-guard fixture
         // (tools/regen_app_yaml_fixture.py) pins the default `wifi_ap: true` line.
         y += "wifi_ap: \(wifiAccessPoint)\n"
+        if mfiTestSignerEnabled { y += "mfi_test_signer: true\n" }
         // `view_area_anim_ms` — our top-level extension, the box's `animationDurationMillis` on its
         // `updateViewArea` answer. Absent = 3000 on the box, so 3000 emits NOTHING (same idiom, same
         // byte-identical fixture); the stub in tools/regen_app_yaml_fixture.py carries 3000.
@@ -1404,6 +1408,7 @@ final class VehicleConfigModel: ObservableObject {
         pairingInteractiveAnswer = false
         androidAutoEnabled = true
         wifiAccessPoint = true
+        mfiTestSignerEnabled = false
         mainWidth = 1920; mainHeight = 1080; maxFPS = 60
         mainSafeLeft = 0; mainSafeTop = 0; mainSafeRight = 0; mainSafeBottom = 0; mainDrawOutsideSafe = false
         viewArea2Enabled = false; viewArea2X = 0; viewArea2Y = 0; viewArea2W = 0; viewArea2H = 0

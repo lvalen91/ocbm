@@ -5,8 +5,13 @@
 
 pub mod cfg;
 pub mod flags;
+#[cfg(unix)]
+pub mod mfi_test_signer;
+#[cfg(unix)]
+pub mod process;
 pub mod net;
 pub mod phone;
+pub mod radio_identity;
 
 /// The agnostic OCBM framing/channel layer. For now a re-export of `ocbm-proto` so every box crate
 /// references ONE definition of the channel ids and frame codec; ocbmd's mux-core (OutQueue/poll

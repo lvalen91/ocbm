@@ -698,6 +698,20 @@ pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativeFeed<'l>(
     env.byte_array_from_slice(&out).map(|a| a.into_raw()).unwrap_or(null)
 }
 
+/// The receiver's port status, current and previous session (`receiver::portstat`). Never takes
+/// CORE: it must answer while a feed is holding that lock, which is when it matters most.
+#[no_mangle]
+pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativePortReport(
+    env: JNIEnv,
+    _class: JClass,
+) -> jni::sys::jstring {
+    let text = std::panic::catch_unwind(receiver::portstat::report)
+        .unwrap_or_else(|_| "  port report panicked\n".to_string());
+    env.new_string(text)
+        .map(|s| s.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
 /// True once pair-verify has completed and the channel is encrypted.
 #[no_mangle]
 pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativeIsEncrypted(

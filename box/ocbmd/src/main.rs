@@ -393,7 +393,7 @@ impl Mfi {
             nmsgs: 2,
         };
         for _ in 0..5 {
-            if unsafe { libc::ioctl(self.fd, I2C_RDWR as _, &mut x) } >= 0 {
+            if unsafe { libc::ioctl(self.fd, I2C_RDWR as _, &mut x) } == 2 {
                 return true;
             }
             unsafe { libc::usleep(5000) };
@@ -415,7 +415,7 @@ impl Mfi {
             nmsgs: 1,
         };
         for _ in 0..5 {
-            if unsafe { libc::ioctl(self.fd, I2C_RDWR as _, &mut x) } >= 0 {
+            if unsafe { libc::ioctl(self.fd, I2C_RDWR as _, &mut x) } == 1 {
                 return true;
             }
             unsafe { libc::usleep(5000) };
@@ -425,25 +425,13 @@ impl Mfi {
     /// CopyCertificate: reg 0x30 = length (2 BE), reg 0x31 = cert bytes.
     fn cert(&self) -> Option<Vec<u8>> {
         let _lock = MfiLock::acquire()?; // serialize the whole cert read vs the other four users
-        let mut lb = [0u8; 2];
-        if !self.rd(0x30, &mut lb) {
-            return None;
-        }
-        let n = ((lb[0] as usize) << 8) | lb[1] as usize;
-        if n == 0 || n > 2048 {
-            return None;
-        }
-        let mut o = vec![0u8; n];
-        if !self.rd(0x31, &mut o) {
-            return None;
-        }
-        Some(o)
+        mfi_wire::hardware_certificate(|reg, out| self.rd(reg, out))
     }
     /// CreateSignature: write challenge (0x20 len, 0x21 data), go (0x10=1), poll 0x10 bit4, read 0x11 len / 0x12 sig.
     fn sign(&self, chal: &[u8]) -> Option<Vec<u8>> {
         let _lock = MfiLock::acquire()?; // hold across the ENTIRE stateful challenge/poll/read sequence
-        let clen = chal.len();
-        if !self.wr(0x20, &[(clen >> 8) as u8, clen as u8]) {
+        let auth_v3 = mfi_wire::hardware_auth_v3(|reg, out| self.rd(reg, out), chal.len())?;
+        if !auth_v3 && !self.wr(0x20, &[0, 20]) {
             return None;
         }
         if !self.wr(0x21, chal) {
@@ -478,7 +466,7 @@ impl Mfi {
             return None;
         }
         let n = ((sl[0] as usize) << 8) | sl[1] as usize;
-        if n == 0 || n > 256 {
+        if n == 0 || n > 256 || (auth_v3 && n != 64) {
             return None;
         }
         let mut sig = vec![0u8; n];
@@ -489,10 +477,31 @@ impl Mfi {
     }
 }
 
+enum MfiBackend {
+    Hardware(Mfi),
+    TestSigner(std::path::PathBuf),
+}
+
+impl MfiBackend {
+    fn cert(&self) -> Option<Vec<u8>> {
+        match self {
+            Self::Hardware(chip) => chip.cert(),
+            Self::TestSigner(path) => box_common::mfi_test_signer::certificate(path),
+        }
+    }
+
+    fn sign(&self, challenge: &[u8]) -> Option<Vec<u8>> {
+        match self {
+            Self::Hardware(chip) => chip.sign(challenge),
+            Self::TestSigner(path) => box_common::mfi_test_signer::sign(path, challenge),
+        }
+    }
+}
+
 struct Daemon {
     acc: File,
     seq: u32,
-    mfi: Option<Mfi>,
+    mfi: Option<MfiBackend>,
     ptm: Option<File>,
     /// Some = MODE_AIRPLAY is in force (see `AIRPLAY_CFG_FILE`). Mutually exclusive with a projection
     /// subscription: entering it goes idle first, and a CT_SUBSCRIBE leaves it first.
@@ -1536,7 +1545,7 @@ struct BtProbe {
     /// `BT_*` bits from the last published sample.
     state: std::sync::atomic::AtomicU32,
     /// [`mono_ms`] at that sample. 0 = none yet.
-    stamp_ms: std::sync::atomic::AtomicU64,
+    stamp_ms: portable_atomic::AtomicU64,
     /// Set by the dispatch loop (SUBSCRIBE, MGMT_GET_INFO), consumed by the thread: sample SSP once.
     ssp_req: std::sync::atomic::AtomicBool,
 }
@@ -1545,7 +1554,7 @@ impl BtProbe {
     fn new() -> Self {
         BtProbe {
             state: std::sync::atomic::AtomicU32::new(0),
-            stamp_ms: std::sync::atomic::AtomicU64::new(0),
+            stamp_ms: portable_atomic::AtomicU64::new(0),
             ssp_req: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -1733,18 +1742,22 @@ fn json_escape(s: &str) -> String {
     o
 }
 
-/// Land the host's ephemeral YAML config for carplayd to read. Written atomically (`.tmp` + rename) so
-/// carplayd never reads a half-written file. An empty config removes the file (fall back to the box
-/// default) rather than leaving a zero-byte one.
-fn write_cfg_file(bytes: &[u8]) {
+/// Commit the session configuration before announcing host presence. A config-free
+/// subscription removes any prior configuration and does not authorize radio startup.
+fn write_cfg_file(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     if bytes.is_empty() {
-        clear_cfg_file();
-        return;
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        };
     }
-    let tmp = format!("{CARPLAY_CFG_FILE}.tmp");
-    if std::fs::write(&tmp, bytes).is_ok() {
-        let _ = std::fs::rename(&tmp, CARPLAY_CFG_FILE);
+    let mut tmp = path.as_os_str().to_os_string();
+    tmp.push(".tmp");
+    let result = std::fs::write(&tmp, bytes).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    result
 }
 
 /// Remove the ephemeral config so it can't outlive the session (STOP / heartbeat-loss / startup).
@@ -3214,13 +3227,17 @@ impl Daemon {
         let tag: Option<u8> =
             if pl.len() == 3 + ilen + p::MFI_TAG_LEN { Some(pl[3 + ilen]) } else { None };
         let start = Instant::now();
+        let selected = box_common::mfi_test_signer::requested(&self.cfg).then(|| {
+            MfiBackend::TestSigner(box_common::mfi_test_signer::BOX_SIGNER_PATH.into())
+        });
+        let backend = selected.as_ref().or(self.mfi.as_ref());
         let result: Option<Vec<u8>> = match op {
-            0x01 => self.mfi.as_ref().and_then(|m| m.cert()),
+            0x01 => backend.and_then(|m| m.cert()),
             // Upper bound before the chip is touched: `I2cMsg::len` is a u16, so a 65536-byte
             // challenge would wrap it to 0 and hand the coprocessor a zero-length write plus a "go".
             // MFi challenges are 20/32-byte digests; 1024 is generous.
             0x02 if ilen > 0 && ilen <= 1024 && 3 + ilen <= pl.len() => {
-                self.mfi.as_ref().and_then(|m| m.sign(&pl[3..3 + ilen]))
+                backend.and_then(|m| m.sign(&pl[3..3 + ilen]))
             }
             _ => {
                 let mut resp = vec![0x02, 0, 0];
@@ -3771,10 +3788,13 @@ impl Daemon {
                 // exported by the overlay's ocbmd-launch). Exit status 0 = armed. It runs synchronously on
                 // this loop for the second its flash write takes; the box reboots right after anyway.
                 let armed = match std::env::var("OCBM_ENTER_NCM_CMD") {
-                    Ok(cmd) if !cmd.trim().is_empty() => std::process::Command::new("sh")
-                        .args(["-c", &cmd])
-                        .status()
-                        .is_ok_and(|s| s.success()),
+                    Ok(cmd) if !cmd.trim().is_empty() => box_common::process::run_bounded(
+                        std::path::Path::new("/bin/sh"),
+                        &["-c", &cmd],
+                        4096,
+                        Duration::from_secs(10),
+                    )
+                    .is_some(),
                     _ => std::fs::write("/script/ncm_only", b"").is_ok(),
                 };
                 let _ = std::fs::remove_file("/script/ocbm_trial");
@@ -4008,6 +4028,11 @@ impl Daemon {
                     if self.mfi.is_some() {
                         caps |= p::CAP_MFI;
                     }
+                    if std::fs::metadata(box_common::mfi_test_signer::BOX_SIGNER_PATH)
+                        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+                    {
+                        caps |= p::CAP_MFI_TEST_SIGNER;
+                    }
                     if airplay_supported() {
                         caps |= p::CAP_AIRPLAY;
                     }
@@ -4155,6 +4180,15 @@ impl Daemon {
                         eth::close(fd);
                     }
                 } else if pl.first() == Some(&p::CT_SUBSCRIBE) {
+                    if let Err(e) = write_cfg_file(std::path::Path::new(CARPLAY_CFG_FILE), &pl[1..]) {
+                        eprintln!("[ocbmd] SUBSCRIBE rejected: could not commit session config: {e}");
+                        return;
+                    }
+                    eprintln!(
+                        "[radio_startup] event=host_config_committed uptime_s={} configured={}",
+                        box_common::radio_identity::uptime(),
+                        pl.len() > 1
+                    );
                     // Projection and AirPlay-only are mutually exclusive, and the last request wins:
                     // a SUBSCRIBE leaves AirPlay-only mode before anything below raises presence, so
                     // the supervisor sees the AirPlay request gone on the same tick the flag rises.
@@ -4168,6 +4202,9 @@ impl Daemon {
                     // Diagnostic only (there is no warm-reuse path left to gate on it): says whether
                     // this SUBSCRIBE re-pushed the same YAML the previous one did.
                     let cfg_changed = self.cfg.as_slice() != &pl[1..];
+                    let cfg_available_changed = self.cfg.is_empty() != pl[1..].is_empty();
+                    let test_signer = box_common::mfi_test_signer::requested(&pl[1..]);
+                    let mfi_changed = test_signer != box_common::mfi_test_signer::requested(&self.cfg);
                     // host receiver active: record its ephemeral config, stamp liveness, go present
                     self.subscribed = true;
                     self.last_hb = Some(Instant::now());
@@ -4213,8 +4250,17 @@ impl Daemon {
                                            // to a box already owned by AA (or CarPlay) must learn
                                            // which engine to run without waiting for a re-arm.
                     self.cfg = pl[1..].to_vec();
-                    // Land the ephemeral YAML for carplayd to read per connection (task #5 / docs/carplay/04_CAPABILITIES_AND_CONFIG.md).
-                    write_cfg_file(&self.cfg);
+                    if cfg_changed {
+                        if test_signer {
+                            let path = box_common::mfi_test_signer::BOX_SIGNER_PATH;
+                            eprintln!("[ocbmd] host selected AuthV3 test signer");
+                            if !std::path::Path::new(path).is_file() {
+                                eprintln!("[ocbmd] AuthV3 test signer unavailable at {path}");
+                            }
+                        } else {
+                            eprintln!("[ocbmd] host selected default MFi source");
+                        }
+                    }
                     // A fresh SUBSCRIBE's YAML is authoritative over any prior CT_RADIO inhibit.
                     //
                     // This clear is UNCONDITIONAL on purpose, and an attempt to make it conditional
@@ -4240,7 +4286,7 @@ impl Daemon {
                         "[ocbmd] session: SUBSCRIBE ({} B config, cfg_changed={cfg_changed} replaced={replaced})",
                         self.cfg.len()
                     );
-                    if replaced {
+                    if replaced || (self.present && (mfi_changed || cfg_available_changed)) {
                         // A REPLACEMENT host whose predecessor died without CT_STOP: presence never
                         // dropped, so it owes the teardown+re-arm CT_STOP would have done. carplayd
                         // re-establishes on the GONE->PRESENT edge. Silently, though — see
@@ -4505,6 +4551,7 @@ fn main() {
             -1
         }
     };
+    eprintln!("[ocbmd] {} event=hardware_observed stage=usb_startup", box_common::radio_identity::event("hci0"));
     // panic = "abort" workspace-wide, so a panic is the last thing this process ever does and the
     // hook's output is the only record of it. Chain rather than replace: the default hook carries
     // the location and any RUST_BACKTRACE.
@@ -4529,8 +4576,18 @@ fn main() {
             eprintln!("open {}: {}", ACC_DEV, e);
             std::process::exit(1);
         });
-    let mfi = Mfi::open();
-    if let Some(ref m) = mfi {
+    let mfi = match std::env::var_os("OCBM_MFI_TEST_SIGNER") {
+        Some(path) if std::path::Path::new(&path).is_absolute() => {
+            eprintln!("[mfi] CH_MFI is using the AuthV3 test signer");
+            Some(MfiBackend::TestSigner(path.into()))
+        }
+        Some(_) => {
+            eprintln!("OCBM_MFI_TEST_SIGNER must be an absolute executable path");
+            std::process::exit(1);
+        }
+        None => Mfi::open().map(MfiBackend::Hardware),
+    };
+    if let Some(MfiBackend::Hardware(ref m)) = mfi {
         // Warm-up (DeviceVersion) under /tmp/carplay_mfi.lock, like every other chip access. ocbmd
         // respawns on every `ocbm-host` command, so this runs far more often than "once at boot" —
         // unlocked it can land inside carplayd's HELD write-challenge/trigger/poll/read sequence and
@@ -4664,7 +4721,7 @@ fn main() {
     }
     let mut last_alive_touch: Option<Instant> = None;
     // Auto-reap forked children (the CONSOLE root shell) so exited console sessions don't become
-    // zombies. Nothing here waitpid()s, so ignoring SIGCHLD is safe and cleaner than tracking pids.
+    // zombies. No production child handler depends on waitpid status.
     //
     // BUT: this makes every waitpid() in this process return ECHILD, so anything spawning a child
     // here must not depend on its exit status — no `Command::output()`, no `Command::status()`.
@@ -5070,6 +5127,26 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn subscription_config_commit_failure_does_not_replace_existing_target() {
+        let dir = std::env::temp_dir().join(format!("ocbmd-cfg-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("config.yaml");
+
+        write_cfg_file(&path, b"wireless: false\n").unwrap();
+        write_cfg_file(&path, b"wireless: true\n").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"wireless: true\n");
+        write_cfg_file(&path, b"").unwrap();
+        assert!(!path.exists());
+
+        std::fs::create_dir(&path).unwrap();
+        assert!(write_cfg_file(&path, b"wireless: true\n").is_err());
+        assert!(path.is_dir());
+        assert!(!dir.join("config.yaml.tmp").exists());
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
@@ -5912,6 +5989,43 @@ mod tests {
     // The reply carries no opcode echo and no request id. The tag is the ONLY thing that can tell
     // two 128-byte signature replies apart, so every reply shape has to echo it or the host falls
     // back to length correlation and can answer the wrong digest.
+
+    #[test]
+    fn mfi_test_signer_replies_with_raw_payloads() {
+        let path = std::env::temp_dir().join(format!("ocbmd-mfi-signer-{}", std::process::id()));
+        std::fs::write(
+            &path,
+            concat!(
+                "#!/bin/sh\n",
+                "case \"$1\" in\n",
+                "cert) printf '\\060\\001\\000';;\n",
+                "sign) [ \"$2\" = \"abababababababababababababababababababababababababababababababab\" ] || exit 1\n",
+                "printf '%064d' 0;;\n",
+                "*) exit 1;;\n",
+                "esac\n",
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let mut d = td();
+        d.mfi = Some(MfiBackend::TestSigner(path.clone()));
+        d.handle_mfi(&[0x01, 0, 0, 0x5A]);
+        assert_eq!(sent(&mut d)[0].2, [0, 0, 3, 0x30, 1, 0, 0x5A]);
+
+        let mut request = vec![0x02, 0, 32];
+        request.extend([0xAB; 32]);
+        request.push(0x7F);
+        d.handle_mfi(&request);
+        let mut expected = vec![0, 0, 64];
+        expected.extend([b'0'; 64]);
+        expected.push(0x7F);
+        assert_eq!(sent(&mut d).last().unwrap().2, expected);
+
+        request[3] = 0;
+        d.handle_mfi(&request);
+        assert_eq!(sent(&mut d).last().unwrap().2, [1, 0, 0, 0x7F]);
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn mfi_error_reply_echoes_the_request_tag() {

@@ -9,6 +9,7 @@ name = "carplayd"
 path = "src/main.rs"
 
 [dependencies]
+box-common = { path = "../../crates/box-common" }
 # rv32 (C2Air/V821) has no 64-bit atomics: no AtomicU64/AtomicI64 in core. Same API, const-new.
 portable-atomic = "1"
 # receiver_core crates: reuse the proven ControlServer (pair-setup/verify + /info) and the pairing

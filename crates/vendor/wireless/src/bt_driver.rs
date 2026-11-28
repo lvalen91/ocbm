@@ -419,8 +419,8 @@ fn process_one(
             return false;
         };
         log(&format!(
-            "RX 0x5702 RequestAccessoryWiFiConfig -> replying 0x5703 (ssid={:?} ch={:?} sec={:?})",
-            cfg.ssid, cfg.channel, cfg.security_type
+            "RX 0x5702 RequestAccessoryWiFiConfig -> replying 0x5703 (ch={:?} sec={:?})",
+            cfg.channel, cfg.security_type
         ));
         publish_bt_phase(ocbm_proto::BTP_WIFI_HANDOFF);
         let body = crate::wifi_handoff::build_accessory_wifi_configuration_information(&cfg);
@@ -433,6 +433,10 @@ fn process_one(
             ),
             abort,
         );
+        log(&format!(
+            "[radio_startup] event=wifi_config_reply uptime_s={} sent={sent}",
+            box_common::radio_identity::uptime()
+        ));
         if sent && !abort() {
             // The iPhone now has the AP credentials and will associate to wlan0, then look for the
             // AirPlay receiver via mDNS. Bring up that layer (carplayd RTSP :5000 + rx-connect

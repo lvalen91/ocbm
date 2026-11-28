@@ -10,6 +10,7 @@ turns a working session into a usable product.
 
 Scope: **wireless only.** Wired CarPlay needs OTG/UDC role toggling on the USB-C port that currently
 carries adb, and is deliberately out of scope.
+*(Scope, 2026-11-27: this design only, not OCBM or SBCs; [support and requirements](../ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).)*
 
 ---
 

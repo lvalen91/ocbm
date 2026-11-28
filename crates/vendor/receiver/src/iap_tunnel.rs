@@ -667,7 +667,7 @@ fn mfi_cert() -> Option<Vec<u8>> {
     }
 }
 
-/// `create_signature` over a 20-byte SHA-1 digest, same dispatch as [`mfi_cert`].
+/// Sign the digest supplied by iAP2, using the same dispatch as [`mfi_cert`].
 fn mfi_sign(chal: &[u8]) -> Option<Vec<u8>> {
     if let Some(sig) = remote_signer() {
         return match sig.lock() {

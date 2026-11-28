@@ -160,11 +160,12 @@ box  → host: MODE_ACK { mode, status }               (for MODE_AIRPLAY and MOD
   |---|---|---|
   | `0x01` | `CAP_CONSOLE` | root PTY on `CH_CONSOLE` (always set) |
   | `0x02` | `CAP_ECHO` | `CH_ECHO` / `CH_DISCARD` benchmark channels (always set) |
-  | `0x04` | `CAP_MFI` | `CH_MFI` relay to a local MFi chip. **Conditional:** set only when ocbmd holds a chip handle, so a box without a local chip does not advertise it |
+  | `0x04` | `CAP_MFI` | `CH_MFI` certificate and signing relay. **Conditional:** set when ocbmd holds a local MFi chip handle or has an AuthV3 test signer configured |
   | `0x08` | `CAP_IP` | `CH_IP` stream-mux (always set) |
   | `0x10` | `CAP_FILE` | `CH_FILE` push / pull (always set) |
   | `0x20` | `CAP_ETH` | `CH_ETH` raw-frame bridge (always set) |
   | `0x40` | `CAP_AIRPLAY` | the box can run `MODE_AIRPLAY`. **Conditional:** set when `/script/airplay_mode.sh` is installed (the full overlay since 2026-11-12) |
+  | `0x80` | `CAP_MFI_TEST_SIGNER` | The box has an executable staged at `/opt/ocbm/bin/authv3-sign` and accepts `mfi_test_signer: true` in projection SUBSCRIBE YAML |
 - **Optional host label** (added 2026-08-27). Anything after the nonce in `CT_HELLO` is an optional
   UTF-8 label naming *what kind* of host this is — the box serves several (a GM head-unit app using it
   as a BT+MFi bridge, an Android Auto host driving `aa-bridge` over `CH_IP`, bench tooling) and its
@@ -428,7 +429,9 @@ consumer routing `atype 4` by format would send it to the nav output and feed PC
 On top of the above, CH_CTRL carries the session-control opcodes that gate the whole projection
 lifecycle: `CT_SUBSCRIBE` (`0x10`, host→box, + ephemeral YAML config), `CT_STOP` (`0x11`),
 `CT_HEARTBEAT` (`0x12`), and `CT_SESSION_EVENT` (`0x13`, box→host, `SEV_HOST_PRESENT` `0x01` |
-`SEV_HOST_GONE` `0x02`). `CT_SESSION_EVENT` also mirrors *phone* presence on the box's phone-facing
+`SEV_HOST_GONE` `0x02`). The box commits the SUBSCRIBE configuration before acknowledging host
+presence. Projection radios require that presence and a nonempty host configuration. An empty
+SUBSCRIBE remains available for diagnostic clients with radios idle. `CT_SESSION_EVENT` also mirrors *phone* presence on the box's phone-facing
 bus — `SEV_PHONE_PRESENT` `0x03` | `SEV_PHONE_ABSENT` `0x04` — so the app can show a truthful
 "waiting for phone" immediately. **`CT_STOP` ends the session immediately and completely** (changed
 2026-09-03): it is a session-end indicator, so ocbmd takes the identical `go_idle` teardown a lost

@@ -420,6 +420,38 @@ do {
     c.disconnect()
 }
 
+section("OCBM client — AuthV3 test signer selection")
+do {
+    let t = FakeTransport()
+    let c = OCBMClient(transport: t)
+    c.sessionConfig = Data("mfi_test_signer: true\n".utf8)
+    c.connect()
+    check(waitUntil(3.0) { ctrlCount(t, OCBM.ctHello) >= 1 }, "HELLO sent before test signer selection")
+    t.inject(ctrlFrame([OCBM.ctHelloAck, 1, 0x80, 0, 0, 0, 0]))
+    check(waitUntil(3.0) { ctrlCount(t, OCBM.ctSubscribe) == 1 }, "test signer availability allows SUBSCRIBE")
+    let cfg = Array("mfi_test_signer: true\n".utf8)
+    check(t.writes.contains { $0.dropFirst(OCBM.hdrLen).elementsEqual([OCBM.ctSubscribe] + cfg) },
+          "SUBSCRIBE carries the requested MFi path")
+    c.disconnect()
+}
+do {
+    let t = FakeTransport()
+    let c = OCBMClient(transport: t)
+    c.sessionConfig = Data("mfi_test_signer: true\n".utf8)
+    c.connect()
+    check(waitUntil(3.0) { ctrlCount(t, OCBM.ctHello) >= 1 }, "HELLO sent before checking an older box")
+    t.inject(ctrlFrame([OCBM.ctHelloAck, 1, 0x04, 0, 0, 0, 0]))
+    check(!waitUntil(1.6) { ctrlCount(t, OCBM.ctSubscribe) > 0 },
+          "missing signer availability withholds projection")
+    c.repushConfig(Data())
+    check(waitUntil(3.0) { ctrlCount(t, OCBM.ctSubscribe) == 1 },
+          "switching back to hardware permits projection without reconnect")
+    c.repushConfig(Data("mfi_test_signer: true\n".utf8))
+    check(waitUntil(3.0) { ctrlCount(t, OCBM.ctStop) == 1 },
+          "selecting an unavailable signer stops an idle hardware subscription")
+    c.disconnect()
+}
+
 section("OCBM client — send before subscribe")
 do {
     let t = FakeTransport()

@@ -202,11 +202,25 @@ fn run(dev_id: &str, pi: &str) -> Result<(), Box<dyn std::error::Error>> {
     mdns.register(svc)?;
     println!("[rx] advertised _airplay._tcp 'CarPlay' :{PORT}");
 
+    #[cfg(target_os = "linux")]
+    crate::mdns_browse_gate::before_browse(&iface);
     let browse = mdns.browse("_carplay-ctrl._tcp.local.")?;
+    println!(
+        "[radio_startup] event=mdns_peer_browse uptime_s={}",
+        box_common::radio_identity::uptime()
+    );
     let mut dialed: HashSet<String> = HashSet::new();
+    let mut peer_resolved = false;
     while let Ok(ev) = browse.recv() {
         match ev {
             ServiceEvent::ServiceResolved(info) => {
+                if !peer_resolved {
+                    peer_resolved = true;
+                    println!(
+                        "[radio_startup] event=mdns_peer_resolved uptime_s={}",
+                        box_common::radio_identity::uptime()
+                    );
+                }
                 // Scope for IPv6 link-local dials, resolved NOW rather than once at startup.
                 let scope = iface_scope(&iface);
                 let port = info.get_port();

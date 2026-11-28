@@ -362,50 +362,63 @@ fn mode_rtt(link: &mut Link, secs: u64) {
     println!("gate (plan): PASS p99 ≤ 50 ms under A/V load · MARGINAL 50–250 ms · FAIL > 250 ms or 1 s stalls");
 }
 
-fn mode_mfi(link: &mut Link) {
-    let mut out = vec![0u8; p::MAX_PAYLOAD];
-    link.send(p::CH_MFI, p::F_SOM | p::F_EOM, &[0x01, 0, 0]); // CopyCertificate
-    match link.recv(&mut out, Instant::now() + Duration::from_secs(3)) {
-        Some((ch, _, l)) if ch == p::CH_MFI && l >= 3 => {
-            let (st, n) = (out[0], ((out[1] as usize) << 8) | out[2] as usize);
-            if st == 0 {
-                println!("MFI cert: {} bytes  first8={}", n, hex8(&out[3..]));
-                // Dump the DER so the certificate's SERIAL NUMBER can be read off it. That serial
-                // is not a curiosity: iOS 27 keys the CarPlay vehicle record on it
-                // (CRVehicle.certificateSerialNumber, CRVehicleAccessoryManager.vehiclesBySerialNumber,
-                // CARSession._MFiCertificateSerialNumber), so two adapters presenting the same MFi
-                // cert serial collapse into ONE entry in Settings > General > CarPlay, with the name
-                // following whichever connected last. Reading it is the only way to tell a genuine
-                // per-chip provisioning from a shared/cloned one.
-                //   openssl pkcs7 -inform DER -in mfi_cert.der -print_certs | openssl x509 -noout -serial
-                if let Some(path) = std::env::var_os("OCBM_MFI_CERT_OUT") {
-                    // Bound by the RECEIVED payload `l`, not the reusable 64 KiB buffer: a reply
-                    // whose declared `n` overran `l` would append stale bytes to the DER.
-                    match std::fs::write(&path, &out[3..3 + n.min(l - 3)]) {
-                        Ok(()) => println!("MFI cert written to {}", path.to_string_lossy()),
-                        Err(e) => eprintln!("MFI cert write failed: {e}"),
-                    }
-                }
-            } else {
-                println!("MFI cert error status={}", st);
+fn recv_mfi(link: &mut Link, out: &mut [u8], op: &str, timeout: Duration) -> Option<usize> {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        let Some((ch, _, len)) = link.recv(out, deadline) else {
+            break;
+        };
+        if ch != p::CH_MFI || len < 3 {
+            continue;
+        }
+        let n = usize::from(u16::from_be_bytes([out[1], out[2]]));
+        if out[0] == 0 && n > 0 && n <= len - 3 {
+            return Some(n);
+        }
+        eprintln!("MFI {op} error status={} declared length={n}", out[0]);
+        return None;
+    }
+    eprintln!("MFI {op}: no response");
+    None
+}
+
+fn mode_mfi(link: &mut Link, test_signer: bool) -> bool {
+    if test_signer {
+        let mut sub = vec![p::CT_SUBSCRIBE];
+        sub.extend_from_slice(b"mfi_test_signer: true\nwireless: false\n");
+        link.send(p::CH_CTRL, p::F_SOM | p::F_EOM, &sub);
+    }
+    let result = (|| {
+        let mut out = vec![0u8; p::MAX_PAYLOAD];
+        link.send(p::CH_MFI, p::F_SOM | p::F_EOM, &[0x01, 0, 0]);
+        let n = recv_mfi(link, &mut out, "cert", Duration::from_secs(3))?;
+        println!("MFI cert: {n} bytes  first8={}", hex8(&out[3..3 + n]));
+        if let Some(path) = std::env::var_os("OCBM_MFI_CERT_OUT") {
+            match std::fs::write(&path, &out[3..3 + n]) {
+                Ok(()) => println!("MFI cert written to {}", path.to_string_lossy()),
+                Err(e) => eprintln!("MFI cert write failed: {e}"),
             }
         }
-        _ => println!("MFI cert: no response"),
-    }
-    let mut sreq = vec![0x02u8, 0, 20];
-    sreq.extend_from_slice(&[0x5Au8; 20]); // 20-byte digest
-    link.send(p::CH_MFI, p::F_SOM | p::F_EOM, &sreq);
-    match link.recv(&mut out, Instant::now() + Duration::from_secs(5)) {
-        Some((ch, _, l)) if ch == p::CH_MFI && l >= 3 => {
-            let (st, n) = (out[0], ((out[1] as usize) << 8) | out[2] as usize);
-            if st == 0 {
-                println!("MFI sign: {}-byte signature  first8={}", n, hex8(&out[3..]));
-            } else {
-                println!("MFI sign error status={}", st);
-            }
+        let digest_len = if n <= 640 { 32 } else { 20 };
+        if test_signer && digest_len != 32 {
+            eprintln!("MFI test signer did not return a compact AuthV3 certificate");
+            return None;
         }
-        _ => println!("MFI sign: no response"),
+        let mut request = vec![0x02, 0, digest_len as u8];
+        request.extend_from_slice(&[0x5A; 32][..digest_len]);
+        link.send(p::CH_MFI, p::F_SOM | p::F_EOM, &request);
+        let sig_len = recv_mfi(link, &mut out, "sign", Duration::from_secs(5))?;
+        if digest_len == 32 && sig_len != 64 {
+            eprintln!("MFI sign: expected 64 bytes, received {sig_len}");
+            return None;
+        }
+        println!("MFI sign: {sig_len}-byte signature  first8={}", hex8(&out[3..3 + sig_len]));
+        Some(())
+    })();
+    if test_signer {
+        link.send(p::CH_CTRL, p::F_SOM | p::F_EOM, &[p::CT_STOP]);
     }
+    result.is_some()
 }
 
 /// `MGMT_ENTER_NCM` — ask the box to reboot into USB-NCM maintenance mode.
@@ -426,7 +439,7 @@ fn mode_ncm(link: &mut Link) {
     // Same reassembler contract as push/pull: full-size buffer, and filter the CT_SETTIME chatter the
     // clock auto-push generates on every connect.
     let mut out = vec![0u8; p::MAX_PAYLOAD];
-    let deadline = Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(12);
     while Instant::now() < deadline {
         let Some((ch, _flags, l)) = link.recv(&mut out, deadline) else { break };
         if ch == p::CH_CTRL {
@@ -435,14 +448,15 @@ fn mode_ncm(link: &mut Link) {
         if ch == p::CH_MGMT && l >= 3 && out[0] == p::MGMT_ACK && out[1] == p::MGMT_ENTER_NCM {
             if out[2] == 0 {
                 println!("ENTER_NCM accepted — the box is rebooting into NCM maintenance mode.");
-                println!("It will NOT come back on USB-OCBM until returned with: rm /script/ncm_only; reboot");
+                println!("Return from the NCM SSH shell with: usb-mode default ocbm && reboot (baseline)");
+                println!("Stock overlay: rm /script/ncm_only && reboot");
                 return;
             }
-            eprintln!("ENTER_NCM refused by the box (status {}) — /script/ncm_only was not armed", out[2]);
+            eprintln!("ENTER_NCM refused by the box (status {}) — could not set the NCM boot default", out[2]);
             std::process::exit(1);
         }
     }
-    eprintln!("ENTER_NCM: no ACK within 5 s — the box did not accept it; NOT assuming it rebooted");
+    eprintln!("ENTER_NCM: no ACK within 12 s — reboot was not confirmed");
     std::process::exit(1);
 }
 
@@ -1636,7 +1650,11 @@ fn main() {
         "settime" => {} // clock already pushed above; nothing more to do
         "echo" => mode_echo(&mut link, secs, xfer),
         "rtt" => mode_rtt(&mut link, secs),
-        "mfi" => mode_mfi(&mut link),
+        "mfi" => {
+            if !mode_mfi(&mut link, args.iter().skip(4).any(|arg| arg == "--test-signer")) {
+                std::process::exit(1);
+            }
+        }
         "console" => mode_console(&mut link),
         "ncm" => mode_ncm(&mut link),
         "ip" => mode_ip(

@@ -456,6 +456,7 @@ final class ControlServer {
         case "androidauto":    m.androidAutoEnabled = bool(value)
         case "wireless":       m.wirelessEnabled = bool(value)
         case "wifiap":         m.wifiAccessPoint = bool(value)
+        case "mfitestsigner":  m.mfiTestSignerEnabled = bool(value)
         case "theme":
             guard let v = AppearanceTheme(rawValue: value.lowercased()) else { return "ERR theme <auto|light|dark>" }
             m.theme = v.rawValue; m.nightMode = (v == .dark)
@@ -464,7 +465,7 @@ final class ControlServer {
             m.driverPosition = v.rawValue; m.rightHandDrive = (v == .right)
         default:
             return "ERR unknown key '\(key)' — allowlist: width height fps dpi hevc androidauto "
-                 + "wireless wifiap theme driverposition"
+                 + "wireless wifiap mfitestsigner theme driverposition"
         }
         // The value IS stored as given (a caller composing a portrait panel needs `set width 480`
         // to survive until its `set height 800` arrives — clamping per write would be order-
@@ -481,6 +482,7 @@ final class ControlServer {
         case "height": out["stored"] = m.mainHeight
         case "fps":    out["stored"] = m.maxFPS
         case "dpi":    out["stored"] = m.dpi
+        case "mfitestsigner": out["stored"] = m.mfiTestSignerEnabled
         default: break
         }
         return jsonLine(out)

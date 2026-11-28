@@ -9,6 +9,8 @@ name = "iap2d"
 path = "src/main.rs"
 
 [dependencies]
+box-common = { path = "../../crates/box-common" }
+mfi-wire = { path = "../../crates/mfi-wire" }
 # Authoritative CarPlay protocol core: message catalog from CarPlaySimulator.devicekitplugin,
 # link framing + accessory auth/identify state machine (carplayd, the reinforcing session ref).
 carplay-iap2-core = { path = "../../crates/vendor/iap2-core" }

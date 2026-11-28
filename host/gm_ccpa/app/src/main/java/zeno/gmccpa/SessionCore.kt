@@ -643,6 +643,7 @@ class SessionCore internal constructor(private val app: Context) {
         // Tell the AAOS media card a session exists. Deliberately NOT a flip to PLAYING.
         zeno.gmccpa.av.CarPlayMediaBrowserService.onSessionUp()
         setPairingCode("")
+        PortStatus.step("asked Android to open the CarPlay screen")
         app.startActivity(
             Intent(app, zeno.gmccpa.av.CarPlayActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -887,6 +888,8 @@ class SessionCore internal constructor(private val app: Context) {
      * in awaitClaimable for up to ten minutes ON the command executor.
      */
     fun requestStop() {
+        // Saved at the press, before anything is torn down and without waiting for the command queue.
+        logPortStatus("Stop pressed")
         // Raised BEFORE queueing; withdrawn if the queue refused it.
         SessionHolder.stopRequested = true
         // D6 / OD-9D: the Stop also suppresses the auto-claim for the rest of this head-unit boot.
@@ -1025,6 +1028,8 @@ class SessionCore internal constructor(private val app: Context) {
             showResult("Restart already in progress…", "restart already in progress — ignoring the repeat press")
             return
         }
+        // Saved at the press, before anything is torn down and without waiting for the command queue.
+        logPortStatus("Restart session pressed")
         setRestartBusy(true)
         // D6 / OD-9D (R9: was Recover-as-Start): Restart wants the adapter — clear a standing Stop.
         AutoClaimPrefs.clear(app)
@@ -1524,6 +1529,21 @@ class SessionCore internal constructor(private val app: Context) {
 
     /** All probe output goes through ProbeLog, which owns the single NETPROBE logcat tag. */
     private fun emit(line: String) = ProbeLog.raw(line)
+
+    /**
+     * Write the port status to the log capture. Reads memory only. A failure here must never stop
+     * the Restart or Stop that asked for it.
+     */
+    private fun logPortStatus(why: String) {
+        runCatching {
+            PortStatus.report(why).forEach(::emit)
+            emit(cpRx?.listenerLine() ?: "  live check: no receiver")
+            emit("  ---- receiver session ports ----")
+            (zeno.gmccpa.pair.NativeCore.portReport() ?: "  not available")
+                .trimEnd().lineSequence().forEach(::emit)
+            emit("==== END PORT STATUS ====")
+        }.onFailure { emit("port status failed: ${it.javaClass.simpleName}: ${it.message}") }
+    }
 
     companion object {
         /** D6: the policy's view of [readAdapterState] (AutoClaim's pre-check and the decision). */

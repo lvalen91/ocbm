@@ -185,7 +185,10 @@ fn restore_sco_setup() {
 
 /// Bring the controller up as a discoverable/connectable CarPlay-style accessory: set class, name,
 /// EIR, then enable page+inquiry scan (discoverable + connectable, no timeout).
-pub fn bring_up(hci_dev: &str, name: &str) -> std::io::Result<()> {
+pub fn bring_up(
+    hci_dev: &str,
+    name: &str,
+) -> std::io::Result<Option<crate::fast_connectable::Lease>> {
     // Name the real fault at its source rather than letting it surface as an unexplained EINVAL.
     // Deliberately a LOG, not an early return: this is diagnostic, the controller may already be
     // attached by some path we do not model, and refusing to proceed on a heuristic would be worse
@@ -246,10 +249,11 @@ pub fn bring_up(hci_dev: &str, name: &str) -> std::io::Result<()> {
         crate::hci::write_class_of_device(dev, CLASS_OF_DEVICE)?;
         crate::hci::write_local_name(dev, name)?;
         crate::hci::write_eir(dev, &eir_bytes(name))?;
+        let fast_connectable = crate::fast_connectable::select(hci_dev)?;
         crate::hci::set_scan(dev, crate::hci::SCAN_PAGE_AND_INQUIRY)?;
         restore_sco_setup();
         eprintln!("[btd] HCI bring-up OK dev={hci_dev} name={name}");
-        return Ok(());
+        return Ok(fast_connectable);
     }
 
     let _ = run(&[hci_dev, "down"]);
@@ -263,10 +267,11 @@ pub fn bring_up(hci_dev: &str, name: &str) -> std::io::Result<()> {
     run(&[hci_dev, "class", &format!("0x{CLASS_OF_DEVICE:06x}")])?;
     run(&[hci_dev, "name", name])?;
     run(&[hci_dev, "inqdata", &eir_hex(name)])?;
+    let fast_connectable = crate::fast_connectable::select(hci_dev)?;
     run(&[hci_dev, "piscan"])?;
     restore_sco_setup();
     eprintln!("[btd] HCI bring-up OK dev={hci_dev} name={name}");
-    Ok(())
+    Ok(fast_connectable)
 }
 
 /// Stop being discoverable/connectable -- used when the arbiter preempts this session in favor of

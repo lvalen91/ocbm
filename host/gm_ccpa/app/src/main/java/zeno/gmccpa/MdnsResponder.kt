@@ -319,6 +319,7 @@ class MdnsResponder(
         log.i("query -> answering${if (wantPtr) " PTR" else ""}${if (wantSrv) " SRV" else ""}" +
               "${if (wantTxt) " TXT" else ""}${if (wantAddr && advertised6 != null) " AAAA" else ""}" +
               "${if (wantAddr) " A" else ""}${if (wantNsec) " NSEC" else ""}")
+        PortStatus.connection(PortStatus.ADVERT_SELF, "answered a query")
         send(buildResponse(wantPtr, wantSrv, wantTxt, wantAddr, nsec = wantNsec))
     }
 

@@ -402,6 +402,7 @@ pub const CAP_IP: u32 = 0x0000_0008;
 pub const CAP_FILE: u32 = 0x0000_0010;
 pub const CAP_ETH: u32 = 0x0000_0020; // box can bridge a raw-ethernet netdev (ncm0) over CH_ETH
 pub const CAP_AIRPLAY: u32 = 0x0000_0040; // box can run MODE_AIRPLAY (airplayd + the mode script are installed)
+pub const CAP_MFI_TEST_SIGNER: u32 = 0x0000_0080; // the session-selectable AuthV3 signer is staged
 
 // HELLO_ACK payload: `[CT_HELLO_ACK][ver][caps u32 LE][active_mode]` (7 bytes, every box), then the BUNDLE
 // TAIL (added 2026-11-11): bytes 7..39 = `content_id` of the OCBM bundle the box runs, the 32 raw bytes of

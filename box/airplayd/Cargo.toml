@@ -10,6 +10,8 @@ name = "airplayd"
 path = "src/main.rs"
 
 [dependencies]
+box-common = { path = "../../crates/box-common" }
+portable-atomic = "1"
 # Every primitive is an existing crate: SRP + TLV + HKDF (pairing), the encrypted control channel and
 # the request codec (rtsp), MFi-SAP (mfi) with the chip behind /tmp/carplay_mfi.lock (mfi-i2c-local).
 pairing = { path = "../../crates/vendor/pairing" }

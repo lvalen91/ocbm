@@ -1,0 +1,6 @@
+/authv3-sign
+/authv3-sign-*
+*.p7b
+*.pk8
+*.pem
+*.key

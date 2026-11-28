@@ -36,10 +36,15 @@ protocol OCBMClientDelegate: AnyObject {
     /// booting. Retries continue in the background; this is the UI's cue to say "box not ready"
     /// instead of the misleading "waiting for phone". (#34)
     func ocbmBoxNotReady()
+    func ocbmMfiTestSignerUnavailable()
     /// Truthful phone presence from the box (SEV_PHONE_*): the supervisor scans the adapter's
     /// phone-facing bus every second, so this arrives within ~1–2 s of a plug/unplug — the UI can
     /// say "waiting for phone" immediately instead of a 20 s no-A/V watchdog. (2026-07-12)
     func ocbmPhonePresence(present: Bool)
+}
+
+extension OCBMClientDelegate {
+    func ocbmMfiTestSignerUnavailable() {}
 }
 
 // Thread-safety: `subscribed`/heartbeat/helloLoop state is confined to `queue`; `seq` is guarded by
@@ -207,6 +212,8 @@ final class OCBMClient: @unchecked Sendable {
     // its one-shot HELLO, SUBSCRIBEs into the void, and sits at a misleading "Waiting for phone…"
     // (bit repeatedly on 2026-07-12 after box reboots). All state below is confined to `queue`.
     private var helloAcked = false
+    private var mfiTestSignerAvailable = false
+    private var reportedMfiTestSignerUnavailable = false
     private var connectGeneration = 0
 
     /// Connect: start the pipe, then HELLO→(ACK)→SUBSCRIBE→heartbeat, retrying HELLO as needed.
@@ -219,6 +226,8 @@ final class OCBMClient: @unchecked Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             self.helloAcked = false
+            self.mfiTestSignerAvailable = false
+            self.reportedMfiTestSignerUnavailable = false
             self.connectGeneration &+= 1
             self.helloLoop(generation: self.connectGeneration, attempt: 0)
         }
@@ -349,6 +358,23 @@ final class OCBMClient: @unchecked Sendable {
     }
 
     private func subscribe() {
+        let testSigner = sessionConfig.split(separator: 10).contains {
+            $0.elementsEqual("mfi_test_signer: true".utf8)
+        }
+        if testSigner && !mfiTestSignerAvailable {
+            if subscribed {
+                subscribed = false
+                send(channel: OCBM.chCtrl, payload: [OCBM.ctStop])
+                onSubscriptionState?(false)
+            }
+            if !reportedMfiTestSignerUnavailable {
+                reportedMfiTestSignerUnavailable = true
+                log.error("AuthV3 test signer unavailable on this adapter; projection subscription withheld")
+                delegate?.ocbmMfiTestSignerUnavailable()
+            }
+            return
+        }
+        reportedMfiTestSignerUnavailable = false
         var p: [UInt8] = [OCBM.ctSubscribe]
         p.append(contentsOf: [UInt8](sessionConfig))
         let ok = send(channel: OCBM.chCtrl, payload: p)
@@ -995,7 +1021,11 @@ final class OCBMClient: @unchecked Sendable {
             }
             // Runs on the transport read queue; hop to `queue` where helloAcked is confined. The
             // in-flight helloLoop tick (≤500 ms away) observes it and proceeds to SUBSCRIBE.
-            queue.async { [weak self] in self?.helloAcked = true }
+            let signerAvailable = payload.count >= 6 && UInt32(payload[2]) & OCBM.capMfiTestSigner != 0
+            queue.async { [weak self] in
+                self?.mfiTestSignerAvailable = signerAvailable
+                self?.helloAcked = true
+            }
             // Retain BEFORE notifying, so a consumer reading `boxBundle` from the callback (or from a
             // later hop) never sees a value older than the one it was told about.
             boxBundleBox.withLock { $0 = bundle }
