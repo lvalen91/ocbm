@@ -108,12 +108,20 @@ struct RadioObservation {
     matched: &'static str,
 }
 
-fn observe(hci: &str) -> RadioObservation {
-    let sys = Path::new("/sys");
-    let board = board_family(
+fn system_board_family() -> &'static str {
+    board_family(
         &fs::read("/proc/device-tree/compatible").unwrap_or_default(),
         &fs::read("/proc/device-tree/model").unwrap_or_default(),
-    );
+    )
+}
+
+pub(crate) fn is_ccpa_mainline() -> bool {
+    system_board_family() == "ccpa-mainline"
+}
+
+fn observe(hci: &str) -> RadioObservation {
+    let sys = Path::new("/sys");
+    let board = system_board_family();
     let mut radios: Vec<_> = fs::read_dir(sys.join("bus/sdio/devices"))
         .into_iter()
         .flatten()

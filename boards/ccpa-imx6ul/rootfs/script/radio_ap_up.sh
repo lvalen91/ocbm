@@ -35,6 +35,131 @@ set -u
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin:/tmp/bin:$PATH
 L="[radio_ap_up]"
 
+vht20_event() {
+  _event="[radio_profile] event=$1 name=ccpa-rtl8822cs-vht20 reason=$2"
+  echo "$_event"
+  (echo "$_event" >> /tmp/box.log) 2>/dev/null || :
+}
+
+vht20_config() {
+  _marker=/tmp/ocbm_rtl8822cs_vht20
+  [ "${BOX_WIFI_AP:-0}" = 1 ] && [ "${ONDEMAND_WIFI:-0}" = 1 ] &&
+    [ -f "$_marker" ] && [ ! -L "$_marker" ] &&
+    [ "$(stat -c %u "$_marker" 2>/dev/null)" = 0 ] || return 1
+
+  _dt=/sys/firmware/devicetree/base
+  _device=$(readlink -f "/sys/class/net/$IF/phy80211/device" 2>/dev/null)
+  _driver=$(readlink -f "$_device/driver" 2>/dev/null)
+  if [ -z "$_device" ] ||
+    [ "$(tr -d '\000' 2>/dev/null < "$_dt/model")" != 'CPC200-CCPA vanilla baseline (i.MX6ULL)' ] ||
+    ! tr '\000' '\n' 2>/dev/null < "$_dt/compatible" | grep -qxF fsl,imx6ull ||
+    [ "$(cat "$_device/vendor" 2>/dev/null):$(cat "$_device/device" 2>/dev/null)" != 0x024c:0xc822 ] ||
+    [ "${_driver##*/}" != rtw88_8822cs ]; then
+    vht20_event profile_skipped hardware_mismatch
+    return 1
+  fi
+
+  # Only the configured non-DFS primary is eligible. Keep HT20 and legacy station support.
+  case "$ch" in
+    36|40|44|48|149|153|157|161|165) _freq=$((5000 + ch * 5)) ;;
+    *) vht20_event profile_skipped channel_not_eligible; return 1 ;;
+  esac
+  if ! awk -F= '
+     /^bss=/ { multi_bss=1 }
+     { cfg[$1]=$2 }
+     END { exit !(cfg["hw_mode"] == "a" && cfg["ieee80211n"] == "1" &&
+              cfg["wmm_enabled"] == "1" && cfg["ht_capab"] !~ /\[HT40[+-]\]/ && !multi_bss) }
+    ' /etc/hostapd.conf; then
+    vht20_event profile_skipped requires_single_5ghz_ht20_wmm_ap
+    return 1
+  fi
+
+  _phy=$(readlink -f "/sys/class/net/$IF/phy80211" 2>/dev/null)
+  if ! LC_ALL=C iw phy "${_phy##*/}" info 2>/dev/null | LC_ALL=C awk -v freq="$_freq" -v ch="$ch" '
+    $1 == "Band" { vht=0 }
+    /VHT Capabilities/ { vht=1 }
+    $1 == "*" && $2 == freq && $3 == "MHz" && $4 == "[" ch "]" {
+      allowed=vht && $0 !~ /(disabled|no IR|radar detection|indoor only|passive scan|no IBSS|no 20 MHz|no OFDM)/
+    }
+    END { exit !allowed }
+  '; then
+    vht20_event profile_skipped phy_channel_unavailable
+    return 1
+  fi
+
+  ( umask 077; {
+    awk '!/^(ieee80211ac|require_vht|vht_oper_chwidth|vht_oper_centr_freq_seg[01]_idx)=/' /etc/hostapd.conf &&
+    printf 'ieee80211ac=1\nrequire_vht=0\nvht_oper_chwidth=0\n'
+  } > "$LOCK/hostapd.conf" ) || {
+    vht20_event profile_fallback config_write_failed
+    return 1
+  }
+}
+
+vht20_hostapd_pid() {
+  IFS= read -r _hostapd_comm 2>/dev/null < "/proc/$1/comm" && [ "$_hostapd_comm" = hostapd ]
+}
+
+vht20_hostapd_running() {
+  # Read kernel process names. BusyBox pgrep can compare argv[0], which can be an absolute path.
+  for _proc in /proc/[0-9]*; do
+    vht20_hostapd_pid "${_proc##*/}" && return 0
+  done
+  return 1
+}
+
+vht20_own_hostapd() {
+  _trial_pid=$(cat "$LOCK/hostapd.pid" 2>/dev/null)
+  case "$_trial_pid" in ''|*[!0-9]*) return 1 ;; esac
+  [ "$_trial_pid" -gt 1 ] 2>/dev/null && vht20_hostapd_pid "$_trial_pid" &&
+    tr '\000' '\n' 2>/dev/null < "/proc/$_trial_pid/cmdline" | grep -qxF "$LOCK/hostapd.conf"
+}
+
+vht20_stop() {
+  vht20_own_hostapd || return 0
+  kill "$_trial_pid" 2>/dev/null || :
+  _wait=0
+  while vht20_own_hostapd && [ "$_wait" -lt 10 ]; do
+    sleep 0.2
+    _wait=$((_wait + 1))
+  done
+  ! vht20_own_hostapd
+}
+
+vht20_start() {
+  vht20_config || return 1
+  _trial_pending=1
+  if hostapd -B -P "$LOCK/hostapd.pid" "$LOCK/hostapd.conf" > "$LOCK/hostapd.log" 2>&1; then
+    _wait=0
+    # The daemonizing parent can return before its child writes the PID file.
+    while [ "$_wait" -lt 20 ]; do
+      if vht20_own_hostapd && LC_ALL=C iw dev "$IF" info 2>/dev/null | LC_ALL=C awk -v expected="$ch ($_freq MHz), width: 20 MHz," '
+        $1 == "type" && $2 == "AP" { ap=1 }
+        $1 == "channel" && index($0, "channel " expected) { width=1 }
+        END { exit !(ap && width) }
+      '; then
+        _trial_pending=0
+        vht20_event profile_applied hostapd_vht20_ready
+        return 0
+      fi
+      sleep 0.2
+      _wait=$((_wait + 1))
+    done
+    _reason=channel_readback_failed
+  elif grep -q "unknown configuration item 'ieee80211ac'" "$LOCK/hostapd.log"; then
+    _reason=hostapd_vht_unsupported
+  else
+    _reason=hostapd_start_failed
+  fi
+  if ! vht20_stop || vht20_hostapd_running; then
+    vht20_event profile_failed trial_process_still_running
+    return 2
+  fi
+  _trial_pending=0
+  vht20_event profile_fallback "$_reason"
+  return 1
+}
+
 IF=${RADIO_WLAN_IF:-wlan0}
 [ -e "/sys/class/net/$IF" ] || { echo "$L interface $IF does not exist - the driver must be up first"; exit 1; }
 # AND IT MUST ACTUALLY BE A WIRELESS INTERFACE. Existence alone is not enough: this script
@@ -70,8 +195,9 @@ if ! mkdir "$LOCK" 2>/dev/null; then
   fi
 fi
 echo $$ > "$LOCK/pid" 2>/dev/null
-trap 'rm -rf "$LOCK"' EXIT
-trap 'rm -rf "$LOCK"; trap - EXIT; exit 143' INT TERM HUP
+_trial_pending=0
+trap '[ "$_trial_pending" = 0 ] || vht20_stop; rm -rf "$LOCK"' EXIT
+trap 'exit 143' INT TERM HUP
 
 [ -f /etc/hostapd.conf ] || { echo "$L /etc/hostapd.conf missing"; exit 1; }
 
@@ -202,7 +328,14 @@ echo "[radio] hostapd starting on $IF" >> /tmp/box.log
 # Options BEFORE the config file: hostapd parses them with getopt, and musl's getopt (the mainline
 # baseline's static hostapd) does not permute, so the old `hostapd /etc/hostapd.conf -B` read "-B" as a
 # second config file and never started (2026-10-30). This order works with every libc.
-ps | grep -v grep | grep -qw hostapd || hostapd -B /etc/hostapd.conf >>/tmp/box.log 2>&1
+if ! ps | grep -v grep | grep -qw hostapd; then
+  vht20_start
+  case "$?" in
+    0) ;;
+    1) hostapd -B /etc/hostapd.conf >>/tmp/box.log 2>&1 ;;
+    *) exit 1 ;;
+  esac
+fi
 
 # The AP's DHCP server, explicitly scoped. The stock script masked this behind a global udhcpd
 # check, so the always-running NCM instance satisfied it and the AP's own server never started -

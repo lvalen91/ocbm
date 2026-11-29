@@ -123,7 +123,10 @@ struct FixtureCapture {
 }
 
 impl FixtureCapture {
-    #[cfg(any(test, all(target_os = "linux", target_arch = "riscv32")))]
+    #[cfg(any(
+        test,
+        all(target_os = "linux", any(target_arch = "arm", target_arch = "riscv32"))
+    ))]
     fn create(path: &std::path::Path, limit: usize) -> std::io::Result<Self> {
         use std::os::unix::fs::OpenOptionsExt as _;
         let file = std::fs::OpenOptions::new()
@@ -154,7 +157,8 @@ impl FixtureCapture {
     }
 }
 
-#[cfg(all(target_os = "linux", target_arch = "riscv32"))]
+// carplayd selects HostEld only on its opted-in product and wireless session.
+#[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "riscv32")))]
 fn take_fixture_capture_arm() -> Option<FixtureCapture> {
     use std::os::unix::fs::MetadataExt as _;
     const ARM: &str = "/tmp/ocbm-mic-fixture.arm";
@@ -180,7 +184,7 @@ fn take_fixture_capture_arm() -> Option<FixtureCapture> {
     }
 }
 
-#[cfg(not(all(target_os = "linux", target_arch = "riscv32")))]
+#[cfg(not(all(target_os = "linux", any(target_arch = "arm", target_arch = "riscv32"))))]
 fn take_fixture_capture_arm() -> Option<FixtureCapture> {
     None
 }

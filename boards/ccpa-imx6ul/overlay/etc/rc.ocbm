@@ -126,6 +126,9 @@ case ${1:-} in
         chmod 600 /etc/hostapd.conf 2> /dev/null
         state_restore
         : > /tmp/no_escalate
+        if [ -f "$P/iw416-mdns-align" ]; then
+            (umask 077; : > /tmp/ocbm-iw416-mdns-align)
+        fi
         [ -x /script/radio_detect.sh ] && sh /script/radio_detect.sh -q
         log "start done (overlay $(sed -n 's/^version=//p' /run/ocbm/overlay.state 2> /dev/null))"
         ;;
@@ -138,6 +141,9 @@ case ${1:-} in
         if [ -z "$p" ] || ! kill -0 "$p" 2> /dev/null; then
             state_saver < /dev/null > /dev/null 2>&1 &
             echo $! > /run/ocbm/state-saver.pid
+        fi
+        if [ -f "$P/mic-host-eld" ]; then
+            export OCBM_MIC_HOST_ELD=1
         fi
         exec /script/session_supervisor.sh >> "$L" 2>&1 < /dev/null
         ;;

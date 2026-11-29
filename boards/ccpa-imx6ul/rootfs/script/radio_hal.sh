@@ -62,6 +62,18 @@ LOGP="[radio_hal]"
 
 log() { echo "$LOGP $*"; }
 
+baseline_radio_up() {
+  _fast_hci=0
+  for _marker in /tmp/ocbm_rtl8822cs_fast_hci /run/persist/ocbm/rtl8822cs-fast-hci; do
+    [ -f "$_marker" ] && [ ! -L "$_marker" ] || continue
+    [ "$(stat -c %u "$_marker" 2>/dev/null)" = 0 ] || continue
+    _fast_hci=1
+    break
+  done
+  OCBM_RTL8822CS_FAST_HCI="$_fast_hci" OCBM_RTL8822CS_AP_START="$VERB" \
+    radio up 2>&1 | sed "s/^/$LOGP   /"
+}
+
 # Single-flight per subsystem. mkdir is the portable atomic test-and-set on busybox (no flock
 # dependency). A concurrent second bring-up must not run - the supervisor can manufacture
 # overlapping edges (a respawn synthesizes a host-present edge), and stacking two insmod/rmmod
@@ -363,6 +375,10 @@ do_wifi_ap_on() {
   caps || { publish "$WLAN_STATE" "result=unsupported" "detail=no-descriptor"; return 3; }
 
   if ap_running && wlan_iface >/dev/null 2>&1; then
+    if grep -q '^detail=ap-helper-exit-' "$WLAN_STATE" 2>/dev/null; then
+      log "AP process survived a failed bring-up; stop it before retrying"
+      return 1
+    fi
     _i=$(wlan_iface)
     log "already converged (AP running on $_i)"
     publish "$WLAN_STATE" "result=ok" "backend=$RADIO_BACKEND" "chipset=$RADIO_SDIO_DEVICE" \
@@ -412,7 +428,7 @@ do_wifi_ap_on() {
       # identifies the chip by its SDIO id, loads that chip's Wi-Fi driver (and, when the kernel
       # image carries its DT node, the Bluetooth one) and brings the interfaces up. Idempotent.
       log "backend=baseline -> radio up"
-      radio up 2>&1 | sed "s/^/$LOGP   /"
+      baseline_radio_up
       _n=0; while [ "$_n" -lt 100 ]; do wlan_iface >/dev/null 2>&1 && break; _n=$((_n+1)); sleep 0.1; done
       _i=$(wlan_iface 2>/dev/null) || {
         log "radio up made no wireless interface (an unsupported chip, or the driver failed: radio status)"
@@ -458,7 +474,13 @@ ap_layer_up() {  # $1 = wireless interface, $2 = backend name for the state file
   # box identity for THIS bring-up only. It is never persisted, the Bluetooth name does not come from
   # it, and unset - every CarPlay path - the line is what it always was.
   ONDEMAND_WIFI=1 RADIO_WLAN_IF="$_i" RADIO_BOX_NAME="${RADIO_AP_SSID:-$(box_name)}" \
-    sh /script/radio_ap_up.sh AP 2>&1 | sed "s/^/$LOGP   /"
+    sh /script/radio_ap_up.sh AP 2>&1
+  _ap_rc=$?
+  if [ "$_ap_rc" != 0 ]; then
+    publish "$WLAN_STATE" "result=fail" "backend=$_be" "ap_iface=$_i" "detail=ap-helper-exit-$_ap_rc"
+    log "AP helper failed on $_i (status $_ap_rc)"
+    return 1
+  fi
   _n=0; while [ "$_n" -lt 50 ]; do ap_running && break; _n=$((_n+1)); sleep 0.2; done
   if ap_running; then
     publish "$WLAN_STATE" "result=ok" "backend=$_be" "chipset=$RADIO_SDIO_DEVICE" \
@@ -556,7 +578,7 @@ do_bt_on() {
       # firmware first (the IW416 combo image), `radio up` loads both, in its own order; the seam does
       # not need to know. Convergence is still OUR test: a real round-trip, strict to declare success.
       log "backend=baseline -> radio up"
-      radio up 2>&1 | sed "s/^/$LOGP   /"
+      baseline_radio_up
       _d=""; _n=0
       while [ "$_n" -lt 30 ]; do
         _d=$(hci_dev 2>/dev/null) && bt_responsive "$_d" && break

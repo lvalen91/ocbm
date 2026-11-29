@@ -28,4 +28,7 @@ if [ "${1:-}" = enter-ncm ]; then
     exec usb-mode default ncm
 fi
 export OCBM_ENTER_NCM_CMD='/opt/ocbm/bin/ocbmd-launch enter-ncm'
+if [ -f /run/persist/ocbm/mic-host-eld ]; then
+    export OCBM_MIC_HOST_ELD=1
+fi
 exec /usr/sbin/ocbmd >> /tmp/box.log 2>&1

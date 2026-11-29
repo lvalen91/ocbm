@@ -28,7 +28,7 @@ The evidence below covers read-only inspection and two fresh wireless CarPlay at
 | Board and radio | Driver and Bluetooth path | Evidence and rollout |
 |---|---|---|
 | CCPA i.MX6UL, NXP IW416 `02df:9159` | `mwifiex_sdio` and `btnxpuart` with DT `nxp,88w8987-bt`. The live controller reports Marvell HCI and Bluetooth 5.4. NXP lists IW416 as Bluetooth 5.2 certified. | Mainline wireless CarPlay verified. First opt-in tuning target. [Mainline setup](../../baseline/README.md) · [NXP datasheet](https://www.nxp.com/docs/en/data-sheet/IW416.pdf) |
-| CCPA i.MX6UL, Realtek RTL8822CS `024c:c822` | Mainline `rtw88_8822cs` and Realtek H5 over `hci_uart`/`btrtl`, with DT `realtek,rtl8822cs-bt`. The stock image reported Realtek Bluetooth 4.2. | End-to-end verified on stock 3.14.52. Mainline mapping builds and awaits hardware validation. Keep existing settings. [Stock hardware run](#5-hardware-validated-results-rtl8822cs-2026-08-15) · [Mainline mapping](../../baseline/README.md) |
+| CCPA i.MX6UL, Realtek RTL8822CS `024c:c822` | Mainline `rtw88_8822cs` and Realtek H5 over `hci_uart`/`btrtl`, with DT `realtek,rtl8822cs-bt`. The stock image reported Realtek Bluetooth 4.2. | End-to-end verified on stock 3.14.52. On 2026-11-28, the GM bench unit booted mainline Linux 7.2.10 with the Realtek DTB and revision-8 rootfs. OCBM logged host configuration, then AP readiness, H5 Bluetooth readiness and RFCOMM listening. Mainline iPhone pairing and GM handoff remain unverified. [Stock hardware run](#5-hardware-validated-results-rtl8822cs-2026-08-15) · [Mainline mapping](../../baseline/README.md) |
 | CCPA i.MX6UL, Realtek RTL8822BS `024c:b822` | Mainline `rtw88_8822bs` Wi-Fi mapping. This image has no Bluetooth recipe for the part. | Mainline hardware validation pending. [Mainline radio controller](../../baseline/arm-imx6ul/rootfs/usr/sbin/radio) |
 | CCPA i.MX6UL, RTL8733BS, BCM4354/4335/4358, SD8987 | Historical vendor dispatcher candidates. Live Bluetooth identity and current mainline mapping are unverified. Generic extraction rejects unresolved Broadcom and NXP dispatcher commands. | Keep existing support and settings. [Stock dispatcher mapping](../../boards/ccpa-imx6ul/rootfs/script/radio_detect.sh) · [Extraction limits](#6d-what-single-line-extraction-cannot-represent--and-why-that-was-dangerous) |
 | C2Air Allwinner V821 rv32, AIC8800D80 | Controller reports AIC8820 Bluetooth 5.4. Native HCI over H4 on `ttyS1` at 500000 baud with RTS/CTS. AIC lists Wi-Fi 6 capability up to 80 MHz. The stock-derived AP helper uses different settings for 2.4 and 5 GHz. | The stock-derived image verified OCBM transport, MFi relay and Bluetooth discovery. Mainline OCBM and macOS wireless CarPlay reached the first video frame. Effective Wi-Fi 6 AP operation under load remains to be measured. [C2Air bring-up](../../boards/c2air-v821b/README.md) · [AP helper](../../boards/c2air-v821b/tools/c2air_ap_up.sh) · [AIC datasheet](https://serv.aicsemi.com/redmine/attachments/download/2448/AIC8800D80_Datasheet_v1.0.1.pdf) |
@@ -112,6 +112,89 @@ The `[radio_startup]` events share the box's monotonic uptime and record the hos
 configuration commit, AP and Bluetooth readiness or failure, completed Wi-Fi reply
 write, and initial peer browse and resolution. Use these timestamps to correlate
 startup stages. Station authorization and IP readiness still need instrumentation.
+
+On the mainline RTL8822CS CCPA, a Mac-hosted cold radio start on 2026-11-28
+reached AP readiness 20.03 s after host config, Bluetooth readiness at
+20.72 s, and RFCOMM listening at 26.39 s. The Wi-Fi driver reported
+firmware 9.9.15 (H2C 15); H5 loaded Bluetooth firmware 0x25d77c20.
+The PHY advertised two VHT spatial streams. The Mac-hosted AP template
+used channel 36, 802.11n and WMM, with no VHT setting. These timings
+cover adapter startup only and do not measure the GM handoff.
+
+For `gm_ccpa`, keep the RTL8822CS WLAN driver available for Bluetooth
+bring-up and measure the path with the adapter SoftAP disabled. Profile
+the driver and HCI readiness waits after host config and check whether
+the Bluetooth-only role can skip the box receiver and its mDNS work
+after the Wi-Fi configuration reply. VHT width is a separate test for
+the adapter-owned AP. IW416 tuning stays off on the Realtek board.
+
+The RTL8822CS fast-HCI trial is opt-in with a root-owned regular marker at
+`/tmp/ocbm_rtl8822cs_fast_hci` or `/run/persist/ocbm/rtl8822cs-fast-hci`.
+The baseline rootfs helper checks the board, SDIO ID, and the selected
+controller's DT binding before attempting a bounded early HCI open. It
+falls back to the original delay and the HAL still checks HCI responsiveness.
+During the initial warm-reboot trials, the adapter AP started after
+host configuration in both modes, but both logged `Bluetooth: no HCI device appeared
+(dmesg)`. The fast path is reached only after HCI enumeration. The marker
+was initially removed and saved. The later cold baseline and current
+trial status are recorded below.
+
+Two more warm-session recovery checks rebound the H5 child and the
+dedicated i.MX Bluetooth UART after the host configuration arrived.
+Both completed with no HCI device. The existing phone pairing was kept.
+Bluetooth reconnection and pairing-latency tests still require a working
+HCI after a physical power cycle.
+
+The separate RTL8822CS VHT20 trial uses
+`/tmp/ocbm_rtl8822cs_vht20`, a VHT-capable hostapd build, and the
+adapter-owned AP role. A RAM-only test reported `state=ENABLED` and
+`ieee80211ac=1` on channel 36 at 5180 MHz and 20 MHz width. With stock
+hostapd, it logged `hostapd_vht_unsupported` and fell back to an enabled
+HT20 AP on the same channel. A host configuration with `wifi_ap: false`
+logged `external_ap` and left no adapter hostapd process running. The
+RAM overrides were removed after testing. Maximum throughput and a handoff speedup remain unverified.
+
+After a physical power cycle, this unit restored H5 and reconnected on
+the existing pairing with the legacy AP. Host config to Bluetooth ready
+was 22.99 s. A subsequent warm reconnect with the RAM-only VHT20 trial
+also reached RECORD and the first video frame on the same pairing.
+First mDNS browse to resolution measured 12.63 s on the cold baseline
+and 0.26 s on the warm VHT run. The differing startup conditions mean
+this is not a controlled latency comparison. The fast-HCI marker stayed
+off for both runs.
+
+A subsequent warm comparison kept the channel, 20 MHz width, and phone
+pairing fixed. The 802.11n control and VHT20 trial both reached the first
+video frame. First mDNS browse to resolution was 0.81 s and 0.87 s
+respectively; the first Wi-Fi config reply to RECORD was 2.85 s and
+2.89 s. On VHT20, the driver reported 65 Mbit/s TX (one spatial
+stream) and 130 Mbit/s RX (two spatial streams), both VHT MCS 7. These
+are PHY rates. Throughput was not measured.
+
+One VHT restart exposed a process ownership race. The AP helper now
+allows time for hostapd to publish its PID after daemonizing and checks
+the process name and trial configuration before treating it as owned.
+The corrected RAM-only run streamed successfully.
+
+Two subsequent 30-second CarPlay media samples on the same pairing
+covered video and music. The adapter reported no additional TX retries
+or failures, and the Mac reported no stream gaps or decrypt failures
+in either mode. The AP reported 130 Mbit/s TX on HT20 and 173.4 Mbit/s
+TX on VHT20. The received video and audio traffic differed between runs,
+so these are link observations and a light media-load check, rather than
+a maximum-throughput comparison.
+
+The fast-HCI marker was then armed for a physical cold trial. The warm
+restart logged `early_up_confirmed` and reached RFCOMM listening.
+The marker is still armed on the Realtek bench unit. A physical
+reconnect with the marker enabled is required for the cold-start timing
+comparison. The 22.99 s cold baseline had the marker off.
+
+
+
+
+
+
 
 The same 2026-11-28 run identified `ccpa-iw416` and selected the baseline profile.
 Peer resolution took 4.41 s after the first browse. The box reached `RECORD` and the

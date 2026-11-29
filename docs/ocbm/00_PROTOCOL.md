@@ -603,8 +603,12 @@ iPhone-facing RTP, encryption, and socket state on the box. Keep the existing
 PCM `CH_MIC` contract as the compatibility path. Wired PCM and Android Auto
 HFP keep their existing formats.
 
-The C2Air trial advertises `CAP_MIC_HOST_ELD` (`0x00000100`) when
-enabled by the board launcher. A host that verifies an encoder opts in with
+The C2Air launcher enables `CAP_MIC_HOST_ELD` (`0x00000100`). On an
+i.MX6ULL CCPA running the mainline baseline, the overlay launchers enable
+the capability only when `/run/persist/ocbm/mic-host-eld` exists. In NCM,
+create that file and run `persist save`, then reboot into OCBM. To return to
+box-side encoding, remove the file, save, and reboot. The CCPA release
+must include `carplayd/mic-uplink-eld` for the FDK fallback. A host that verifies an encoder opts in with
 the top-level `mic_host_eld: true` subscription setting. The box selects it
 for negotiated wireless type-100 AAC-ELD at 16 kHz mono and requests 480
 samples per access unit. The Mac probes hardware and then software for that
@@ -639,11 +643,14 @@ unit through JNI. Its local PCM seam can remain in place. Keep the encoder
 behavior and test vectors shared where practical. See
 [GM microphone uplink](../../host/gm_ccpa/docs/13_AUDIO_ROUTING.md#4-microphone-uplink).
 
-Rollout order is the C2Air with the macOS host, then the updated i.MX6ULL
-CCPA, then the second CCPA after bringing its base overlay up to date. Keep
-hardware MFi selected for the first mic tests so the signer comparison
-does not change the pairing conditions. Test on the first CCPA with the
-legacy PCM path before enabling the host encoder there.
+On 2026-11-28 the i.MX6ULL CCPA with IW416 radios passed both encoder
+selection checks using hardware MFi. With the marker absent, Siri opened a
+16 kHz PCM gate and the on-box FDK encoder sent AAC-ELD RTP. With the marker
+present, the Mac encoded the weather fixture and the CCPA sent all 63 access
+units byte for byte with zero RTP sequence or timestamp gaps. Siri answered
+correctly. The decoded audio correlated 0.99975 with the original after
+aligning 15 ms of codec delay. Live speech clarity and the second CCPA
+remain unverified.
 
 ### Proposed MGMT verbs — NOT assigned (2026-09-25)
 
