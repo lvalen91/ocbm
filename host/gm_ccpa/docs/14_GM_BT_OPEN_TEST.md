@@ -1,8 +1,14 @@
 # 14 — Open test handoff: CarPlay over the GM radio's own Bluetooth
 
-**Status: OPEN, not started (written 2026-11-28).** No probe app exists, and no calibration was changed or test run
-for this handoff. The shipping design is unchanged: [`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md) still has the CCPA
-supplying Bluetooth and MFi, with the GM Bluetooth stack bypassed. Record results here.
+**Status: PARTIALLY ANSWERED by live bench testing (2026-11-28).** The platform-mechanics half of §1's question —
+can an unprivileged app register/discover SDP, open RFCOMM in both directions under the real iAP2 UUID, pair/bond
+normally, and does GM's native stack react — is now BENCH-confirmed (§2.5-§2.7, §8). **No real iPhone was used in
+any of this testing.** The peer role was played by a Raspberry Pi running stock BlueZ and a Linux workstation, not
+by Apple hardware. Everything that depends on a genuine iPhone's own behaviour — whether it offers "Use CarPlay",
+real MFi authentication, an actual CarPlay session, the AirPlay/Wi-Fi handoff, reconnect — stage P2 onward in §5 —
+remains completely untested. The shipping design is unchanged: [`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md) still has
+the CCPA supplying Bluetooth and MFi, with the GM Bluetooth stack bypassed. This is progress on an open question, not
+a decision to change that design. Record further results here.
 
 ## 1. Question
 
@@ -13,9 +19,14 @@ MFi source only?
 
 Evidence labels: **CODE** = decompiled from a Y181 system image (not run); **CODE-Y175** = decompiled from a Y175
 system image (not run); **VALUES** = calibration databases and override payloads; **LOG** = a saved Y181 truck log;
-**RECORD** = owner notes or recollection; **EXTERNAL** = another project's reports; **INFERRED** = not shown directly.
-Firmware images, logs and notes are kept outside this repo. Many reader apps differ between Y175 and Y181: match the
-label to the radio under test.
+**RECORD** = owner notes or recollection; **EXTERNAL** = another project's reports; **INFERRED** = not shown directly;
+**BENCH** = live-tested this session (2026-11-28) against the real Y175 bench radio, via ADB, with an installed
+unprivileged test APK and external Bluetooth-capable devices — not inferred, not decompiled, actually run and
+observed. The BENCH testing was done from a separate Claude Code session attached to this same physical hardware,
+working in a different project's tree (`gminfo_resources`, not this `ocbm` repo); it used no real iPhone — the
+external peer was a Raspberry Pi running stock BlueZ and a Linux workstation. Firmware images, logs and notes are
+kept outside this repo. Many reader apps differ between Y175 and Y181: match the label to the radio under test.
+Confirmed build fingerprint for the BENCH results below: `gm/full_gminfo37_gb/gminfo37:12/W213E-Y175.5.2-SIHM22B-383.1/213:user/release-keys`.
 
 ### 2.1 GM publishes CarPlay discovery with the public Android API (CODE)
 
@@ -30,10 +41,33 @@ label to the radio under test.
 
 - The Java socket path in `Bluetooth.apk` (`BluetoothSocketManagerBinder`) checks the calling user (system, active or
   managed) and the Bluetooth connect permission. No package allowlist or privileged permission was seen there. Native
-  code and SELinux enforcement were not checked.
-- `libbluetooth.so` has custom-UUID EIR functions. That an app's UUIDs reach the EIR over the air is INFERRED.
-- The RFCOMM channel is assigned, not fixed at 1 as on the CCPA. The SDP record should carry it (INFERRED).
+  code and SELinux enforcement were not checked (code-level claim, unchanged).
+- BENCH: this is now confirmed end-to-end on the Y175 bench unit, not just read from code. An ordinary sideloaded app
+  holding only `BLUETOOTH_CONNECT`, `BLUETOOTH_SCAN`, `BLUETOOTH_ADVERTISE` (no privileged/signature permission, no
+  shared UID) called `BluetoothAdapter.listenUsingInsecureRfcommWithServiceRecord()` under the real accessory iAP2
+  UUID `00000000-deca-fade-deca-deafdecacaff` and it worked: the SDP record was externally discovered via
+  `sdptool browse` from a bonded external Linux BlueZ device and connected over RFCOMM, with bidirectional data
+  confirmed byte-for-byte both ways. The reverse direction also worked: the same app, as client, called
+  `fetchUuidsWithSdp()` against the bonded peer (confirmed live, not cached, by receiving a just-added UUID — see
+  §2.5), then `createRfcommSocketToServiceRecord(...deafdecacaff)` + `.connect()` against the peer's own
+  iAP2-UUID-advertising service, with data flowing both ways. So an unprivileged app can be both RFCOMM server and
+  RFCOMM client under the real iAP2 UUID, with only ordinary runtime permissions. Only `...caff` (accessory/accepting)
+  was exercised this way; `...cafe` (outbound to phone, §2.1 table) was not separately tested — see §2.5 note E.
+- `libbluetooth.so` has custom-UUID EIR functions. That an app's UUIDs reach the EIR over the air is still INFERRED
+  (not directly re-checked by the BENCH session, which worked at the SDP/RFCOMM layer, not EIR/advertisement bytes).
+- The RFCOMM channel is assigned, not fixed at 1 as on the CCPA. **BENCH-confirmed**: observed channel 4 in one run
+  and channel 23 in another, both via standard BlueZ-side SDP registration reading the record correctly; the SDP
+  record did carry the assigned channel and was externally readable.
+- Pairing/bonding: **BENCH-confirmed**. The radio's own native "Add Phone" UI flow (radio makes itself
+  connectable+discoverable and waits) was exercised end-to-end against the external Linux BlueZ device: SSP
+  numeric-comparison pairing completed (matching 6-digit passkey, confirmed with a live tap on the radio's own
+  touchscreen), reaching full `Paired: yes` / `Bonded: yes` state on both sides (`dumpsys bluetooth_manager` on the
+  radio, `bluetoothctl` on the peer). No privileged credential, GM-specific software, or special access was needed —
+  it behaved exactly like pairing an ordinary phone. This upgrades the previous "No package allowlist or privileged
+  permission was seen there" note from a code-reading observation to a BENCH-confirmed result across the full chain:
+  bonding, SDP advertise (both directions), SDP discovery (both directions), RFCOMM connect (both directions).
 - An ordinary app has no public API to set the device class or raw EIR. The radio's device class was not established.
+  Not tested by the BENCH session either — no new information here.
 
 ### 2.2 Calibrations (CODE unless marked)
 
@@ -73,6 +107,15 @@ Further gates (CODE-Y175):
 - RECORD (2026-11-16): with the CarPlay and Android Auto **feature** enables false, both left the radio UI, but
   `CarPlayService` and `RemoteDeviceService` kept running. No phone connection was tried and that change had no
   cold-power-cycle test. `Apple_CarPlay_enableWireless` = false has not been tried.
+- BENCH (2026-11-28, separate session, `gminfo_resources` repo, same Y175 bench unit): this is now confirmed live,
+  not just recollected. With `Enable_Application_Apple_Carplay` and (that session's name) `Enable_application_google_
+  Automotive_link` both set **false**, `CarPlayService` and its sibling processes (`RemoteDeviceService`,
+  `GALService`, plus a `CarPlayMediaService`/`CarPlayConnectionService` family) were confirmed still running,
+  persistent, system-UID, actively bound to `CarService`. **Naming flag**: the bench session's Android Auto
+  calibration name (`Enable_application_google_Automotive_link`) does not match any name in this doc's §2.2 table
+  (which only has `AndroidAuto_enableWireless`, the *wireless* gate, not a feature-enable analogous to
+  `Enable_Application_Apple_Carplay`). Treat these as plausibly-but-not-confirmed equivalent rather than assuming
+  it; re-check the calibration database's own name list before relying on it.
 
 ### 2.3 Hotspot stays available with wireless projection off (CODE)
 
@@ -99,6 +142,98 @@ reach the app over it.
   to `…cafe`, MFi authentication and wireless CarPlay on an Android 13 tablet, not on a GM radio. Its README says
   wireless CarPlay does not work in the maintainer's car.
 - No account of CarPlay discovery from an ordinary app on a GM radio was found (searches were not exhaustive).
+
+### 2.5 Native CarPlay stack passivity under live Bluetooth activity (BENCH)
+
+BENCH (2026-11-28, separate session, `gminfo_resources` repo, same Y175 bench unit, fingerprint as above). With the
+feature enables false (§2.2) and `CarPlayService`/siblings confirmed still running, the radio's Bluetooth stack was
+bonded to the external BlueZ peer, which independently registered itself (via its own `ProfileManager1`) as an
+RFCOMM server advertising the exact real iAP2 UUID `00000000-deca-fade-deca-deafdecacaff` on a fixed channel — i.e.
+presenting as iAP2/CarPlay-capable at the SDP/UUID level. A live ACL connection was held open for 25+ seconds.
+Across this and several provocations (power-cycling the radio's Bluetooth adapter off/on, revisiting the native
+Settings "Phones" screen), **zero reaction was observed** from GM's native CarPlay/Cinemo stack: no outbound
+connection attempt toward the peer, no SDP lookup, nothing.
+
+- Caveat on logging: the radio's own Bluetooth-stack logging is suppressed at the OS level on this build (zero log
+  lines for the bare substring "bluetooth" across all logcat buffers over a large capture window), so absence of log
+  evidence is partly a logging limitation, not purely behavioural. This was cross-checked instead via
+  `dumpsys bluetooth_manager` state and the peer's own connection log, both solid evidence of a passive native stack.
+- Caveat on scope: the "iPhone-like identity" presented here was only an SDP/UUID-level signal (a properly
+  BlueZ-registered iAP2 service) plus ordinary bonding+trust. It did **not** attempt to replicate any
+  Apple-proprietary EIR/BLE manufacturer-specific advertisement data (Apple's Company ID `0x004C`
+  continuity/proximity signalling) that a genuine iPhone might also broadcast and which could be a separate,
+  untested detection trigger. "No reaction" is solid for the tested signal, not an exhaustive negative for every
+  conceivable Apple-specific identity signal.
+- Note E (UUID precision): §2.1's table lists `...deafdecacaff` as the accessory/accepting iAP2 UUID and
+  `...deafdecacafe` (ends `cafe`, not `caff`) as the outbound-to-phone UUID. All BENCH testing (§2.1, this section)
+  used only `...deafdecacaff`, in both directions (advertised by the test app, and advertised by the external peer
+  that the app's client code connected out to). `...deafdecacafe` was not separately tested. Do not conflate the two.
+
+### 2.6 Native "Phones" UI / HFP auto-connect (BENCH)
+
+BENCH (2026-11-28, same session/repo/unit as §2.5). The externally-bonded test peer never appeared in the radio's
+native "Phones" Settings list (shows "No Phones Connected") despite being fully bonded and later marked Trusted.
+Per the radio's own `dumpsys bluetooth_manager` per-device profile connection-policy metadata, the Hands-Free
+(`HEADSET_CLIENT`) profile policy stayed at `-1` (undecided/not auto-connected) even after the peer was given a
+genuine HFP Audio-Gateway SDP record (UUID `0000111F`) and the radio's cached SDP view of it was confirmed refreshed
+(a live `fetchUuidsWithSdp()` call from the test app independently confirmed returning that UUID). Two other
+profiles, `PBAP_CLIENT` and `MAP_CLIENT`, *did* auto-enable to policy `100` at initial bonding time, before any HFP
+service existed — this looks like generic default behaviour for those two read-only contact/message profiles, not
+related to HFP/call-audio.
+
+Practical implication: native HFP auto-connect (and by extension the native Phone/Call UI and voice-assist
+activation it would trigger) does **not** appear to fire merely from a bonded+trusted device presenting an
+AG-capable SDP record — something else (very plausibly GM's own `com.gm.hmi.connection` "Add Phone" wizard
+completion logic specifically) appears to set that connection policy, not a generic system-level reaction. This is
+favourable for a design that wants to keep its own Bluetooth phone relationship fully contained within an app,
+without triggering GM's native call-handling UI — but it was only tested with bonding driven externally (via the
+peer's own `bluetoothctl`), not via an app-driven bonding flow on the radio itself. If OCBM's own app ever drives its
+own bonding UI flow, that specific path has not been separately verified not to also flip this policy.
+
+Device class / raw EIR control: not tested (unchanged from §2.1 — still no public API for this on an ordinary app).
+
+### 2.7 Wi-Fi SoftAP and data-plane (BENCH)
+
+BENCH (2026-11-28, same session/repo/unit as §2.5), directly relevant to §2.3 and the softAP-handover part of §1.
+
+- GM's own native SoftAP was confirmed live and fully functional during testing: SSID of the form
+  `"myChevrolet " + 4 hex-ish characters` matching the last two bytes of the unit's own AP interface MAC, WPA2,
+  dual-band (2.4/5 GHz on separate interfaces bridged into `br0`). The password is shown in plaintext on the native
+  Settings "Change Wi-Fi Password" screen (`com.gm.hmi.connection/.ui.activities.WifiHotspotPasswordActivity`) for
+  manual entry; it is not reproduced here (bench-only test artifact, kept out of the repo on principle). An external
+  device joined it, got a DHCP lease, and showed up as a connected client in the radio's own `dumpsys wifi` SoftAp
+  state.
+- The privileged permission needed to drive *that* SoftAP (`TETHER_PRIVILEGED`) is held only by GM's own system app
+  (`com.gm.domain.server.delayed`, confirmed via `dumpsys package`) and is categorically unavailable to a sideloaded
+  third-party app.
+- However: an unprivileged third-party app successfully used the **standard public API**
+  `WifiManager.startLocalOnlyHotspot()` to stand up its own, fully independent AP, confirmed requiring only the
+  ordinary runtime permission `ACCESS_FINE_LOCATION`:
+  - Works even from a fully-off main Wi-Fi radio state (`wifi_on=0`) — the API brings the radio up itself.
+  - Must be called from a foreground Activity; called from a background `BroadcastReceiver` it fails with a
+    `SecurityException` ("does not have Coarse/Fine Location permission") even with the permission granted — stock
+    Android foreground/background location enforcement, not GM-specific.
+  - Fails with `ERROR_INCOMPATIBLE_MODE` while GM's own tethered SoftAP is active (exact platform `WifiService` log
+    line: `"Cannot start localOnlyHotspot when WiFi Tethering is active."`) — stock Android's no-two-simultaneous-APs
+    restriction via this API, not GM-specific; succeeds cleanly with GM's hotspot off. `isStaApConcurrencySupported`
+    reports `true` but governs STA+AP concurrency, not AP+AP.
+  - An external device joined the resulting AP (`AndroidShare_XXXX` SSID, random WPA2 passphrase, both
+    platform-generated), got a DHCP lease, and was confirmed as a connected client in the radio's own
+    `mSoftApLocalOnlyEvents` log — verified end-to-end twice, in separate runs.
+  - GM's own native SoftAp state (when running, from the earlier test) was confirmed byte-for-byte unaffected by
+    this whole LocalOnlyHotspot sequence.
+  - Data-plane: the same unprivileged app opened a plain `java.net.ServerSocket` bound to the LocalOnlyHotspot
+    interface; an external device on that AP connected and exchanged data bidirectionally, confirmed byte-for-byte,
+    across multiple sequential connections.
+- **GM firewalls the hotspot-side client network (`br0`) with a narrow TCP port allowlist, not a blanket policy.** A
+  full scan of all 65535 TCP ports from an external device on that network found only these reachable at all: 53
+  (open, DNS), 5000, 5001, 6030, 7000, 30515 — all reported "connection refused" (nothing listening, not firewalled).
+  Every other port, including an arbitrary port the test app first tried (7900), was silently dropped with no
+  response. Ports 5000 and 7000 are the standard AirPlay/CarPlay wireless data-plane ports: GM's firewall on this
+  segment already has exactly the ports real wireless CarPlay traffic would use pre-opened. **A third-party app's
+  own CarPlay-like data-plane server must bind one of these already-permitted ports (the test app used 7000) to be
+  reachable at all from a device on that network — an arbitrary port choice is silently unreachable regardless of
+  app-level permission.**
 
 ## 3. Before any write
 
@@ -146,6 +281,23 @@ radio. `crates/` is static (`11`, governing constraints). Stop at the first fail
 |---|---|---|
 | P1 | Open the marker listener, then the `…caff` listener, service name `iAP2`; **keep both open** | Both open; both UUIDs and the SDP record visible over the air |
 | P2 | Forget the pairing on both ends and pair afresh in the radio's own Bluetooth settings | iPhone offers **Use CarPlay**, or connects RFCOMM to the probe; record which app receives it |
+
+**P1 — substantively attempted, partially passed (BENCH, 2026-11-28, separate `gminfo_resources` session, same Y175
+unit).** The `…caff` (accessory/accepting) listener was opened by an unprivileged app, its SDP record was visible
+over the air to an external BlueZ device (`sdptool browse`), and RFCOMM connected both ways with data flowing (§2.1,
+§2.5). This is real progress on P1, but **not a full pass**: P1's own text calls for the marker listener
+(`d31fbf50-5d57-2797-a240-41cd484388ec`, passed as an EIR UUID) and the `…caff` iAP2 listener **kept open together**.
+The BENCH session only exercised the iAP2 UUID (`…caff`) alone — the EIR marker listener was not opened, and the
+"both open simultaneously, both visible over the air" condition was not tested. Also, discovery was via external
+SDP tooling against a bonded peer, not via an iPhone-style scan. Treat P1 as "iAP2-UUID half confirmed", not closed.
+
+**P2 — still fully untested.** No real iPhone was used anywhere in the BENCH session (by that session's own explicit
+scope decision, independent of this project's own MFi authorization — it simply had no Apple hardware physically
+present). Pairing/bonding mechanics were exercised against a Raspberry Pi running stock BlueZ, which proves the
+radio's pairing flow and permission model work for an ordinary peer (§2.1), but says nothing about whether a real
+iPhone offers "Use CarPlay" or attempts an iAP2 RFCOMM connection to an app-hosted service. P3 (real MFi exchange),
+P4 (actual CarPlay session), P5 (Wi-Fi handoff with iOS's real AirPlay-CarPlay client) and P6 (reconnect) are
+likewise untouched — all require genuine Apple hardware.
 | P3 | With a paired phone, connect out to `…cafe` (can run independently of P1-P2) | Socket connects |
 | P4 | iAP2 identification and MFi authentication, signing by the CCPA over `CH_MFI` | Phone reports authentication succeeded |
 | P5 | CarPlay availability, Wi-Fi handoff, endpoint exchange, AirPlay | Video and touch over the vehicle hotspot |
@@ -186,6 +338,18 @@ machine (§2.2). Compare it with state B to separate GM's wired handling from wh
 
 ## 8. Results
 
+All BENCH rows below are from a separate Claude Code session working in the `gminfo_resources` repo (not this
+`ocbm` repo), against the same physical Y175 bench unit (fingerprint in §2). No real iPhone was used in any of them.
+
 | Date | State | Stage / check | Result | Evidence |
 |---|---|---|---|---|
-| | | | | |
+| 2026-11-28 | n/a (feature enables unchanged for this check) | SDP register + RFCOMM server, `…caff` UUID, unprivileged app | `listenUsingInsecureRfcommWithServiceRecord()` succeeded; SDP record externally visible (`sdptool browse`) and carried the assigned channel (observed 4, then 23 in a separate run); RFCOMM connect + bidirectional data confirmed byte-for-byte | BENCH |
+| 2026-11-28 | n/a | SDP discover + RFCOMM client, `…caff` UUID, unprivileged app | `fetchUuidsWithSdp()` returned a live (just-added) UUID from the bonded peer; `createRfcommSocketToServiceRecord(…caff)` + `.connect()` succeeded against the peer's own iAP2-advertising service; data flowed both ways | BENCH |
+| 2026-11-28 | n/a | Native "Add Phone" pairing/bonding flow vs. external BlueZ peer | SSP numeric-comparison pairing completed; `Paired: yes` / `Bonded: yes` on both sides; no privileged credential or GM-specific step needed | BENCH |
+| 2026-11-28 | Feature enables false (`Enable_Application_Apple_Carplay`, and that session's `Enable_application_google_Automotive_link` — name not confirmed equivalent to any name in this doc's §2.2 table, see note there) | Native stack passivity under live, bonded, iAP2-UUID-advertising Bluetooth peer, incl. adapter power-cycle and revisiting native "Phones" screen | `CarPlayService`/siblings confirmed still running; zero reaction (no outbound connect, no SDP lookup) across all provocations; caveat: BT logging suppressed at OS level, cross-checked via `dumpsys bluetooth_manager` and peer's own log instead; signal was SDP/UUID-level only, not Apple EIR/BLE manufacturer data | BENCH |
+| 2026-11-28 | n/a | Native "Phones" UI / HFP auto-connect policy after external bonding + HFP AG SDP record (`0000111F`) added | Peer never appears in native "Phones" list; `HEADSET_CLIENT` policy stays `-1`; `PBAP_CLIENT`/`MAP_CLIENT` auto-enable to `100` at bond time regardless; HFP auto-connect appears gated by GM's own "Add Phone" wizard logic, not a generic system reaction — untested via an app-driven bonding flow | BENCH |
+| 2026-11-28 | n/a | Native GM SoftAP behaviour and reachability | SSID pattern, WPA2, dual-band confirmed live; external client joined, got DHCP lease, confirmed in `dumpsys wifi`; `TETHER_PRIVILEGED` confirmed held only by `com.gm.domain.server.delayed`, unavailable to third-party apps | BENCH |
+| 2026-11-28 | n/a | `WifiManager.startLocalOnlyHotspot()` from an unprivileged app | Succeeded with only `ACCESS_FINE_LOCATION`, from Wi-Fi-off state, from a foreground Activity (fails from background `BroadcastReceiver`); fails with `ERROR_INCOMPATIBLE_MODE` while GM's native hotspot is active (stock Android restriction); external device joined, got DHCP lease, confirmed in `mSoftApLocalOnlyEvents`; GM's own SoftAp state unaffected; `ServerSocket` data-plane test passed bidirectionally over multiple connections | BENCH |
+| 2026-11-28 | n/a | Full TCP port scan of hotspot-side client network (`br0`) from a joined external device | Only 53 (DNS, open), 5000, 5001, 6030, 7000, 30515 reachable at all (connection-refused, not firewalled); every other port including an arbitrary test port (7900) silently dropped; 5000/7000 match standard AirPlay/CarPlay data-plane ports | BENCH |
+| 2026-11-28 | n/a | P1 (marker + `…caff` listener kept open together) | Only `…caff` alone was exercised and passed its own sub-test; the marker-listener-plus-`…caff`-simultaneously condition from §5's P1 was not attempted | BENCH (partial) |
+| 2026-11-28 | n/a | P2 onward (real iPhone behaviour, MFi, CarPlay session, AirPlay handoff, reconnect) | Not attempted — no real iPhone was available to or used by the BENCH session | n/a |
