@@ -11,8 +11,9 @@ does, in order, with the log lines you should expect to see.
 
 ## Status
 
-**Coexistence with GM's CarPlay service works; do not stop, disable or uninstall GM's service**
-(Phase 5, Failure Point 3; device-verified 2026-08-12 and 2026-09-09). On-device acceptance of the AAAA+A form of
+**Coexistence with GM's CarPlay service works**; running or disabled both work (owner, 2026-11-29). Leaving it
+running is the normal setup (Phase 5, Failure Point 3; device-verified 2026-08-12 and 2026-09-09). **One failure is
+open in daily use** (see "OPEN" below). On-device acceptance of the AAAA+A form of
 the self-hosted advert is still pending (Failure Point 3). Full A/V with GM's service running and untouched was first achieved 2026-08-12:
 video (HEVC 2400x960, `OMX.Intel.hw_vd.h265`), media audio (48 kHz 2ch AAC-LC), Siri (16 kHz AAC-ELD
 `speechRecognition`) and telephony streams all negotiated and flowing. Four things had to be true at once,
@@ -207,7 +208,12 @@ Three things are load-bearing:
 > adb shell "ping6 -c 2 -W 2 <resolved-addr>%br0"   # "Address unreachable" = confirmed
 > ```
 
-> ### FAILURE POINT 5 — the phone reads our TXT and never resolves SRV
+> ### FAILURE POINT 5 — the phone reads our TXT and never resolves SRV (HISTORICAL)
+> **Not seen since the later fixes** (owner, 2026-11-29). Kept as the record of the 2026-08-27 observations. The
+> 2026-08-27 audit (`audit/`) ties this to the phone not holding our TXT record and to a multicast-join failure in
+> the app (since fixed, `11` row A1), and calls "reconnecting Bluetooth cures it" an over-read. These FP5 capture
+> times precede the responder failure the audit records, so that failure alone does not explain them.
+>
 > **Signature.** The phone is on `br0`, advertises `_carplay-ctrl._tcp`, answers `GET /ctrl-int/1/connect` with
 > `200 OK`, and never opens the control connection (reproduced three times on 2026-08-27; 11 dials in one run).
 > `airplayd` browses `_airplay._tcp`, queries **TXT** for every instance and stops: no SRV query, so no
@@ -217,14 +223,13 @@ Three things are load-bearing:
 > 13:25:53  QueryRecord START -- qname: gm-ccpa._airplay._tcp.local, qtype: SRV   → session came up
 > 13:46:50  QueryRecord START -- qname: gm-ccpa._airplay._tcp.local, qtype: SRV   → session came up
 > ```
-> Capture with `idevicesyslog -p 'mDNSResponder|carkitd|wifid'`, grep `qtype: SRV`. iOS has **never**
-> SRV-queried `gmccpa-rx` (the self-hosted advert); both working sessions resolved `gm-ccpa` (NsdManager), so
-> the role of the self-hosted advert in the working sessions is not established (`11_HARDENING_PLAN.md`,
-> discovery rows).
+> Capture with `idevicesyslog -p 'mDNSResponder|carkitd|wifid'`, grep `qtype: SRV`. In those captures iOS did not
+> SRV-query `gmccpa-rx`; both working sessions resolved `gm-ccpa` (NsdManager). The self-hosted advert's role was
+> established later (Failure Point 3, "2026-10-06").
 >
-> **Does NOT fix it** (all tried): power-cycling the box, a fresh app process, re-binding/re-announcing the
-> receiver, re-pairing Bluetooth, re-joining Wi-Fi through the CarPlay prompt. **Does:** reconnecting
-> Bluetooth to the car **from the iPhone**, every time. "Forget This Car" alone is not enough while the box
+> **Did not fix it on 2026-08-27** (all tried): power-cycling the box, a fresh app process, re-binding/re-announcing the
+> receiver, re-pairing Bluetooth, re-joining Wi-Fi through the CarPlay prompt. **Cleared it then:** reconnecting
+> Bluetooth to the car **from the iPhone**. "Forget This Car" alone is not enough while the box
 > is connectable (iOS re-pairs instantly, `using cache with 1 vehicles`): take the box's Bluetooth down first,
 > then forget, then re-pair. Not Failure Point 2: the failing runs resolved the phone perfectly; the gap is
 > the phone's resolution of **us**.
@@ -234,6 +239,16 @@ Three things are load-bearing:
 > connection on :<port>` with the instruction that works (reconnect Bluetooth from the iPhone), and calls the
 > supervisor's `onStalled` (phase `STALLED`, `04_SYSTEM_MODEL.md` §4b).
 
+## OPEN — daily use: handoff succeeds, CarPlay never streams
+
+Owner account, 2026-11-29. Bench app-to-iPhone reconnect worked every time; daily use on the truck fails frequently.
+Bluetooth connects, the iPhone pairs and moves to Wi-Fi, then nothing: the app says CarPlay is starting and never
+streams. Several disconnects are needed before it starts. Sometimes the iPhone is already on the hotspot (known
+network auto-join). Hypothesis (owner, untested): the app's service/port is not active yet, or a timing race, ending
+in a timeout or something else. No logs have been gathered. Recent port/service changes meant to help diagnose it have
+not been tried on the truck. Whether it is related to Failure Point 5 is unknown. At the next failure, export logs
+(`06` §8) and record the time and installed build; add an iPhone log if possible.
+
 ## Phase 5 — The phone dials back
 
 ```
@@ -242,9 +257,15 @@ Setting pending autoconnect deviceID: <MAC-1>
 >>> INBOUND CONTROL CONNECTION on :7011
 ```
 
-> ### FAILURE POINT 3 — coexistence with GM's CarPlay service. GM stays running.
-> GM's `CarplayService` runs, advertises on `:7000`, and is **irrelevant** once our advert is correct.
-> "GM must be stopped" is wrong; do not re-derive it.
+> ### FAILURE POINT 3 — coexistence with GM's CarPlay service
+> GM's `CarplayService` can stay running (the normal setup) or be disabled; both work (owner, 2026-11-29). Earlier
+> concerns that it took ports or addresses, or that the iPhone connected to the wrong service, were traced to another
+> cause (same source). "GM must be stopped" is wrong. The mechanism below is the 2026-08 analysis.
+>
+> **2026-10-06** (`CarPlayRx.kt`, comment at the `startSelfHosted()` call): with the self-hosted advert off, every
+> nudge ended in `No matching endpoint found` and no dial. Sessions that formed activated endpoint `gmccpa-rx` but
+> connected through the NsdManager record (SRV `gm-ccpa` -> `Android.local:7011`, IPv6 link-local). So both adverts
+> are needed: ours creates the second endpoint, NsdManager's has been the dial path.
 >
 > **Mechanism.** iOS keys its Wi-Fi CarPlay endpoint index by **host**, one endpoint per host, and the
 > *first* Bonjour record for that host wins. Captured from the iPhone:
@@ -293,13 +314,11 @@ Setting pending autoconnect deviceID: <MAC-1>
 > **Acceptance test** — on the phone, look for a second `Created APEndpointCarPlay ... id '<MAC-1>'`. Absence
 > of errors proves nothing; that line is the proof.
 >
-> ### NEVER force-stop or disable GM's CarPlay service
-> Not as a workaround, not as a diagnostic, not "just once to check" (owner-instructed, 2026-08-12). Stopping
-> it **costs ADB access** — `com.gm.domain.server.delayed` also holds REBOOT / SECURE_SETTINGS / OTA
-> (`01_FINDINGS.md` §3) — so you lose the log channel, the install path and scripted bring-up in one go. It cannot be disabled
-> from shell (`SecurityException: Shell cannot change component state`) and returns on every reboot
-> regardless. `pm uninstall --user 10` is not a fallback and should not be offered. (`am force-stop`
-> only frees the single per-host endpoint slot, so the other advert wins by default: the symptom, not the cause.)
+> ### Stopping GM's CarPlay service
+> Not needed: coexistence is the normal setup, and running or disabled both work (owner, 2026-11-29). The earlier
+> claim that stopping it costs ADB access is wrong (same source). From shell, `pm disable-user` on the component fails
+> (`SecurityException: Shell cannot change component state`) and a force-stopped service returns on reboot. It is not
+> a fix for a failed connect.
 
 > A *similar-looking* but different failure is the stale iOS endpoint cache, fixed by forgetting the vehicle
 > on the iPhone and re-pairing. Distinguish them: cache staleness shows an index entry for **our** deviceID
@@ -399,7 +418,7 @@ from {peer}; forwarding video → 127.0.0.1:{sink_port}"` are in `session.rs`.
 |---|---|
 | `:9001` video | `[u32 BE len][Annex-B payload]`, one message per screen message |
 | `:9002` audio | **no** prefix — raw ADTS |
-| `:9003` voice | `VoiceRouter` and the per-purpose engines in `av/VoiceStreams.kt`: Siri→`Voice`, call→`Phone`/`Call`, nav→`Navigation` (no focus), alert→`CALL_RING`; each owner-confirmed audible on the truck 2026-09-04 (alert unexercised). Voice-tag v2 framing (BEGIN/END, per-AU receive stamp + RTP timestamp, per-stream jitter buffer): `04_SYSTEM_MODEL.md` §4e, `docs/carplay/06_AV_PIPELINE.md` §10. `:9003 (voice, drained)` lines in the 2026-08-12 captures predate `VoiceRouter`. |
+| `:9003` voice | `VoiceRouter` and the per-purpose engines in `av/VoiceStreams.kt`: Siri→`Voice`, call→`Phone`/`Call`, nav→`Navigation` (no focus), alert→`CALL_RING`; each owner-confirmed audible on the truck 2026-09-04 (alert/ringtone owner-reported audible 2026-11-29). Voice-tag v2 framing (BEGIN/END, per-AU receive stamp + RTP timestamp, per-stream jitter buffer): `04_SYSTEM_MODEL.md` §4e, `docs/carplay/06_AV_PIPELINE.md` §10. `:9003 (voice, drained)` lines in the 2026-08-12 captures predate `VoiceRouter`. |
 | `:9004` metadata | **LIVE since 2026-09-09** — `[cpui] meta seam connected` / `[rust] [meta] connected to ocbmd metadata seam 127.0.0.1:9004`. Carries now-playing deltas (543 `0x5001` frames in one session) and album art (a 76,869 B JPEG reassembled over the iAP2 session-2 file transfer). |
 
 ```

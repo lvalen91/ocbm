@@ -12,7 +12,7 @@ static findings record: the access boundaries, the codec inventory, two resolved
 the debloat keep list.
 
 Target: `gm/full_gminfo37_gb/gminfo37:12/W231E-Y181.3.2-SIHM22B-499.3/231:user/release-keys`,
-Android 12 / API 32, SELinux Enforcing, verified-boot green, `ro.debuggable=0`, GAS build (Play Store +
+Android 12 / API 32 (the Y181B truck; the bench radio is a Y175), SELinux Enforcing, verified-boot green, `ro.debuggable=0`, GAS build (Play Store +
 GMS present at the factory; the debloat script uninstalls both per-user, see §8). Installs as package
 `android.car.usb.handler` (owner request); source classes are `zeno.gmccpa.*`
 (`app/build.gradle:20,26`, `tools/build_apk.sh` `INSTALL_PKG`).
@@ -96,15 +96,17 @@ shapes the whole design.
 - `:7000` (AirPlay/RTSP) is held by `com.gm.domain.server.delayed:CarplayService` — a Java system service
   (uid.system), not the `com.gm.hmi.applecarplay` HMI APK and not native Cinemo. Disabling the CarPlay HMI
   apps does not free it (proven: disabled, `:7000` still listened).
-- **Do not disable `com.gm.domain.server.delayed`.** It also holds REBOOT / SECURE_SETTINGS / OTA and manages
-  GM's Bluetooth; losing it costs ADB access and the install/log path. It is not in our data path: the CCPA
-  uses its own BT radio and GM's stack is bypassed.
+- `com.gm.domain.server.delayed` also holds REBOOT / SECURE_SETTINGS / OTA and manages GM's Bluetooth. It is not in
+  our data path: the CCPA uses its own BT radio and GM's stack is bypassed. GM's CarPlay service can be left running
+  or disabled; both work with this app (owner, 2026-11-29). An earlier statement here that losing it costs ADB access
+  is wrong (same source).
 - A receiver does not need `:7000` freed: it advertises its own RTSP port in its own Bonjour SRV record and
   the iPhone dials whatever is advertised.
 - GM's `CarplayService` advertises `CarPlay._airplay._tcp` on br0, a competing `_airplay` surface. Both
-  records target the platform hostname `Android.local` and iOS folds them into one endpoint keyed by host.
-  Coexistence is solved by a self-hosted mDNS advert on a hostname the app owns (`12_OBSERVED_FLOW.md`
-  Phase 5). GM's service stays running and untouched.
+  records target the platform hostname `Android.local`. The app adds a self-hosted advert on a hostname it owns
+  (`12_OBSERVED_FLOW.md` Phase 5). Leaving GM's service running is the normal setup. Earlier concerns that GM's
+  service took ports or addresses, or that the iPhone connected to the wrong service, were traced to another cause
+  (owner, 2026-11-29).
 - Re-confirmed end to end 2026-09-09: with every other GM CarPlay/projection component disabled or
   uninstalled (of all `com.gm.hmi.*` only `com.gm.hmi.settings` survives on user 0), OE GM CarPlay still
   latched to its port and `com.gm.domain.server.delayed` present and untouched, a full A/V session ran on our
@@ -134,10 +136,9 @@ shapes the whole design.
   class KDoc of `UsbBulkTransport` in `app/.../ocbm/UsbBulkTransport.kt`).
 - **In-motion display** requires a Play-attributed install (`adb install -i com.android.vending`) and
   `distractionOptimized` on the activity. The shell override (`cmd car_service`) is blocked on this `user`
-  build (`SecurityException: requires non-user build`), so this is the only path. Both preconditions were
-  confirmed; in-motion behaviour itself has not been re-tested (every capture was taken parked,
-  `requiresDistractionOptimization=false`). The debloat script uninstalls `com.android.vending` on users
-  0 and 10 (§8), so whether the attribution precondition still holds is UNTESTED.
+  build (`SecurityException: requires non-user build`), so this is the only path. In-motion display works: CarPlay
+  stays accessible while the vehicle moves (owner, 2026-11-29; the 2026-07-31 captures were all parked). Only the
+  recorded install source matters; the Play Store package being present or removed (§8) made no difference.
 
 ---
 
@@ -182,7 +183,8 @@ the codec story is three sentences in `wwdc2016-722.txt:80-82`.
 Two levers concern delivery, not fidelity: stream type 102 for high-latency media (keeps Apple Music off the
 low-latency voice path), and `mainBuffered`, a head-unit-side 2-minute buffer fed faster than real time that
 survives a Wi-Fi glitch (`wwdc2023-10150.txt:136-142`). For media over 5 GHz to a moving vehicle
-`mainBuffered` is the more valuable, and it is negotiated live (`12_OBSERVED_FLOW.md` Phase 6).
+`mainBuffered` would be the more valuable, but it is not built, negotiated or advertised
+(`05_SESSION_FLOW.md` §5-§6, `13_AUDIO_ROUTING.md` §5).
 
 Full enum, WWDC quotes and Simulator symbol evidence: `ocbm/docs/carplay/06_AV_PIPELINE.md`; stream types in
 `05_SESSION_FLOW.md` §6, §8 rule 10.
@@ -303,8 +305,8 @@ time. To disable one deliberately, delete its line from `kept_packages.txt` firs
 **Play Store / GMS / GSF are removed (owner request).** `com.android.vending`, `com.google.android.gms` and
 `com.google.android.gsf` are in `BLOAT_PACKAGES` (last), so the script `pm uninstall --user`s them on users 0
 and 10 (disable-user fallback if the uninstall does not stick) and `--status` counts them in the
-removed-check. The in-motion installer-attribution dependency (§4) and the Automotive Template Host
-dependency are UNTESTED after removal; apps installed with the installer flag no longer have a vending
+removed-check. In-motion display does not depend on the Play Store being present (§4); the Automotive Template Host
+dependency is UNTESTED after removal. Apps installed with the installer flag no longer have a vending
 installer on-device. Reverse per package: `pm install-existing --user <0|10> <package>`. The copy of the
 script in the archived standalone `gm_ccpa` checkout is a different variant ("hotspot kept enabled; Play
 Store/Services/Maps removed"), not this file's ancestor.

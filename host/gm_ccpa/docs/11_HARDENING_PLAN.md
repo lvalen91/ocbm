@@ -24,6 +24,22 @@ and is subordinate to it. Evidence cells cite code by symbol; re-anchor by grep,
 State legend: **LANDED** (confirmed in source), **OPEN**, **DEFERRED** (deliberately not doing yet), **UNVERIFIED**
 (could not confirm). "Device-verified" is a separate claim from LANDED: **Yes**, **Partially**, **No**, or n/a.
 
+### Open now
+
+"Owner-reported" below means the owner's statement of 2026-11-29 about current behaviour; no capture was reviewed and
+the build was not recorded, so it does not change a row's Device-verified column unless the cell says so.
+
+| ID | What | State | Evidence | Device-verified |
+|---|---|---|---|---|
+| OPEN-1 | Daily use on the truck, frequent: BT pairs and the phone moves to Wi-Fi, the app says CarPlay is starting, nothing streams; several disconnects before it starts. Sometimes the phone is already on the hotspot | **OPEN**, cause unknown | `12` "OPEN"; owner-reported; no logs | n/a |
+| OPEN-2 | Wheel Voice button -> Siri: GM/Google answers. The app has no in-app role request (adb grant only, `06` §4); unknown whether the role was held when tried | **OPEN** | `assist/Assistant.kt`; owner-reported | No |
+| OPEN-3 | Box dead-man (audit 2.1): if `touch /script/ncm_only` fails, `ocbm_boot.sh` still removes `ocbm_trial` and reboots, which can leave the box with neither NCM nor a dead-man. Box-side (static code rule below) | **OPEN** | the first-boot dead-man block, `boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh` | No |
+
+Owner-reported working: in-motion display; Siri and two-way calls on the mic; ringtone/alerts; CarPlay resize; media
+resume after FM; navigation over music; the current launcher UI and keyboard; re-pair after forgetting both sides;
+hands-off connect with the persistent USB grant applied correctly. Sessions work with the AAAA+A advert, but which
+address the phone dialled has not been checked.
+
 ### App/session lifecycle (R1-R2, 2026-08-09 and 2026-08-27/28 work)
 
 | ID | What | State | Evidence | Device-verified |
@@ -74,7 +90,7 @@ State legend: **LANDED** (confirmed in source), **OPEN**, **DEFERRED** (delibera
 | fix2 | Start-stall exemption, `NAV_DUCK_LIFT_ON_BUS`, `VOICE_THREADS_URGENT_AUDIO` | LANDED | `VoiceJitterBuffer` start-stall block, `VoiceStreams.navDuckLift`, `VoiceRouter.raisePriority` | Lift and start observed on rc2; URGENT_AUDIO CPU effect not measured |
 | V5 / Q001 | Per-install pairing key + OD-8B automatic Forget Pairing (row T6.5) | LANDED | `AccessoryKey.kt`, `RekeyFlow.kt` | Host JVM only; B-V5-1 pending |
 | OD-7F | No new connection displaces an encrypted live session | LANDED | `CarPlayRxSlots.kt` (`Admission`, `REFUSE_SESSION_LIVE`) | Host JVM only |
-| UI-1..3 | Recover -> Restart session; Box Info / Log Scope / Log Status removed; Adapter & logs sheet; Apply now | LANDED | `LauncherModel.kt`, `Ui.kt` | No: layout/keyboard pending |
+| UI-1..3 | Recover -> Restart session; Box Info / Log Scope / Log Status removed; Adapter & logs sheet; Apply now | LANDED | `LauncherModel.kt`, `Ui.kt` | Owner-reported: new launcher UI works, layout and keyboard included |
 | OD-7A | No compiled-in hotspot credentials; blank first run + dialog (owner: no rotation, no history scrub) | LANDED | `Ui.kt`, `HotspotPrefs.kt`, `SessionCore.kt` | No |
 | D6 / OD-9D / OD-9E | Auto-claim with the app closed (attach receiver, boot, media-browser bind), Stop lasts one boot, one status notification | LANDED | `AutoClaim.kt`, `AutoClaimPolicy.kt`, `av/StatusNotice.kt`, `av/CarPlaySessionService.kt` | Media-browser-bind claim yes (rc2); other triggers, Stop-per-boot no |
 | MED | Delta now-playing merge; idle-selectable media source; HIDDEN second launcher tile; OD-9C MainAudio take; focus reclaim on resume/screen return | LANDED | `av/NowPlayingMerge.kt`, `CarPlayMediaBrowserService.kt`, `AndroidManifest.xml` (`com.gm.homescreen.visibility` HIDDEN), `MainAudioHandover.kt`, `FocusReclaimRule.kt` | Icon + metadata kept across same-artist skips on rc1; take/reclaim pending (B-MED-9) |
@@ -145,17 +161,17 @@ independent agents; owner decisions D1-D9. Bench builds below: `230eaa7` (code 4
 
 #### Still pending bench checks
 
-Open on the bench radio:
+Open on the bench radio (items the owner's 2026-11-29 reports cover are removed):
 - Voice: B-V1-W matrix (10 nav + 3 Siri overlaps + 5 Siri), B-V3-3, B-MED-9 (does iOS pause on the MainAudio
-  take), media net-underrun rate against cp12's ~1/min, FM -> CarPlay resume.
-- Pairing: B-V5-1 (iOS response to the key change), first pairing after Forget (<10 s deadline, A-F1), rogue
-  non-local socket on the vehicle hotspot (A-F1).
-- Lifecycle: auto-claim triggers other than the media-browser bind, Stop-per-boot, launcher Stop then media-card
+  take), media net-underrun rate against cp12's ~1/min.
+- Pairing: B-V5-1 (iOS response to the key change), first pairing after Forget within the <10 s deadline (A-F1; that
+  it succeeds is owner-reported), rogue non-local socket on the vehicle hotspot (A-F1).
+- Lifecycle: each auto-claim trigger on its own, Stop-per-boot, launcher Stop then media-card
   tap (D-F1), the 10-minute enumerated-but-ungranted relink (B-F3), N13/N17 acceptance.
 - Audio focus: a call held on the head unit's own Bluetooth phone (C-F1).
-- UI/logs: launcher layout/keyboard and gfxinfo/screenshot (F-C3; the launcher is covered while a session is
-  live), an export taken after a session ends (E-F9).
-- Steering-wheel Voice button -> Siri (`06` §4).
+- UI/logs: gfxinfo/screenshot (F-C3; the launcher is covered while a session is live), an export taken after a
+  session ends (E-F9).
+- Discovery: confirm the phone dials br0's IPv6 link-local, never `192.168.5.1` (`12` Failure Point 3).
 
 #### Opened by the 2026-10-08 evening bench pass (not coded)
 

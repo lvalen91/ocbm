@@ -225,15 +225,14 @@ BENCH (2026-11-28, same session/repo/unit as §2.5), directly relevant to §2.3 
   - Data-plane: the same unprivileged app opened a plain `java.net.ServerSocket` bound to the LocalOnlyHotspot
     interface; an external device on that AP connected and exchanged data bidirectionally, confirmed byte-for-byte,
     across multiple sequential connections.
-- **GM firewalls the hotspot-side client network (`br0`) with a narrow TCP port allowlist, not a blanket policy.** A
-  full scan of all 65535 TCP ports from an external device on that network found only these reachable at all: 53
-  (open, DNS), 5000, 5001, 6030, 7000, 30515 — all reported "connection refused" (nothing listening, not firewalled).
-  Every other port, including an arbitrary port the test app first tried (7900), was silently dropped with no
-  response. Ports 5000 and 7000 are the standard AirPlay/CarPlay wireless data-plane ports: GM's firewall on this
-  segment already has exactly the ports real wireless CarPlay traffic would use pre-opened. **A third-party app's
-  own CarPlay-like data-plane server must bind one of these already-permitted ports (the test app used 7000) to be
-  reachable at all from a device on that network — an arbitrary port choice is silently unreachable regardless of
-  app-level permission.**
+- **On the scanned path, `br0` passed only a few TCP ports.** A full scan of all 65535 TCP ports from an external
+  device on that network (Y175) found only these reachable at all: 53 (open, DNS), 5000, 5001, 6030, 7000, 30515
+  (the rest of these reported "connection refused": nothing listening, not firewalled). Every other port, including an
+  arbitrary port the test app first tried (7900), was silently dropped; the app then used 7000. The record does not say
+  whether the scan used IPv4 or IPv6. Do not read it as "an app must bind one of these ports": the shipping app
+  receives sessions on `:7011` over IPv6 link-local, which `ip6tables.rules` accepts on any port while the IPv4 rules
+  do not ([`01_FINDINGS.md`](01_FINDINGS.md) §2, read from the truck's Y181 image). That this scan was IPv4 is an
+  inference. `:5000`/`:7000` are the usual AirPlay ports.
 
 ## 3. Before any write
 
@@ -281,6 +280,10 @@ radio. `crates/` is static (`11`, governing constraints). Stop at the first fail
 |---|---|---|
 | P1 | Open the marker listener, then the `…caff` listener, service name `iAP2`; **keep both open** | Both open; both UUIDs and the SDP record visible over the air |
 | P2 | Forget the pairing on both ends and pair afresh in the radio's own Bluetooth settings | iPhone offers **Use CarPlay**, or connects RFCOMM to the probe; record which app receives it |
+| P3 | With a paired phone, connect out to `…cafe` (can run independently of P1-P2) | Socket connects |
+| P4 | iAP2 identification and MFi authentication, signing by the CCPA over `CH_MFI` | Phone reports authentication succeeded |
+| P5 | CarPlay availability, Wi-Fi handoff, endpoint exchange, AirPlay | Video and touch over the vehicle hotspot |
+| P6 | Car restart; calls and media connected; reconnect; automatic app launch | Reconnects; record what needed a tap |
 
 **P1 — substantively attempted, partially passed (BENCH, 2026-11-28, separate `gminfo_resources` session, same Y175
 unit).** The `…caff` (accessory/accepting) listener was opened by an unprivileged app, its SDP record was visible
@@ -298,10 +301,6 @@ radio's pairing flow and permission model work for an ordinary peer (§2.1), but
 iPhone offers "Use CarPlay" or attempts an iAP2 RFCOMM connection to an app-hosted service. P3 (real MFi exchange),
 P4 (actual CarPlay session), P5 (Wi-Fi handoff with iOS's real AirPlay-CarPlay client) and P6 (reconnect) are
 likewise untouched — all require genuine Apple hardware.
-| P3 | With a paired phone, connect out to `…cafe` (can run independently of P1-P2) | Socket connects |
-| P4 | iAP2 identification and MFi authentication, signing by the CCPA over `CH_MFI` | Phone reports authentication succeeded |
-| P5 | CarPlay availability, Wi-Fi handoff, endpoint exchange, AirPlay | Video and touch over the vehicle hotspot |
-| P6 | Car restart; calls and media connected; reconnect; automatic app launch | Reconnects; record what needed a tap |
 
 **P2 decides whether the CCPA radio can be dropped for first-time setup.** P3-P5 alone would show only that
 reconnecting a paired phone is practical.
@@ -311,7 +310,7 @@ entry.
 
 Networking is separate from Bluetooth. This app has received the phone's connection over the Silverado hotspot.
 OpenAutoLink reports that on its validated GM setup the head unit could not accept the phone's inbound projection
-connection directly. The difference is unexplained.
+connection directly. The difference is unexplained (untested hypothesis: IPv4 versus IPv6 link-local, §2.7).
 
 ## 6. Wired side check (separate)
 

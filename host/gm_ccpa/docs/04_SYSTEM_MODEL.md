@@ -56,7 +56,7 @@ The app runs **on the AP host**, so client isolation never applies to it — see
 [`01_FINDINGS.md`](01_FINDINGS.md) §2.
 
 **The box-side A/V layer is not gated off, and that is deliberate for now.** `av::ensure_av_layer`
-is called unconditionally after the `0x5703` write (`crates/vendor/wireless/src/bt_driver.rs:446`), so the
+is called unconditionally after the `0x5703` write (`crates/vendor/wireless/src/bt_driver.rs`), so the
 box's `carplayd` (which carries the in-process mDNS discovery) starts, latches "A/V layer up" and carries no media for us. An `AV_DISABLED` gate
 that stops it from spawning does not exist; it would be a Rust change in
 `crates/vendor/wireless/src/av.rs::ensure_av_layer` (rationale: `tools/session_supervisor.sh`, comment
@@ -101,7 +101,7 @@ no RTC battery), `CT_SUBSCRIBE` with the session config — including `wifi_ap: 
 **The app is the ignition.** The box's radios are off at boot; `ocbmd` mirrors host presence to
 `/tmp/host_present` on the `CT_SUBSCRIBE` edge, and the box's `wireless_up()` brings the radios up from
 there, reading `wifi_ap:false` out of that same config to suppress its own SoftAP (the `BOX_WIFI_AP = 0`
-branch inside `wireless_up()`, `tools/session_supervisor.sh:994-995`, logging `box SoftAP SUPPRESSED`) while
+branch inside `wireless_up()`, `tools/session_supervisor.sh`, logging `box SoftAP SUPPRESSED`) while
 still bringing up Bluetooth (`radio_hal.sh bt_on`, unconditional). If the app is not running and
 subscribed, no session can start. The app learns the adapter is present without being open via the attach
 routes in §1 and the other triggers in §4e.
@@ -158,7 +158,7 @@ and it shares GM's `Android.local` host, whose Bonjour record wins the endpoint-
 registers first (`MdnsResponder` class KDoc, "Why this exists"). `MdnsResponder` answers mDNS itself, owns
 `gmccpa-rx.local`, and publishes exactly one address (`br0`), pinning a second, separately-keyed endpoint
 that carries the app's own deviceID — consistent with what the box presented over Bluetooth, on its own port
-(GM's own CarPlay service holds `:7000` and must not be disturbed).
+(GM's own CarPlay service holds `:7000`; the two coexist).
 
 **Discovery is bidirectional.** The accessory also *browses* `_carplay-ctrl._tcp` and dials the phone
 with `GET /ctrl-int/1/connect`; the phone then opens the **control** connection inbound
@@ -358,8 +358,9 @@ after the ladder is spent, suspect the ladder.
 
 **Rung 3 is not an action, and that is deliberate.** A full manual reset — box power-cycled, app
 relaunched, receiver re-bound, Bluetooth re-paired, Wi-Fi re-joined through the proper CarPlay prompt —
-does not always recover a session where iOS reads `_airplay._tcp` TXT and issues no SRV query. Nothing
-reachable from the head unit clears that; an app that keeps silently retrying what cannot work is worse
+did not always recover a 2026-08-27 stall where iOS read `_airplay._tcp` TXT and issued no SRV query (not seen since
+the later multicast and advert fixes, owner 2026-11-29; `12` Failure Point 5). Nothing then tried from the head unit
+cleared it; an app that keeps silently retrying what cannot work is worse
 than one that says so. The failure rung 3 exists for is a bond mismatch (§4c.4), and no rung the app can
 reach repairs a key the *phone* has thrown away. If rung 3 ever grows a body, it should name the specific
 remedy — forget on both sides and re-pair — rather than retry the reconnect the box is already retrying.
@@ -488,7 +489,7 @@ now (restarts the session)** / Later (OD-9A: the offer in `Ui.kt`, `credentialsA
 `SessionCore.credentialsNeedResubscribe` and `MainActivity.onApplyCredentialsNow`). Driver wording is the
 OD-9B table, `LauncherModel.driverLine`. The launcher's metrics are applied from a
 `ViewTreeObserver.OnPreDrawListener`, not from a layout-change listener (no `requestLayout()` inside the
-layout pass). Bench-pending: layout and keyboard handling; measuring the
+layout pass). Layout and keyboard handling work on the unit (owner, 2026-11-29). Bench-pending: measuring the
 launcher (gfxinfo janky %, "requestLayout() improperly called" count).
 
 **Hotspot credentials (OD-7A).** No compiled-in SSID or passphrase: `LauncherUi` starts blank and loads only
@@ -514,7 +515,8 @@ that relink ends without a link — expired, capped or failed, adapter still enu
 released by the same rule every other trigger end uses (`AutoClaimPolicy.shouldRelease`: no link and no
 relink owning the claim; `SessionCore.onRelinkDone` → `releaseLinkIfUnlinked`). Bench: headless auto-claim
 through the media-browser bind and the status notification were observed on rc2; the other triggers,
-Stop-per-boot and the notification text are bench-pending.
+Stop-per-boot and the notification text are bench-pending. Day to day, with the persistent USB grant applied
+correctly, it connects hands-off (owner, 2026-11-29; triggers not told apart).
 
 **Pairing key (V5, Q001).** The accessory's Ed25519 seed is 32 `SecureRandom` bytes generated once per
 install in `noBackupFilesDir` (`AccessoryKey`); `CarPlayRx` has no default seed. An install that finds an
@@ -522,7 +524,8 @@ existing peer store but no seed (an upgrade), or a corrupt/legacy-pattern seed f
 `RekeyFlow` then runs Forget Pairing automatically once on the next OCBM link (OD-8B) and the launcher shows
 "Accessory key changed — press … then forget this car on the iPhone, then pair again" until a pair-verify
 succeeds under the new key. Every existing iPhone pairing must be redone once (owner, 2026-10-07).
-Host-JVM tested; the on-unit run (B-V5-1) is pending. There is no Kotlin pairing fallback: when the native
+Host-JVM tested. Forgetting both sides and pairing again works (owner, 2026-11-29); the B-V5-1 key-change run is
+not separately recorded. There is no Kotlin pairing fallback: when the native
 core is unavailable the connection is closed with `native core unavailable — closing; there is no fallback`
 (`CarPlayRx`; D016).
 
@@ -553,13 +556,16 @@ holds media silent until a later request is granted, as stock does (GM Cinemo co
 only after a granted request): the refusal sets the same `pausedForFocus` hold and `feed`'s gate re-requests
 once per 3 s while media flows, the first refusal an E, repeats at I (C-F1 variant B, owner-approved
 2026-10-08). Bench-pending: that refusal path, whether iOS pauses on the take, and whether a HID PLAY alone
-resumes it (plan item B-MED-9).
+resumes it (plan item B-MED-9). Resuming CarPlay media after FM works (owner,
+2026-11-29).
 
-**Voice-interaction assistant (wheel Voice key -> Siri; NOT bench-verified).** The app declares a
+**Voice-interaction assistant (wheel Voice key -> Siri; NOT WORKING: GM/Google answers the press, owner
+2026-11-29; `11` row OPEN-2).** The app declares a
 `VoiceInteractionService` + session service + a stub `RecognitionService` with no intent-filter, so it never
 joins the speech-recognizer list (manifest voice block, `res/xml/voice_interaction_service.xml`,
 `assist/Assistant.kt`). Inert until the app holds `android.app.role.ASSISTANT`, which is not requestable
-in-app and is granted over adb (`cmd role add-role-holder --user 10`; status logged at startup). Once held,
+in-app (the app has no role request and only reads `isRoleHeld`) and is granted over adb
+(`cmd role add-role-holder --user 10`; status logged at startup). Once held,
 GM's `GMCarInputService` routes a wheel Voice SHORT press to `AssistUtils.showSessionForActiveService`, i.e.
 `AssistantSession.onShow`. That queues `NativeCore.siriTap` on the `cp-event-tx` executor, which sends
 `requestSiri` siriAction 2 then 3 only once the CarPlay session has started (`NativeCore.siriTap`, the

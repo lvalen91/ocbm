@@ -27,13 +27,12 @@ relayed to the adapter over OCBM. Architecture: [`docs/04_SYSTEM_MODEL.md`](docs
 - Unprivileged: installed to `/data/app`, debug-signed, no privileged permission. Adb-granted extras: `READ_LOGS` (optional, widens log capture), the persistent USB
   grant, and the optional `ASSISTANT` role (steering-wheel Voice key); see `docs/06_BRINGUP_RUNBOOK.md` §4, §8.1.
 - Does not carry media through the adapter and does not use a cable to the phone.
-- In-motion display is proven eligible, not proven working (every capture was parked).
 
 ## Specification
 
 | | |
 |---|---|
-| Head unit | GM Info 3.7, Y181, AAOS API 32, x86_64, 2400x960 |
+| Head unit | GM Info 3.7, AAOS API 32, x86_64, 2400x960: Y181B (truck, daily use), Y175 (bench radio) |
 | Package | `android.car.usb.handler` (GM's USB fixed-handler name); classes `zeno.gmccpa.*` |
 | Video | HEVC 2400x960, hardware decoder `OMX.Intel.hw_vd.h265`, HWC `composition=DEVICE` |
 | Audio | AAC-LC 48 kHz out, AAC-ELD voice, mic uplink |
@@ -44,7 +43,9 @@ relayed to the adapter over OCBM. Architecture: [`docs/04_SYSTEM_MODEL.md`](docs
 Full sessions run on the truck against a real iPhone: OCBM claim, MFi relay, Bluetooth/iAP2, hotspot handoff,
 pair-setup and pair-verify, `/auth-setup`, video, audio, touch, vehicle state (drive-restricted UI, day/night),
 CarPlay resize, now-playing metadata, real-time per-stream voice, per-install pairing key, auto-claim with the
-app closed. The remaining bench checks are listed in
+app closed. Daily use on the truck has an open failure: after the Wi-Fi handoff CarPlay can say it is starting and
+never stream ([`docs/12_OBSERVED_FLOW.md`](docs/12_OBSERVED_FLOW.md), "OPEN"). The steering-wheel Voice key does not
+reach Siri yet. The remaining bench checks are listed in
 [`docs/00_HANDOFF.md`](docs/00_HANDOFF.md). Open and deferred work is the ledger in
 [`docs/11_HARDENING_PLAN.md`](docs/11_HARDENING_PLAN.md).
 
@@ -126,7 +127,7 @@ apk/              build output (symlink into $OCBM_CACHE made by hand, ignored; 
 | [`11_HARDENING_PLAN.md`](docs/11_HARDENING_PLAN.md) | Status ledger: landed, open, deferred, device-verified |
 | [`12_OBSERVED_FLOW.md`](docs/12_OBSERVED_FLOW.md) | The session as observed on hardware, phase by phase, with failure points |
 | [`13_AUDIO_ROUTING.md`](docs/13_AUDIO_ROUTING.md) | Audio routing, volume groups, voice design, mic uplink |
-| [`14_GM_BT_OPEN_TEST.md`](docs/14_GM_BT_OPEN_TEST.md) | Open test handoff, not started: CarPlay discovery and iAP2 over the GM radio's own Bluetooth |
+| [`14_GM_BT_OPEN_TEST.md`](docs/14_GM_BT_OPEN_TEST.md) | Open test handoff, partly answered (no real iPhone yet): CarPlay discovery and iAP2 over the GM radio's own Bluetooth |
 
 ## Archive and rollback
 

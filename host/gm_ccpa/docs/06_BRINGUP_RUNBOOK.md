@@ -15,7 +15,7 @@ works from an ordinary app UID, the most load-bearing unknown in the architectur
 
 | Step | Evidence |
 |---|---|
-| Ordinary app claims `0x1314:0x2d00`; OCBM framing byte-compatible | `claimed interface 0 (class 0xff)`; `CT_HELLO_ACK v1 caps=0x0000003f` |
+| Ordinary app claims `0x1314:0x2d00`; OCBM framing byte-compatible | `claimed interface 0 (class 0xff)`; `CT_HELLO_ACK v1 caps=0x0000003f` (that capture; later boxes can set more bits) |
 | `CT_SETTIME` applied | ack `status=0 (applied)` |
 | MFi certificate over `CH_MFI` | 945 bytes, `30 82 03 ad 06 09 2a 86 48 86 f7 0d 01 07 02` (PKCS#7 signedData) |
 | MFi signature over `CH_MFI` | 128 bytes (RSA-1024) |
@@ -98,7 +98,7 @@ first (`-k` keeps the data, so the pairing survives).
 adb install --user 10 -g -r -i com.android.vending apk/gmccpa-debug-<STAMP>.apk
 ```
 
-- `-i com.android.vending` is the installer the in-motion path requires; eligibility is untested once vending is uninstalled (`01` §8). `-g` grants runtime permissions and
+- `-i com.android.vending` is the installer the in-motion path requires; the Play Store itself need not be present (`01` §4). `-g` grants runtime permissions and
   `SYSTEM_ALERT_WINDOW` (`development` level).
 - `--user 10` is mandatory: without it adb installs for every user. A user-0 install is not the driver's user and never claims
   (`AutoClaim.kt` step 1).
@@ -166,7 +166,10 @@ Headless bench checks (B-D6-0 … B-D6-5): replug with the app
 closed, box reboot, cold boot, Stop for the boot, and missing credentials via the bench-only `finish_launcher`
 verb. Pass = `auto-claim (<origin>): CLAIM` followed by `claimed interface` (§8.3).
 
-### Steering-wheel Voice button → Siri (default assistant; NOT bench-verified)
+### Steering-wheel Voice button → Siri (default assistant; NOT WORKING)
+
+Owner, 2026-11-29: GM/Google answers the press. Whether the role was held during that attempt is unknown; confirm
+`roleHeld=true` below before debugging further (`11` row OPEN-2).
 
 Mechanism and design: `04_SYSTEM_MODEL.md` §4e. The wheel Voice key is captured by GM's `GMCarInputService`
 (never a KeyEvent to an app); a short press no stock consumer takes opens a VoiceInteractionSession in the
@@ -356,8 +359,8 @@ request's protocol version.
 1. **GM's own CarPlay receiver cannot be disabled from shell.** `pm disable-user` on
    `com.gm.domain.server.delayed/...CarPlayService` fails with `SecurityException: Shell cannot change
    component state` (a PERSISTENT guard); `am start-service` cannot restart it; it returns on reboot. `:7000`
-   stays held and `CarPlay._airplay._tcp` keeps advertising from `192.168.5.1`: coexist with a distinct
-   Bonjour instance name and port. `pm uninstall --user 10` does work, if ever the right tool.
+   stays held and `CarPlay._airplay._tcp` keeps advertising from `192.168.5.1`. Coexisting with it (distinct Bonjour
+   instance name and port) is the normal setup; running or disabled both work (owner, 2026-11-29; `12` Failure Point 3).
 2. **`NsdManager` cannot pin the advertised address or SRV host** the way carplayd does with `RX_ADDR`. The
    app therefore runs a self-hosted `MdnsResponder` (owns `gmccpa-rx.local`, publishes `br0` only) alongside
    `NsdManager`; design in `04_SYSTEM_MODEL.md` Phase 4.
@@ -379,7 +382,8 @@ carManager_handlePendingAutoconnect: index = WiFi, for deviceID: <MAC-4>,
 Three things made it work:
 1. **`NsdManager` for the advert.** The only thing observed to produce `[WiFi] Bonjour device added/updated`
    (entry in iOS's Wi-Fi endpoint index). A hand-written responder with byte-perfect records (checked against
-   dnslib, scapy, `mdns-sd`) never produced an endpoint.
+   dnslib, scapy, `mdns-sd`) never produced an endpoint in this 2026-08-04 run. Superseded: the app's own responder
+   is now required alongside `NsdManager` (`12` Failure Point 3).
 2. **Advertise before dialing.** `GET /ctrl-int/1/connect` sets a pending autoconnect resolved immediately
    against the already-populated index; dialing in the same breath as advertising loses the race by ms.
 3. **Letting the cached endpoint age out** rather than forcing a fresh one mid-session.
@@ -393,7 +397,7 @@ carManager_handlePendingAutoconnect: pendingAutoconnectID: <MAC-3> is expired (5
 ```
 
 GM's `CarplayService` was force-stopped during this run (`:7000` free). Coexistence with GM's service running
-is the shipping configuration (status: `12_OBSERVED_FLOW.md` Failure Point 3).
+is the normal configuration (`12_OBSERVED_FLOW.md` Failure Point 3).
 
 ### 6.2 SRP-6a pair-setup verified against a real iPhone
 

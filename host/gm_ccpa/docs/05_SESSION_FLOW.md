@@ -58,11 +58,11 @@ separate places per session (§10).
 
 **MFi comes before Identify**, not after.
 
-**On `0x1D02` the accessory sends nothing.** The more dangerous rule is one step earlier: declaring
-NowPlaying (`0x5000`) or RouteGuidance (`0x5200`) ids in params 6/7 of `0x1D01` gets the whole Identify
-rejected with `0x1D03` IdentificationRejected — Identify never reaches `0x1D02`, so the handoff never
-happens. Observed twice on hardware with unrelated id pairs. The BT-side Identify must stay minimal; the
-tunnel Identify (Phase F) is where the metadata ids belong.
+**On `0x1D02` the accessory sends nothing.** The BT-time Identify stays byte-pinned and minimal. Adding NowPlaying
+(`0x5000`) or RouteGuidance (`0x5200`) ids to its params 6/7 drew a `0x1D03` IdentificationRejected both times it was
+tried, so no handoff followed, but what iOS objected to was never established and the result must not be generalised
+(`docs/wireless/00_WIRELESS_CARPLAY.md`; `docs/carplay/05_METADATA_AND_CONTROLS.md` §6.2). The tunnel Identify
+(Phase F) is where the metadata ids belong.
 
 **There is no join confirmation.** A successful `0x5703` write is the only signal. iOS retries `0x5702`
 two or three times as a matter of course, so the handler must be idempotent. After the handoff the
@@ -255,7 +255,9 @@ Phone-enforced timeouts: 10 s on every normal request, 1 s on teardown, 30 s tem
 
 ## 10. What this means for the gm_ccpa app
 
-**Split.** Phases A and B stay on the CCPA, unchanged. The app implements C through G in full.
+**Split.** Phases A and B stay on the CCPA, unchanged. The app implements C through G in full. "Chip" below means
+the default hardware source; with the opt-in AuthV3 test signer (README, "Adapter MFi source") the adapter's signer
+serves these operations instead.
 
 **The MFi chip is called six times per session, four of them from the app over OCBM `CH_MFI`:**
 

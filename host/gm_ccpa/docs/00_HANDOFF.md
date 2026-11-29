@@ -7,14 +7,16 @@ other description of it. Project root: `ocbm/host/gm_ccpa`.
 Reading order: `04` (what the system is) -> `05_SESSION_FLOW.md` (wire ordering; read §8 before touching
 protocol code) -> `01_FINDINGS.md` (what is proven) -> `06_BRINGUP_RUNBOOK.md` (build, install, grant, run)
 -> `11_HARDENING_PLAN.md` (status ledger; work queue) -> `12_OBSERVED_FLOW.md` (what the stack does, phase by
-phase) -> `13_AUDIO_ROUTING.md` (audio design and status). Authority on conflict: 04, then 05, then 12, then 11.
+phase) -> `13_AUDIO_ROUTING.md` (audio design and status) -> `14_GM_BT_OPEN_TEST.md` (separate open test).
+Authority on conflict: 04, then 05, then 12, then 11.
 
 ## 1. What this is
 
 A wireless-only CarPlay receiver running as an unprivileged app on a GM Info 3.7 head unit (`gminfo37`,
 Android 12 / API 32, x86_64; installed package `android.car.usb.handler`, classes `zeno.gmccpa.*`). The iPhone
 streams CarPlay to the app over the vehicle's own 5 GHz hotspot. A Carlinkit CPC200-CCPA on USB, speaking OCBM,
-supplies only the Bluetooth radio and the MFi coprocessor. Three-link diagram and the per-phase flow: `04` §1-§3.
+supplies only the Bluetooth radio and the MFi coprocessor (an opt-in AuthV3 test signer on the adapter can replace
+the coprocessor as MFi source; README, "Adapter MFi source"; proven only through emulator pairing). Three-link diagram and the per-phase flow: `04` §1-§3.
 Rust core via JNI over the in-tree `crates/vendor/*` (`04` §6).
 
 ## 2. Code state
@@ -24,20 +26,20 @@ Rust core via JNI over the in-tree `crates/vendor/*` (`04` §6).
   evidence in `f5c7d87`.
 - `e584415` is the 2026-10-20 WIP snapshot of in-flight work from other sessions (committed unreviewed at the
   owner's request). Later gm_ccpa commits include `dc1ccdf` (steering-wheel Voice button -> Siri).
-- Working tree (2026-11-12): UNCOMMITTED. `netprobe_app/` is flattened into the gm_ccpa root (`app/`, `build.gradle`,
-  `settings.gradle`, `gradle.properties`) and docs paths are updated to match.
+- `netprobe_app/` was flattened into the gm_ccpa root (`app/`, `build.gradle`, `settings.gradle`,
+  `gradle.properties`) in `ececcca` (2026-11-12).
 - `crates/` and `box/` Rust is static (owner rule, `11` header): the app adapts to it, never the reverse.
-- Tier-0 gate: `bash tools/test.sh` (tree-artifact guard, cargo tests, JNI cross-build, 48 JVM test classes
+- Tier-0 gate: `bash tools/test.sh` (tree-artifact guard, cargo tests, JNI cross-build, 50 JVM test classes
   from `tools/jvm_tests.txt`, docs budget, proto check). Build: `tools/build_apk.sh`, compiled against
   `android-32`. Both procedures: `06` §4.
 
-## 3. On the bench radio
+## 3. Radios
 
-Owner-observed 2026-11-12: build `4.0+6529691-dirty.06e21ad8` was installed for user 10 with
-`adb install --user 10 -g -r -i com.android.vending <apk>`. The persistent USB grant was NOT re-run after that
-fresh install. The grant is keyed to the app uid, so treat it as absent until `UsbGrant status` says otherwise
-(`06` §4); the same applies to `READ_LOGS` (`06` §8.1; a plain `-r` keeps the USB grant but drops `READ_LOGS`).
-The `-dirty` stamp means the APK does not correspond to a committed tree; the stamp scheme is in `06` §4.
+The bench radio is a Y175; the daily-commute truck is a Y181B (owner, 2026-11-29). Which build each currently runs
+is not recorded here. Recent port/service changes meant to help diagnose the open handoff failure have not been tried
+on the truck. Check the installed build (§5) before reading a result against this tree. The persistent USB grant and
+`READ_LOGS` are keyed to the app uid; after a fresh install treat them as absent until checked (`06` §4, §8.1; a plain
+`-r` keeps the USB grant but can drop `READ_LOGS`). A `-dirty` stamp means the APK does not match a committed tree.
 
 ## 4. Verified vs pending
 
@@ -45,16 +47,21 @@ The status ledger in [`11_HARDENING_PLAN.md`](11_HARDENING_PLAN.md) is the only 
 is device-verified (separate columns). Reference session (2026-09-09, HEVC first frame 2.598 s, 0 AUs dropped,
 iAP2 tunnel authenticated): `12`. Do not mark a ledger row device-verified from a capture taken on another build.
 
-Not bench-verified at all: the steering-wheel Voice button -> Siri path (`06` §4).
+Owner-reported working (2026-11-29, no capture reviewed): display while the vehicle moves, Siri and two-way calls
+through the mic, ringtone/alerts, CarPlay resize, media resume after FM, navigation over music, the current launcher
+UI, a fresh pairing after forgetting both sides, and hands-off connect when the persistent USB grant is applied
+correctly. Not working: the steering-wheel Voice button -> Siri (GM/Google answers; `11`, row OPEN-2).
 
 ## 5. Open items and next actions
+
+**Most important:** the daily-use failure after the Wi-Fi handoff (`12`, "OPEN"; `11`, row OPEN-1). No logs yet.
 
 Next actions, in order:
 
 1. Confirm what is on the radio: `dumpsys package android.car.usb.handler` (versionName), `UsbGrant status`,
    `READ_LOGS`; re-run the USB grant (`06` §4) and `READ_LOGS` grant (`06` §8.1) as needed.
-2. Run the pending bench checks listed in `11` ("Still pending bench checks").
-3. Take owner decisions on committing the working tree (flatten + docs); no commit unless asked.
+2. At the next truck failure, export logs (`06` §8) and record the time and installed build.
+3. Run the pending bench checks listed in `11` ("Still pending bench checks").
 
 Open ledger rows (detail in `11`): T2.2 (session ownership into the service), T5.1 (env config -> `nativeInit`),
 T0.1 (unpinned `crates/vendor`), N6 (CORE lock across the JNI upcall), HEVC reader/decoder split, M7 (deferred),
@@ -81,9 +88,9 @@ lines found.
   this tree; it exists only in the archived standalone `gm_ccpa` checkout, which is also the archive of record for
   `evidence/` and for the pre-merge commit hashes (they do not resolve in `ocbm`). Do not delete that checkout.
 - No commit unless asked; one branch (`main`); docs corrected in place; at most 10 docs in `docs/`
-  (`tools/test.sh`, `DOC_MAX=10`; currently 8). Raw session captures go in `evidence/`, never `docs/`.
-- The debloat script uninstalls `com.android.vending` per-user; the `-i` install behaviour once it is gone is
-  UNTESTED (`01_FINDINGS.md` §8).
+  (`tools/test.sh`, `DOC_MAX=10`; currently 9). Raw session captures go in `evidence/`, never `docs/`.
+- The debloat script uninstalls `com.android.vending` per-user; the `-i com.android.vending` install source still
+  gives in-motion display without the Play Store (owner, 2026-11-29; `01_FINDINGS.md` §4).
 - The truck is the owner's daily driver: keep changes reversible; confirm before anything destructive.
 
 ## 7. Gotchas
@@ -96,10 +103,9 @@ lines found.
 - Box logs reach the app over OCBM `CH_LOG` (logcat `[box:<source>]`); `wlan.log`, `wlan_off.log`,
   `supervisor.log` and `ocbm_boot.log` are pulled once over `CH_FILE` at session end. UART is for recovery and
   flashing only.
-- GM's CarPlay service (`com.gm.domain.server.delayed`) stays running and untouched: it holds
-  REBOOT/SECURE_SETTINGS/OTA, `pm disable` is blocked, and A/V runs with its `:7000` receiver live. The
-  conflict was the platform mDNS hostname, solved by our own advert (`gmccpa-rx.local`, `MdnsResponder.kt`);
-  `12` Failure Point 3, `01` §3.
+- GM's CarPlay service (`com.gm.domain.server.delayed`) and this app coexist; running or disabled both work (owner,
+  2026-11-29). Leaving it running is the normal setup. Our own advert (`gmccpa-rx.local`, `MdnsResponder.kt`) is
+  required: `12` Failure Point 3, `01` §3.
 - Per-session box state the app asserts needs a re-assertion path for every way the box resets it: teardown,
   heartbeat recovery and MGMT restart (`OcbmClient.reArmAfterMgmt`). "No box lines" is indistinguishable from "box
   silent", so a missed re-arm is invisible.
@@ -108,8 +114,8 @@ lines found.
   credentials): restore with `git checkout tools/session_supervisor.sh` then `tools/uart_push.sh` (both under
   the repo-root `tools/`), and `cp /etc/hostapd.conf.stock /etc/hostapd.conf`.
 - USB endpoints on the CCPA (`0x1314:0x2D00`, interface class 0xFF, subclass 0xF0) are bulk IN `0x81` / OUT `0x01`.
-- In-motion display is proven eligible (Play-attributed install, `distractionOptimized=true`,
-  `canDrawOverlays=true`), not proven working; every capture was parked.
+- In-motion display works (owner, 2026-11-29). Distraction optimization depends only on the install source
+  (`adb install -i com.android.vending`), not on the Play Store being present.
 - Logcat boots effectively dead: `setprop persist.log.tag V` and `logcat -G 16M` before concluding anything from
   silence (`06` §7).
 - Bluetooth is the single point of failure (no cable fallback): a BT drop mid-session is total loss while the
@@ -147,6 +153,7 @@ lines found.
 ```
 docs/                  00 handoff · 01 findings · 04 system model (canonical) · 05 session flow
                        · 06 bring-up runbook · 11 hardening ledger · 12 observed flow · 13 audio routing
+                       · 14 GM-radio Bluetooth open test
 app/                   Kotlin app: ocbm/ · pair/ · av/ · assist/ · logging/ · CarPlayRx · MainActivity · SessionCore
 native/carplay-jni/    Rust core, JNI over receiver/pairing/mfi crates
 apk/                   gitignored build output (symlink into $OCBM_CACHE made by hand; `build_apk.sh` only runs `mkdir -p apk`)

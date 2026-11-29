@@ -60,11 +60,12 @@ reference implementation can be copied for routing.
 | Media paused during Siri so the knob reaches `VOICE_COMMAND` | Device-proven 2026-08-12 (117 knob steps measured, §3) |
 | `atype` routing: Siri, call, nav each audible on the correct bus/volume group | Owner-confirmed on the truck 2026-09-04 (no capture committed). Pre-v5.8 build; the v5.8/v5.9 voice rebuild is bench-verified on cp12 only |
 | AAC-ELD Siri decode | Device-proven 2026-09-09: `[voice] siri: AAC-ELD 16000Hz 1ch -> AudioTrack(usage=16), decoder=c2.android.aac.decoder` (software decoder; no hardware audio codec on this unit, §1) |
-| Mic uplink | Owner-confirmed on the truck 2026-09-04: AAOS mic-in-use indicator raises on request and clears on release; no GM mic gain control exists |
-| ALERT sink | Unexercised on the truck |
+| Mic uplink | Owner-confirmed on the truck 2026-09-04: AAOS mic-in-use indicator raises on request and clears on release; no GM mic gain control exists. Owner-reported 2026-11-29: Siri hears the driver and calls work in both directions (input format not recorded) |
+| Alerts and ringtone | Owner-reported audible through the speakers (2026-11-29); which bus and volume group carried them was not checked |
+| Navigation over music; media resume after FM | Owner-reported working (2026-11-29) |
 | `reclaimFocus` rework (§2), MainAudio take (OD-9C) | Not truck-verified; cp12 showed the screen restored twice |
 | cp12 bench (nav live with no focus request, duck lift, platform duck, 0-loud-excess start) | Verified on the unit |
-| Not yet measured | B-V1-W overlap matrix (10 nav + 3 Siri overlaps + 5 Siri), B-V3-3, media net-underrun rate vs cp12's ~1/min, FM -> CarPlay resume, whether iOS sends `audioLatencyMs` other than 80 beyond cp7/cp8, why the radio cold-restarted at 04:48:50 during rc2 (see `12`) |
+| Not yet measured | B-V1-W overlap matrix (10 nav + 3 Siri overlaps + 5 Siri), B-V3-3, media net-underrun rate vs cp12's ~1/min, whether iOS sends `audioLatencyMs` other than 80 beyond cp7/cp8, why the radio cold-restarted at 04:48:50 during rc2 (see `12`) |
 | Media recovery after a voice/call turn | Measured on the truck: 12.0 s before the fix (2026-09-08), 1.95 s after (2026-09-09), on the pre-v5.8 two-clock design (assistant edge vs sink-idle focus release) that no longer exists; not re-measured on v5.8/v5.9 |
 
 ---
@@ -170,7 +171,7 @@ and never passes through AudioFocus or an `AudioTrack`. `type="mix"` sums source
 - **Siri and the knob.** Media is PAUSED, not ducked, while Siri is live (§3): `VoiceRouter.assistantTick` ->
   `AacPlayer.setAssistantSpeaking`; edges come from the ASSISTANT stream's BEGIN..END plus the speech-mode START
   edge, not a quiet timer.
-- **Alert** -> `USAGE_NOTIFICATION_RINGTONE` (bus3, OD-7C). Unexercised on the truck.
+- **Alert** -> `USAGE_NOTIFICATION_RINGTONE` (bus3, OD-7C). Audible (owner, 2026-11-29); bus not checked.
 - **Permanent media-focus loss.** `AacPlayer.reclaimFocus` retries only on a resume intent (MediaSession play,
   new screen, or the surviving screen back at the front: `CarPlayActivity.onResume` ->
   `AacPlayer.onScreenReturned`) or a phone-side resume (`FocusReclaimRule.kt`; a phone already paused when the
@@ -300,15 +301,16 @@ NDK. `scratchpad/fdk/stub/log/log.h` is a no-op stand-in; the bounds checks stil
   (`05_SESSION_FLOW.md` §8 rule 9). Both observed `-16720` kills (`cornerMasks`, `hevc`) were SETUP `enabledFeatures` tokens,
   not `audioFormats` entries.
 - **Input formats.** All four can arm: entry 1 (`compatibility` PCM 16 kHz mono) and the three AAC-ELD entries
-  (`mic-uplink-eld`, §4). None has been exercised end to end on the truck.
+  (`mic-uplink-eld`, §4). The mic works end to end for Siri and calls (§0a), but which of these formats iOS selected
+  was not recorded.
 - **`mainBuffered` is out of scope, deliberately.** It buys resilience to a Wi-Fi hiccup (receiver-side buffer
   filled faster than realtime) but needs a buffered-stream handler plus a `FLUSHBUFFERED` verb. Until it exists
   it must not be advertised: if iOS moves media to a buffered stream and the app omits `mainBuffered`, media
   goes silent. Every stock Apple Simulator YAML template sets `enablesMainBufferedAudio: true`; check before
   copying a template `/info`.
-- **Device-verified formats:** `pcm_16k_mono`, `pcm_48k_stereo`, `aac_lc_48k_stereo` (media),
+- **Device-verified output formats:** `pcm_16k_mono`, `pcm_48k_stereo`, `aac_lc_48k_stereo` (media),
   `aac_eld_16k_mono` (decoded Siri audio, 2026-09-09). Everything else in `/info` is backed by code but not
-  proven on hardware.
+  proven format by format on hardware.
 - **All decode in software** (`c2.android.aac.decoder` for media and Siri; [`01_FINDINGS.md`](01_FINDINGS.md)
   §5). No offload path exists (§1).
 
@@ -336,7 +338,7 @@ Two logs settle it on the next session; neither needs a verbose flag:
 | Box side: sink chosen per stream | airplayd stderr | `[audio] stream {ty} {codec} → {label} :{port} ({sr}Hz {ch}ch)` |
 
 Both box lines are bare `eprintln!`s in `crates/vendor/receiver/src/session.rs` (the `SETUP phase2 audio(`
-line and `spawn_audio`), ungated, reaching this app's logcat via the `CH_FILE` box-log stream. A fourth line
+line and `spawn_audio`), ungated, reaching this app's logcat via the `CH_LOG` box-log stream. A fourth line
 dumps the full stream dict for types 100..=112 and is marked for removal; do not build a procedure on it.
 
 Reading: a type-102 / `audioType=media` SETUP with audio still failing points at the focus path; no 102 stream
@@ -344,7 +346,7 @@ but a `compatibility` SETUP points at the atype-5 drop, and the fix would be a P
 advertised because they are part of `preset_wireless_8`, the device-proven-as-a-whole preset, and `audioFormats`
 is a reconnect-only key in `/info`.
 
-Do not remove entry 1 until the AAC-ELD mic path is truck-tested end to end; treat it as load-bearing. Entry 2
+Do not remove entry 1 until a capture shows the mic running on an AAC-ELD input format; treat it as load-bearing. Entry 2
 (type 101 `compatibility`, output-only) carries no mic obligation and can be removed in its own change with its
 own truck test; a regression there presents as "no audio at all", so bundle nothing with it.
 

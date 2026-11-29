@@ -1,5 +1,9 @@
 # Consolidated audit — 20 independent Fable agents, 2026-08-27
 
+> **HISTORICAL (2026-08-27 record).** Findings below are not current status; open work is tracked in
+> [`../docs/11_HARDENING_PLAN.md`](../docs/11_HARDENING_PLAN.md). Spot-checked 2026-11-29: 0.1, 1.6, 2.2, 3.2 and 3.3
+> are fixed in the tree; 2.1 is still present (`11` row OPEN-3). The others were not re-checked.
+
 Two repos: `gm_ccpa` (Android app + JNI), `ocbm` (box firmware + vendored Rust).
 Every finding below carries an agent's code citation; log-backed ones carry file+timestamp.
 "UNVERIFIED" = source-only, no hardware evidence. Hardware was disconnected for most of the audit.
