@@ -793,7 +793,9 @@ thread reads the address with `HCIGETDEVINFO` and, once `hci0` is up, writes it 
 (`XX:XX:XX:XX:XX:XX`, tmp + rename). `carplayd` (iAP2 parameter 17), `btd` (Bluetooth identify, SCO bind),
 `ocbmd`'s `MGMT_INFO` and the radio seam read sysfs first and fall back to that file; only a real address is cached.
 Verified on the IW416 unit (revision 11, overlay `20261130T1242Z`): `/tmp/bt_bdaddr` holds the controller's
-`38:BA:B0:…` address while the sysfs attribute is absent.
+`38:BA:B0:…` address while the sysfs attribute is absent. A wireless CarPlay session then ran Bluetooth Identify
+(`0x1D02` Identified) and the AirPlay iAP2 tunnel with no placeholder warning in `wl.log` or `carplayd_wl.log`;
+wireless Android Auto ran on the same overlay.
 
 **One exception, AirPlay-only mode (2026-11-12).** There the host app names the AP: `tools/airplay_mode.sh`
 calls `radio_hal.sh wifi_ap_on` with `RADIO_AP_SSID=<the requested SSID>`, and `ap_layer_up` passes that as
