@@ -17,7 +17,7 @@ See [`../docs/carplay/00_ARCHITECTURE.md`](../docs/carplay/00_ARCHITECTURE.md).
 Nothing under `box/` is specific to the CCPA board.
 
 - `ocbmd`, `iap2d` and `carplayd` build for the C2Air from these same sources (`../boards/c2air-v821b/README.md`, daemon table).
-- `btd`, with `aa-wireless` linked in, also builds for it (`c2air_ocbm_install.sh build`).
+- `btd`, with `aa-wireless` linked in, also builds for it (`./build.sh --target riscv32`).
 - `aa-bridge`, `airplayd` and `mfid` are not yet checked against the C2Air build.
 
 An OCBM install on the C2Air, as on any adapter, is the whole set (`../baseline/common/shared/ocbm-set`).

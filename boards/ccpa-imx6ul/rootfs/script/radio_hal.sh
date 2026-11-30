@@ -62,6 +62,10 @@ LOGP="[radio_hal]"
 
 log() { echo "$LOGP $*"; }
 
+# $1 = the radio the verb needs, wifi or bt: `radio up [wifi|bt|both]` (baseline/README.md §2.5). The
+# CCPA's radio brings every radio it has up whatever the set (it ignores the argument); the C2Air's loads
+# the shared driver either way and attaches only what was asked, so the BT-only bridge role (wifi_ap:false,
+# no wifi_ap_on) leaves its Wi-Fi interface down, as the C2Air board supervisor did.
 baseline_radio_up() {
   _fast_hci=0
   for _marker in /tmp/ocbm_rtl8822cs_fast_hci /run/persist/ocbm/rtl8822cs-fast-hci; do
@@ -71,7 +75,7 @@ baseline_radio_up() {
     break
   done
   OCBM_RTL8822CS_FAST_HCI="$_fast_hci" OCBM_RTL8822CS_AP_START="$VERB" \
-    radio up 2>&1 | sed "s/^/$LOGP   /"
+    radio up "$1" 2>&1 | sed "s/^/$LOGP   /"
 }
 
 # Single-flight per subsystem. mkdir is the portable atomic test-and-set on busybox (no flock
@@ -153,6 +157,8 @@ caps() {
   : "${RADIO_BT_PRELOAD:=}"    "${RADIO_BT_PRELOAD_CMD:=}"  "${RADIO_BT_AFTER_WLAN:=0}"
   : "${RADIO_BT_SCO_MTU_CMD:=}"  "${RADIO_BT_SCO_ROUTE_CMD:=}"
   : "${RADIO_BT_UART:=/dev/ttymxc2}"
+  # Board facts radio_detect.sh writes only for a board that names them (absent on every CCPA).
+  : "${RADIO_AP_HT_CAPAB:=}"  "${RADIO_BT_HCI_BACKEND:=}"
   return 0
 }
 
@@ -428,7 +434,7 @@ do_wifi_ap_on() {
       # identifies the chip by its SDIO id, loads that chip's Wi-Fi driver (and, when the kernel
       # image carries its DT node, the Bluetooth one) and brings the interfaces up. Idempotent.
       log "backend=baseline -> radio up"
-      baseline_radio_up
+      baseline_radio_up wifi
       _n=0; while [ "$_n" -lt 100 ]; do wlan_iface >/dev/null 2>&1 && break; _n=$((_n+1)); sleep 0.1; done
       _i=$(wlan_iface 2>/dev/null) || {
         log "radio up made no wireless interface (an unsupported chip, or the driver failed: radio status)"
@@ -473,8 +479,9 @@ ap_layer_up() {  # $1 = wireless interface, $2 = backend name for the state file
   # RADIO_AP_SSID (AirPlay-only mode, /script/airplay_mode.sh: the HOST APP names the AP) replaces the
   # box identity for THIS bring-up only. It is never persisted, the Bluetooth name does not come from
   # it, and unset - every CarPlay path - the line is what it always was.
+  # RADIO_AP_HT_CAPAB: the board's per-band HT rule (radio_detect.sh board facts; empty on every CCPA).
   ONDEMAND_WIFI=1 RADIO_WLAN_IF="$_i" RADIO_BOX_NAME="${RADIO_AP_SSID:-$(box_name)}" \
-    sh /script/radio_ap_up.sh AP 2>&1
+    RADIO_AP_HT_CAPAB="$RADIO_AP_HT_CAPAB" sh /script/radio_ap_up.sh AP 2>&1
   _ap_rc=$?
   if [ "$_ap_rc" != 0 ]; then
     publish "$WLAN_STATE" "result=fail" "backend=$_be" "ap_iface=$_i" "detail=ap-helper-exit-$_ap_rc"
@@ -578,7 +585,7 @@ do_bt_on() {
       # firmware first (the IW416 combo image), `radio up` loads both, in its own order; the seam does
       # not need to know. Convergence is still OUR test: a real round-trip, strict to declare success.
       log "backend=baseline -> radio up"
-      baseline_radio_up
+      baseline_radio_up bt
       _d=""; _n=0
       while [ "$_n" -lt 30 ]; do
         _d=$(hci_dev 2>/dev/null) && bt_responsive "$_d" && break

@@ -21,7 +21,11 @@ How the box binaries are built, what they cost in flash/RAM, and how they are in
   - Copying single files into `/opt/ocbm` is a manual development step taken only with the owner's direct
     authorization, not an install or update: such a unit is INCOMPLETE and must not be distributed (the
     copies are lost at the next boot anyway).
-- `boards/c2air-v821b/README.md`: the C2Air (Allwinner V821, riscv32), a different box; shared Rust sources, own toolchain.
+- The C2Air (Allwinner V821B, riscv32), a different box on the same baseline structure: image
+  `baseline/build.sh BOARD=riscv-v821b`; the complete OCBM set `./build.sh --target riscv32` (carplayd with
+  default features, riscv32 libfdk-aac from `tools/build_fdk_aac_riscv32.sh`), packed by
+  `tools/ocbm_overlay.sh --target riscv32` (overlay region 0x430000 B) and written with `ocbm-overlay write`.
+  `boards/c2air-v821b/README.md`, `docs/boards/05_C2AIR_BASELINE.md`.
 - `docs/boards/00_PI_AAOS_PORT.md`: the Raspberry Pi / AAOS arm64 port of the box daemons.
 - Research repo `CPC200-CCPA_resources` (a separate checkout outside the repo; `custom/kernel_rootfs/`):
   baseline hardware test records, backups, handoff.

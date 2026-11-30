@@ -466,11 +466,11 @@ with no local encoder cannot use that fallback.
      `mic-uplink-eld` (both legs), linking the arm64 libfdk-aac from
      `boards/rpi4-aaos/tools/build_fdk_aac_arm64.sh` (`scratchpad/fdk/install-android-arm64`); only when that
      prefix is missing does it fall back to `--no-default-features` and warn that the mic uplink will be
-     silent. The C2Air (riscv32) build always uses `--no-default-features`, since no riscv32 fdk-aac prefix
-     exists (`mic-uplink-eld` is a compile-time feature of the carplayd binary, not an install choice: any
-     install on either board carries carplayd and every other part of the set, and a leg not built reports
-     unsupported at run time; it is never a reason to leave a part out. Pi 4 AAOS and C2Air install paths
-     refuse until a complete set exists for them). 16 kHz
+     silent. The C2Air (riscv32) build (`./build.sh --target riscv32`) builds carplayd with its default
+     features, linking the riscv32 libfdk-aac from `tools/build_fdk_aac_riscv32.sh` (`mic-uplink-eld` is a
+     compile-time feature of the carplayd binary, not an install choice: any install on any board carries
+     carplayd and every other part of the set, and a leg not built reports unsupported at run time; it is never
+     a reason to leave a part out. The Pi 4 AAOS install path refuses until a complete set exists for it). 16 kHz
      mono produces ASC `f8f03000`, byte-identical to the iPhone's own `speechRecognition` stream
      (`eld_16k_mono_asc_matches_iphone`).
 6. **One uplink at a time.** iOS re-SETUPs MainAudio each Siri turn; the newest instance's

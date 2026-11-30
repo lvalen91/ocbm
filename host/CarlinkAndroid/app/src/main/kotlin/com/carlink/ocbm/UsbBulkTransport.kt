@@ -21,8 +21,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * handshake (51/52/53) to perform — claim interface 0 and start moving bytes. All framing is OCBM's.
  *
  * The C2Air (Allwinner V821) OCBM product enumerates as 0x1f3a / 0xace2 with the same raw bulk pipe.
- * Its MUSB gadget loses bytes on large unpaced OUT transfers, so frames above [C2AIR_OUT_CHUNK] go
- * out as 511-byte packets with a [C2AIR_OUT_PACE_MS] gap, as `host/MacHost` and `ocbm-host` do.
+ * Its MUSB gadget used to flush OUT packets that arrived while no read was queued, so frames above
+ * [C2AIR_OUT_CHUNK] went out as 511-byte packets with a [C2AIR_OUT_PACE_MS] gap. The baseline kernel fixes
+ * it (baseline/riscv-v821b/kernel/patches-ours/0016); pacing stays available but is off.
  */
 class UsbBulkTransport(
     private val ctx: Context,
@@ -37,6 +38,7 @@ class UsbBulkTransport(
         /** Short packets (< 512-byte max packet) so each one is its own MUSB transfer. */
         const val C2AIR_OUT_CHUNK = 511
         const val C2AIR_OUT_PACE_MS = 20L
+        const val C2AIR_PACE_ENABLED = false
 
         /** The OCBM accessory identities this transport claims. */
         fun isOcbmAccessory(
@@ -50,6 +52,12 @@ class UsbBulkTransport(
             vendorId: Int,
             productId: Int,
         ): Boolean = vendorId == VID_C2AIR && productId == PID_C2AIR_OCBM
+
+        /** Off since the C2Air baseline kernel's musb fix (baseline/riscv-v821b/kernel/patches-ours/0016). */
+        fun shouldPaceC2Air(
+            vendorId: Int,
+            productId: Int,
+        ): Boolean = C2AIR_PACE_ENABLED && isC2Air(vendorId, productId)
 
         /** Length of the next OUT transfer. Paced only when the whole frame exceeds one short packet. */
         fun outChunkLen(
@@ -171,7 +179,7 @@ class UsbBulkTransport(
                 epIn = inEp
                 epOut = outEp
                 device = dev
-                paceC2Air = isC2Air(dev.vendorId, dev.productId)
+                paceC2Air = shouldPaceC2Air(dev.vendorId, dev.productId)
                 log.i(
                     "claimed interface ${itf.id} (class 0x%02x) IN=0x%02x OUT=0x%02x mps=%d"
                         .format(itf.interfaceClass, inEp.address, outEp.address, inEp.maxPacketSize),

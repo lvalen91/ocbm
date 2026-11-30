@@ -204,6 +204,62 @@ vht20_start() {
   return 1
 }
 
+# ---- per-band HT settings from the phy's own report (a board's opt-in) -----------------------------
+# RADIO_AP_HT_CAPAB=phy comes from the seam (radio_detect.sh, the board's /etc/baseline/radio.conf
+# AP_HT_CAPAB=phy: the C2Air). The band the configured channel lies in, as `iw phy` reports it for the
+# phy behind $IF, decides: ieee80211n=1 only where that band reports HT capabilities, and
+# ht_capab=[SHORT-GI-20] only where it reports "RX HT20 SGI". The width stays 20 MHz: no HT40, VHT or HE
+# here (the C2Air's wider modes are trials, docs/wireless/01_BT_AND_RADIO.md "C2Air radio tests"), and no
+# capability the phy does not report reaches hostapd, which refuses an ht_capab the driver lacks. The
+# channel is the host app's: one the band lists as disabled, no-IR or radar, or not at all, is reported
+# and left to hostapd, never replaced. Unset (every CCPA): this does nothing and the file is untouched.
+ap_ht_from_phy() {
+  [ "${RADIO_AP_HT_CAPAB:-}" = phy ] || return 0
+  _hphy=$(readlink -f "/sys/class/net/$IF/phy80211" 2>/dev/null); _hphy=${_hphy##*/}
+  if [ -z "$_hphy" ] || ! command -v iw >/dev/null 2>&1; then
+    echo "$L per-band HT: no phy or no iw for $IF - the HT settings stay as configured"; return 0
+  fi
+  if [ "$ch" -le 13 ]; then _hfreq=$((2407 + ch * 5))
+  elif [ "$ch" = 14 ]; then _hfreq=2484
+  else _hfreq=$((5000 + ch * 5)); fi
+  # One line for the band holding the channel: "<ht 0|1> <sgi20 0|1> <ok|disabled|no-ir|radar>".
+  # iw prints a frequency as "5180 MHz" or "5180.0 MHz" depending on its version: both are read.
+  _hband=$(LC_ALL=C iw phy "$_hphy" info 2>/dev/null | LC_ALL=C awk -v freq="$_hfreq" -v ch="$ch" '
+    function emit() { if (hit && !done) { print ht " " sgi " " st; done = 1 } }
+    $1 == "Band" { emit(); ht = 0; sgi = 0; hit = 0 }
+    $1 == "Capabilities:" { ht = 1 }
+    $1 == "RX" && $2 == "HT20" && $3 == "SGI" { sgi = 1 }
+    $1 == "*" && $3 == "MHz" && $4 == "[" ch "]" {
+      f = $2; sub(/\.0+$/, "", f)
+      if (f == freq) {
+        hit = 1; l = tolower($0); st = "ok"
+        if (l ~ /disabled/) st = "disabled"
+        else if (l ~ /no ir|passive scan/) st = "no-ir"
+        else if (l ~ /radar detection/) st = "radar"
+      }
+    }
+    END { emit() }')
+  _hn=""; _hs=""; _hst=""
+  read -r _hn _hs _hst <<EOF
+$_hband
+EOF
+  if [ -z "$_hn" ]; then
+    echo "$L per-band HT: channel $ch ($_hfreq MHz) is in no band $_hphy reports - the HT settings stay as configured"
+    return 0
+  fi
+  [ "$_hst" = ok ] || echo "$L per-band HT: channel $ch on $_hphy is $_hst (iw phy) - hostapd may refuse it"
+  _hcap=""; [ "$_hs" = 1 ] && _hcap="[SHORT-GI-20]"
+  if ( umask 077; {
+         grep -vE '^(ieee80211n|ht_capab)=' /etc/hostapd.conf
+         echo "ieee80211n=$_hn"
+         if [ -n "$_hcap" ]; then echo "ht_capab=$_hcap"; fi
+       } > /etc/hostapd.conf.ht ); then
+    cat /etc/hostapd.conf.ht > /etc/hostapd.conf
+  fi
+  rm -f /etc/hostapd.conf.ht
+  echo "$L per-band HT: $IF ($_hphy) channel $ch: ieee80211n=$_hn${_hcap:+ ht_capab=$_hcap} (iw phy)"
+}
+
 IF=${RADIO_WLAN_IF:-wlan0}
 [ -e "/sys/class/net/$IF" ] || { echo "$L interface $IF does not exist - the driver must be up first"; exit 1; }
 # AND IT MUST ACTUALLY BE A WIRELESS INTERFACE. Existence alone is not enough: this script
@@ -314,6 +370,7 @@ if grep -q '^interface=' /etc/hostapd.conf; then
 else
   sed -i "1i interface=$IF" /etc/hostapd.conf
 fi
+ap_ht_from_phy
 
 # ---- AP address -------------------------------------------------------------------------------
 # HARD RULE: never 192.168.50.x. That is the NCM management subnet; colliding with it takes out

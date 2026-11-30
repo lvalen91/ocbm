@@ -121,8 +121,9 @@ final class USBTransport: @unchecked Sendable {
     // long enough for the box to declare the host GONE (the root of the lost-command chain, audit C1).
     private static let rawWriteNoDataTimeoutMs: UInt32 = 500
     private static let rawWriteCompletionTimeoutMs: UInt32 = 1500
-    // C2Air V821 lost bytes on unpaced large FunctionFS/MUSB transfers. Short packets
-    // with this gap delivered the complete OCBM frame on hardware.
+    // C2Air V821: its musb gadget flushed OUT packets that arrived while no FunctionFS read was
+    // queued, so large frames lost bytes and were sent as paced short packets. The baseline kernel
+    // fixes it (baseline/riscv-v821b/kernel/patches-ours/0016); pacing is off unless OCBM_C2AIR_PACE=1.
     private static let c2airOutChunkBytes = 511
     private static let c2airOutPace: TimeInterval = 0.020
 
@@ -138,6 +139,7 @@ final class USBTransport: @unchecked Sendable {
         _ = deviceRef.pointee.pointee.GetDeviceVendor(deviceRef, &vendor)
         _ = deviceRef.pointee.pointee.GetDeviceProduct(deviceRef, &product)
         self.paceC2AirOut = vendor == 0x1f3a && product == 0xace2
+            && ProcessInfo.processInfo.environment["OCBM_C2AIR_PACE"] == "1"
     }
 
     deinit {

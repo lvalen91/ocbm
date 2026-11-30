@@ -19,11 +19,55 @@ export PATH="$HOME/.cargo/bin:$PATH"
 # no debugger anywhere. Keep the messages; take the 15%.
 #
 # Requires nightly + the `rust-src` component (`rustup component add rust-src --toolchain
-# nightly`). The riscv32 C2Air port has built this way since it existed
-# (boards/c2air-v821b/tools/c2air_ocbm_install.sh:161) — this brings the CCPA box target into line with it.
+# nightly`). The riscv32 C2Air target needs it (below); the armv7 CCPA target uses the same toolchain.
 # The host binaries below (ocbm-host, mfi-probe) stay on stable: they are not size-constrained.
 BOX_CARGO="rustup run nightly cargo"
 BOX_STD="-Z build-std=std,panic_abort"
+
+# --target armv7 (default; the CCPA set, everything below) | riscv32 (the C2Air set: Allwinner V821,
+# rv32imafdc / ilp32d, riscv32gc-unknown-linux-musl). Each builds the COMPLETE set,
+# baseline/common/shared/ocbm-set, for its arch; tools/ocbm_overlay.sh --target packs the same choice.
+BUILD_TARGET=armv7
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --target) [ $# -ge 2 ] || { echo "--target needs armv7|riscv32" >&2; exit 2; }; BUILD_TARGET="$2"; shift 2 ;;
+    *) echo "unknown argument: $1 (usage: ./build.sh [--target armv7|riscv32])" >&2; exit 2 ;;
+  esac
+done
+case "$BUILD_TARGET" in
+  armv7) ;;
+  riscv32)
+    # riscv32gc-unknown-linux-musl is Tier 3 (no prebuilt std), so -Z build-std is required here, not just a size
+    # lever. Plain cargo + zig as linker/CC; the
+    # time64 cfg this target needs is in .cargo/config.toml. carplayd links a riscv32 libfdk-aac from
+    # tools/build_fdk_aac_riscv32.sh (default prefix under $OCBM_CACHE, outside the tree). No SKIP_CARPLAYD here:
+    # a riscv32 build without carplayd is not the set.
+    RV=riscv32gc-unknown-linux-musl
+    RVOUT="target/$RV/release"
+    mkdir -p "target/$RV"
+    RVCC="$PWD/target/$RV/zigcc"
+    printf '#!/bin/sh\nexec zig cc -target riscv32-linux-musl -Wno-unused-command-line-argument -Wno-ignored-optimization-argument "$@"\n' > "$RVCC"
+    chmod +x "$RVCC"
+    export CARGO_TARGET_RISCV32GC_UNKNOWN_LINUX_MUSL_LINKER="$RVCC"
+    export CC_riscv32gc_unknown_linux_musl="$RVCC -fno-sanitize=all" AR_riscv32gc_unknown_linux_musl="zig ar"
+    RVFDK="${FDK_AAC_PREFIX:-${OCBM_CACHE:-${TMPDIR:-/tmp}/ocbm-cache}/fdk-aac/riscv32-linux-musl}"
+    [ -f "$RVFDK/lib/libfdk-aac.a" ] || {
+      echo "error  carplayd: no riscv32 fdk-aac at $RVFDK; run tools/build_fdk_aac_riscv32.sh or set FDK_AAC_PREFIX" >&2; exit 1; }
+    for p in ocbmd iap2d btd aa-bridge airplayd; do
+      $BOX_CARGO build $BOX_STD --target $RV --release -p $p
+    done
+    FDK_AAC_PREFIX="$RVFDK" $BOX_CARGO build $BOX_STD --target $RV --release -p carplayd
+    zig cc -target riscv32-linux-musl -static -Os -s -o "$RVOUT/iap_role_switch" boards/ccpa-imx6ul/tools/iap_role_switch.c
+    # Check against the set itself, so a bin added to ocbm-set but not built above fails here, not at install.
+    for p in $(awk '$1 == "bin" { print $2 }' baseline/common/shared/ocbm-set); do
+      [ -f "$RVOUT/$p" ] || { echo "error  $RVOUT/$p missing: ocbm-set lists it, this riscv32 build does not make it" >&2; exit 1; }
+      file "$RVOUT/$p" | grep -q 'UCB RISC-V.*double-float ABI.*static' || {
+        echo "error  $RVOUT/$p is not a static riscv32 ilp32d binary: $(file -b "$RVOUT/$p")" >&2; exit 1; }
+      echo "built  $RVOUT/$p  ($(wc -c < "$RVOUT/$p") bytes, riscv32 static)"
+    done
+    exit 0 ;;
+  *) echo "unknown --target '$BUILD_TARGET' (armv7|riscv32)" >&2; exit 2 ;;
+esac
 
 $BOX_CARGO zigbuild $BOX_STD --target armv7-unknown-linux-musleabihf --release -p ocbmd
 echo "built  target/armv7-unknown-linux-musleabihf/release/ocbmd  ($(wc -c < target/armv7-unknown-linux-musleabihf/release/ocbmd) bytes, armv7 static)"

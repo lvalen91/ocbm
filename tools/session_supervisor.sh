@@ -1073,6 +1073,15 @@ wireless_up() {
       done
     fi
     projection_config_ready || exit 0
+    # The HCI control backend for the advertiser, as the radio seam resolved it for this unit:
+    # radio_detect.sh writes RADIO_BT_HCI_BACKEND (the board fact, or native where no hciconfig exists)
+    # only when the unit needs another than the default, and bt_on above refreshed that descriptor. Absent
+    # (every CCPA): nothing is exported and the inherited environment is what it always was.
+    hci_backend=$(sed -n "s/^RADIO_BT_HCI_BACKEND=\([a-z]*\)$/\1/p" /tmp/radio_caps 2>/dev/null | tail -n 1)
+    if [ -n "$hci_backend" ]; then
+      export BT_HCI_BACKEND="$hci_backend"
+      echo "[sup] BT_HCI_BACKEND=$hci_backend (radio seam board fact)" >>/tmp/box.log
+    fi
     : > /tmp/carplayd_wl.log
     # S5: O_APPEND (>>), not >. The in-place tail-truncate in bound_logs (~:551-555) relies on
     # the writer fd being O_APPEND so writes after truncation land at the new end-of-file; a

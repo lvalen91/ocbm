@@ -79,8 +79,8 @@ impl Link {
         if !self.pace_c2air_out || frame.len() <= C2AIR_OUT_CHUNK {
             return self.h.write_bulk(self.ep_out, frame, WRITE_TIMEOUT);
         }
-        // On C2Air/MUSB, an unpaced large transfer lost bytes. These short packets and
-        // gaps delivered the whole frame on hardware, keeping its single OCBM header.
+        // C2Air on a kernel without the musb OUT fix: an unpaced large transfer lost bytes. These
+        // short packets and gaps delivered the whole frame, keeping its single OCBM header.
         write_c2air_frame(
             frame,
             |chunk| self.h.write_bulk(self.ep_out, chunk, WRITE_TIMEOUT),
@@ -165,9 +165,12 @@ fn open(vid: u16, pid: u16) -> Link {
         }
     }
 
-    let pace_c2air_out = dev
-        .device_descriptor()
-        .is_ok_and(|d| d.vendor_id() == 0x1f3a && d.product_id() == 0xace2);
+    // Off since the C2Air baseline kernel's musb OUT fix (baseline/riscv-v821b/kernel/patches-ours/0016);
+    // OCBM_C2AIR_PACE=1 restores the paced 511-byte writes for a C2Air on an older kernel.
+    let pace_c2air_out = std::env::var("OCBM_C2AIR_PACE").is_ok_and(|v| v == "1")
+        && dev
+            .device_descriptor()
+            .is_ok_and(|d| d.vendor_id() == 0x1f3a && d.product_id() == 0xace2);
     let h = dev.open().unwrap_or_else(|e| {
         eprintln!("open: {}", e);
         std::process::exit(1);

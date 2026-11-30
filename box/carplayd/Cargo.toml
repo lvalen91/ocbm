@@ -42,14 +42,14 @@ libc = "0.2"
 mdns-sd = "0.11"
 
 # `mic-uplink-eld` statically links a cross-built libfdk-aac, so it needs FDK_AAC_PREFIX for the
-# SAME ABI. Prefixes exist for armv7 (the box), `install-android-x86_64`, and `install-android-arm64`
-# (built by boards/rpi4-aaos/tools/build_fdk_aac_arm64.sh).
+# SAME ABI. Prefixes exist for armv7 (the box), `install-android-x86_64`, `install-android-arm64`
+# (built by boards/rpi4-aaos/tools/build_fdk_aac_arm64.sh) and riscv32 musl (tools/build_fdk_aac_riscv32.sh).
 #
 # DEFAULT-ON, so the CCPA build is byte-for-byte unaffected and `build.sh` needs no change. The Pi
 # build (boards/rpi4-aaos/tools/build_pi_binaries.sh) enables it when the arm64 prefix is present and
-# falls back to `--no-default-features` only when it is missing. The C2Air (riscv32) build always uses
-# `--no-default-features`: no riscv32 prefix exists. Opting out costs only the wireless AAC-ELD mic
-# uplink — the wired PCM uplink leg (`receiver/mic-uplink`) stays compiled in either way.
+# falls back to `--no-default-features` only when it is missing. The C2Air set (`./build.sh --target
+# riscv32`) builds it with default features and refuses without the riscv32 prefix. Opting out costs only
+# the wireless AAC-ELD mic uplink — the wired PCM uplink leg (`receiver/mic-uplink`) stays compiled in either way.
 [features]
 default = ["mic-uplink-eld"]
 mic-uplink-eld = ["receiver/mic-uplink-eld"]

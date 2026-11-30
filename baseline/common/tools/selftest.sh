@@ -41,9 +41,10 @@ for t in hexdump dd sha256sum truncate; do
 done
 
 SCRIPTS=$(cd "$HERE" && for f in build.sh common/recipes/userspace.sh common/shared/* common/rootfs/init \
-    common/rootfs/etc/init.d/rcS common/rootfs/etc/profile common/rootfs/usr/sbin/* arm-imx6ul/initramfs/* \
-    arm-imx6ul/rootfs/etc/baseline/board-rcS.sh arm-imx6ul/rootfs/etc/baseline/udhcpc.sh \
-    arm-imx6ul/rootfs/lib/baseline/radio-lib.sh arm-imx6ul/rootfs/usr/sbin/* arm-imx6ul/board.env \
+    common/rootfs/etc/init.d/rcS common/rootfs/etc/profile common/rootfs/usr/sbin/* common/initramfs/* arm-imx6ul/initramfs/* \
+    riscv-v821b/recovery/* riscv-v821b/board.env \
+    arm-imx6ul/rootfs/etc/baseline/board-rcS.sh common/rootfs/etc/baseline/udhcpc.sh riscv-v821b/rootfs/usr/sbin/* riscv-v821b/rootfs/etc/baseline/* \
+    common/rootfs/lib/baseline/radio-lib.sh arm-imx6ul/rootfs/usr/sbin/* arm-imx6ul/board.env \
     common/usb-ids.conf common/ncm.conf common/versions.env common/tools/selftest.sh; do
     [ -f "$f" ] && [ ! -L "$f" ] && echo "$f"; done)
 
@@ -154,9 +155,9 @@ case "${MFI_SOURCE:-}" in
     *) fail "board.env MFI_SOURCE is a known value" "got '${MFI_SOURCE:-}'" ;;
 esac
 # The helpers source fixed paths on the unit; the copies here point them into $F.
-for f in flash-kernel flash-rootfs flash-lib.sh; do
+for f in arm-imx6ul/initramfs/flash-kernel common/initramfs/flash-rootfs common/initramfs/flash-lib.sh; do
     sed -e "s|/lib/baseline/|$F/lib/|g" -e "s|/etc/baseline/|$F/etc/|g" -e "s|/run/flash-|$F/run/flash-|g" \
-        "$HERE/arm-imx6ul/initramfs/$f" > "$F/lib/$f"
+        "$HERE/$f" > "$F/lib/${f##*/}"
 done
 cp "$HERE/common/shared/mtd.sh" "$F/lib/mtd.sh"
 cp "$HERE/arm-imx6ul/board.env" "$F/etc/board.env"
@@ -249,10 +250,11 @@ echo "8. radio helpers against stand-ins (B10 module order, B11 wording, B15 wif
 R=$W/radio
 rm -rf "$R"
 A=$HERE/arm-imx6ul/rootfs
+C=$HERE/common/rootfs
 mkdir -p "$R/bin" "$R/lib" "$R/etc" "$R/mod" "$R/run" "$R/sys0/class/net/usb0" "$R/sys/class/net/usb0" \
     "$R/sys/class/net/mlan0/phy80211" "$R/sys/class/regulator/regulator.1" "$R/sys/bus/sdio/devices/mmc0:0001:1" \
     "$R/sys/bus/platform/drivers/sdhci-esdhc-imx/2190000.mmc" "$R/sys/class/bluetooth"
-cp "$A/lib/baseline/radio-lib.sh" "$R/lib/"
+cp "$C/lib/baseline/radio-lib.sh" "$R/lib/"
 cp "$HERE/arm-imx6ul/board.env" "$R/etc/board.env"
 for d in sys sys0; do printf '0x1003\n' > "$R/$d/class/net/usb0/flags"; echo up > "$R/$d/class/net/usb0/operstate"; echo 1 > "$R/$d/class/net/usb0/carrier"; done
 printf '0x1003\n' > "$R/sys/class/net/mlan0/flags"
@@ -408,8 +410,9 @@ EOF
 printf '#!/bin/sh\necho "hci0: UP, bdaddr aa:bb:cc:dd:ee:ff, acl_mtu 1021:8, cmd_tx 1 evt_rx 1"\n' > "$R/bin/hciup"
 printf '#!/bin/sh\nexit 0\n' > "$R/bin/usleep"
 chmod 0755 "$R/bin/"*
-for s in radio wifi-connect wifi-scan bt-scan; do cp "$A/usr/sbin/$s" "$R/$s"; done
-cp "$A/etc/baseline/udhcpc.sh" "$R/udhcpc.sh"
+cp "$A/usr/sbin/radio" "$R/radio"
+for s in wifi-connect wifi-scan bt-scan; do cp "$C/usr/sbin/$s" "$R/$s"; done
+cp "$C/etc/baseline/udhcpc.sh" "$R/udhcpc.sh"
 : > "$R/proc_modules"
 : > "$R/unknown.log"
 : > "$R/order.log"
@@ -502,7 +505,7 @@ rx wifi-connect --stop; rc=$?
 if [ "$rc" = 0 ] && has "mlan0: stopped wpa_supplicant" && has "mlan0: stopped udhcpc" && [ ! -e "$C" ] \
    && [ -z "$(ls "$R/run/"*.pid 2>/dev/null)" ]; then pass "B15 wifi-connect --stop: both daemons stopped, config gone"
 else fail "B15 --stop (exit $rc)" "$(cat "$W/rx.out")"; fi
-bad=$(grep -v '^[[:space:]]*#' "$A/usr/sbin/wifi-connect" "$A/etc/baseline/udhcpc.sh" | grep -E '/dev/mtd|flashcp|flash_erase|nandwrite|persist|> */etc' || true)
+bad=$(grep -v '^[[:space:]]*#' "$C/usr/sbin/wifi-connect" "$C/etc/baseline/udhcpc.sh" | grep -E '/dev/mtd|flashcp|flash_erase|nandwrite|persist|> */etc' || true)
 [ -z "$bad" ] && pass "B15 wifi-connect / udhcpc.sh never touch flash or /etc" || fail "B15 flash/etc write" "$bad"
 # B16 wifi-scan
 RXS=$R/sys0

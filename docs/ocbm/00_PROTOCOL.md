@@ -8,9 +8,8 @@ MFi-version agnostic: `CH_MFI` relays the chip's own frames and the envelope fix
 signature size. The C2Air (Allwinner V821B) is a different box whose chip differs (DeviceVersion
 0x07, 64-byte ECDSA signature). OCBM ran on the C2Air's mainline product boot with hand-staged parts, an
 incomplete install (macOS validation; the 2026-11-28 microphone trial below), and earlier ran on a stock-firmware-based image (2026-08-17), both
-recorded in `boards/c2air-v821b/README.md`. It no longer runs there: the C2Air's install and run paths refuse
-until it has the complete OCBM set (Rule #1), and `c2air_product_ocbm.sh` refusing makes product boot
-fall back to NCM maintenance.
+recorded in `docs/boards/05_C2AIR_BASELINE.md`. Since 2026-11-30 the C2Air runs the baseline structure with the
+complete OCBM set (riscv32 overlay), like the CCPA (`docs/boards/05_C2AIR_BASELINE.md`).
 
 **USB identity.** The box exposes one USB function toward the host at a time: OCBM or NCM, never
 both. OCBM enumerates as `1314:2d00`; NCM (stock firmware and the NCM maintenance mode) enumerates

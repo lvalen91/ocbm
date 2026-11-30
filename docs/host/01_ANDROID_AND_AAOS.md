@@ -33,7 +33,7 @@ The Android projection app and the AAOS integration points.
 | `1f3a:ace2` | C2Air (Allwinner V821, AIC8800D80 radio, MFi 3.x): macOS table, Android `KnownDevices`, `usb_device_filter.xml` |
 | `1f3a:ace3` | C2Air GM admission primer (next section); no host app claims it |
 
-The Android transport paces C2Air OUT writes like MacHost (511-byte packets, 20 ms gap).
+The Android transport sends C2Air OUT writes unpaced, like MacHost, since the C2Air kernel's musb fix (`baseline/riscv-v821b/kernel/patches-ours/0016`).
 
 ## GM AAOS 14 USB admission gate (VCU / VCUUM-470.3) and the MTP primer
 

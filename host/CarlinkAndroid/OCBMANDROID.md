@@ -24,7 +24,7 @@ Intel, AAOS 12L / API 32). The app claims the CPC200-CCPA over **OCBM**.
 
 **C2Air and GM AAOS 14 (2026-11-29).**
 
-- The app claims the C2Air (`1f3a:ace2`; OUT writes paced in 511-byte packets) and ran wireless
+- The app claims the C2Air (`1f3a:ace2`; OUT writes unpaced since the C2Air kernel's musb fix) and ran wireless
   CarPlay in the GM VCUUM-470.3 realk VM (`BUILD=470 PROFILE=silverado_ev`; C2Air passed through by
   `run/boot.sh`).
 - Rule #1: the C2Air's OCBM install paths refuse until it has the complete OCBM set

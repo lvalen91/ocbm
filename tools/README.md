@@ -9,6 +9,7 @@ lines `session_supervisor.sh`, `projection_up.sh`, `phone_reset.sh`, `peer_store
 | File | What it does |
 |---|---|
 | `ncm_base_install.sh` | take an NCM-capable CPC200-CCPA to the owned NCM base over the NCM link: preflight → backup → owned boot path → cold test → strip the Carlinkit stack → audit. Chipset-safe: the install lists never carry another chip's bring-up (the IW416-only `wlan_on`/`bt_on`/`attach_bluetooth`/`start_bluetooth_wifi` are never pushed), and `is_radio()` re-checks every candidate immediately before deleting it, printing `SKIP (WLAN/BT guard)`, so no unit gets the wrong radio support or loses its own (see `../docs/wireless/01_BT_AND_RADIO.md`). The base is not an OCBM install; OCBM is installed on it next, as the complete set, with `ocbm_install.sh`. The base carries the three radio seam scripts (`radio_detect.sh`, `radio_hal.sh`, `radio_ap_up.sh`, also part of that set; the only owner-approved exception), so a unit left at the base is **INCOMPLETE and must not be distributed**. |
+| `build_fdk_aac_riscv32.sh` | cross-build the pinned, sha256-checked libfdk-aac 2.0.3 for riscv32 musl (zig) into `$OCBM_CACHE/fdk-aac/riscv32-linux-musl`, the prefix `../build.sh --target riscv32` links carplayd's AAC-ELD mic uplink against. Never downloads; reads the release tarball from `FDK_AAC_TARBALL`, `$OCBM_CACHE/src/` or `scratchpad/fdk/`. |
 | `audit_scripts.sh` | run on the box: `sh -n` syntax-check every script + scan for dead references to removed components + dangling file refs. |
 | `uart_beacon.sh` | run on the box: emit a low-churn 1 Hz marker on `/dev/ttymxc0` to find the UART TX pad (watch the counters in `/proc/tty/driver/IMX-uart`). |
 | `cold_start2.sh` | run on the box: phone-side wired-CarPlay cold start. Polls for an iPhone replug, issues Apple's standard `0x51` host-role USB control request (`../boards/ccpa-imx6ul/tools/iap_role_switch.armv7`) so the iPhone enters accessory host mode, presents the `iap2,ncm` gadget, and runs `iap2d` through iAP2 auth + identify. Requires a unit with the complete OCBM set installed (`ocbm_install.sh`); it runs the installed `/usr/sbin/iap2d` + `/usr/bin/iap_role_switch` by default (`IAP2D`/`TRIGGER` override the paths). Pointing them at hand-copied binaries is a manual development step, only with the owner's direct authorization, and a unit with hand-copied parts is **INCOMPLETE and must not be distributed**. **Do not run any host CH_MFI/`ocbm-host mfi` traffic during the sign window** (I2C contention drops the iPhone mid-auth). See [`../docs/carplay/07_PHONE_SIDE.md`](../docs/carplay/07_PHONE_SIDE.md) and HANDOFF "RESUME HERE". |
@@ -20,7 +21,8 @@ lines `session_supervisor.sh`, `projection_up.sh`, `phone_reset.sh`, `peer_store
 
 ## Installing or updating OCBM on a box
 
-1. Cross-build with **`../build.sh`**. It exits 1 without an fdk-aac prefix: set `FDK_AAC_PREFIX`, or
+1. Cross-build with **`../build.sh`** (C2Air: `../build.sh --target riscv32`, after `build_fdk_aac_riscv32.sh`;
+   pack with `ocbm_overlay.sh --target riscv32`). It exits 1 without an fdk-aac prefix: set `FDK_AAC_PREFIX`, or
    `SKIP_CARPLAYD=1` to build all but carplayd. A build without carplayd is not a complete set and must not
    be installed. Never use a bare `cargo zigbuild`: Homebrew's `rustc` shadows rustup's and has no armv7-musl
    std, and carplayd's eld-codec needs the `CC`/`AR` zig pair `build.sh` sets.

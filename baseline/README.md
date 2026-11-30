@@ -9,6 +9,14 @@ daemon, no web UI. Built on the LIVI Link recipe
 (https://github.com/f-io/LIVI, GPL-3.0-or-later; read at version 9.5.0, later upstream versions exist),
 changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/f-io/LIVI)
 
+**Boards.** `build.sh BOARD=<dir>`: `arm-imx6ul` (CCPA, the default; everything below unless marked) and
+`riscv-v821b` (C2Air, Allwinner V821B riscv32). Both share `common/` (recovery `initramfs/`, rootfs skeleton and
+helpers, `shared/`, recipes, the one kernel pin in `versions.env`, Linux 7.2.15) and the CCPA's MTD names and
+numbers. C2Air status (2026-11-30): runs this structure with the complete OCBM set (kernel build id `8ce7cf86e833`
+with the musb OUT fix `patches-ours/0016`, rootfs `c2air-baseline nousb`, no USB host port so `RECOVERY_USB=0`);
+wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/README.md`,
+`../docs/boards/05_C2AIR_BASELINE.md`.
+
 **Status (revisions 1-10).**
 - **Revision 1 (commit `333b5a4`) ran on hardware.** Observed in-session, 2026-10-20: its kernel (`default`
   variant of that revision, no USB) was staged for the IW416 bench unit and flashed: `flashcp` rc=0
@@ -431,7 +439,7 @@ wireless interface up (driver names: `mlan0` on mwifiex, `wlan0` on rtw88; enume
 round trips); prints what it did. `radio down` stops `wifi-connect`'s daemons, reverses the rest, prints the `reg_wlan` state (it does not
 check it) and fails if an SDIO card is still present. Unknown chip: reported, nothing loaded (the module stays powered until `radio down`).
 Every module is loaded after the modules it depends on, read from the kernel's own `modules.dep`, each with
-`insmod` (`arm-imx6ul/rootfs/lib/baseline/radio-lib.sh` `mod_load`), never with BusyBox `modprobe` (B10, §1).
+`insmod` (`common/rootfs/lib/baseline/radio-lib.sh` `mod_load`), never with BusyBox `modprobe` (B10, §1).
 `radio up` and `radio status` describe a wireless interface the same way (B11): administrative state
 (IFF_UP), carrier, operstate, e.g. `mlan0: administratively up, no carrier (operstate down)`, which is the
 state until `wifi-connect` joins a network; `radio status` adds the association (`iw dev <if> link`) and
@@ -736,7 +744,9 @@ baseline/
   LICENSE                  GPL-3.0 text (the licence of baseline/ as a whole)
   COPYING-GPL-2.0          GPL-2.0 text (dts/ and the patch diff bodies)
   build.sh                 POSIX sh; --dry-run prints every step; real builds on Linux only
-  common/                  shared with the C2Air baseline
+  keys/ocbm-bench-dev.pub  the public bench SSH key, default AUTHORIZED_KEYS (rootfs + recovery); keys/README.md
+  common/                  shared by both boards
+    initramfs/             recovery: init, reboot, flash-lib.sh, flash-rootfs, usb-update (flash-kernel is per board)
     versions.env           version + sha256 pins (where each came from)
     usb-ids.conf ncm.conf  USB identity, NCM addressing
     busybox/full.fragment  rootfs BusyBox: defconfig + these
@@ -749,9 +759,11 @@ baseline/
     recipes/userspace.sh   musl, BusyBox x2, dropbear, sftp-server, flash_erase, hciup, ocbm-accessory, exfatprogs; radio
                            tools: libnl, iw, wpa_supplicant, ncurses, readline, BlueZ btmgmt/hciconfig/hcitool
     shared/                used by recovery AND rootfs: net-up net-down ocbm-identity ocbm-banner mtd.sh
-                           usb-mount ssh-up persist; usb-primer (rootfs, and the C2Air product root)
+                           usb-mount ssh-up persist; usb-primer (rootfs)
     rootfs/                skeleton: init, etc/{inittab,init.d/rcS,profile,passwd,group,shells,hostname,
-                           mdev.conf}, usr/sbin/{passwd,led,reboot-recovery,usb-mode,ocbm-overlay}
+                           mdev.conf}, etc/baseline/udhcpc.sh (udhcpc event script for wifi-connect),
+                           lib/baseline/radio-lib.sh (shared by the radio scripts: interfaces, wording, mod_load),
+                           usr/sbin/{passwd,led,reboot-recovery,usb-mode,ocbm-overlay,wifi-connect,wifi-scan,bt-scan}
     tools/serve_once.py    host: one-shot raw TCP file server for the helpers' host:port pulls
     tools/selftest.sh      host: regression checks (syntax, dropbear options, usb-mount plans,
                            flash helpers on stand-in MTDs, password hash, stage_kernel self-test, radio
@@ -770,12 +782,12 @@ baseline/
     dts/                   imx6ull-ccpa-baseline.dts, imx6ull-ccpa-usbhost.dtsi, radio-*.dtsi,
                            stock-usb-reference.dtsi (not built)
     patches/0001-0004      LIVI's board patches, unchanged
-    initramfs/             init, reboot, flash-lib.sh, flash-rootfs, flash-kernel, usb-update
+    initramfs/flash-kernel staged kernel write (recovery)
     rootfs/etc/baseline/board-rcS.sh   LED hooks
-    rootfs/etc/baseline/udhcpc.sh      udhcpc event script for wifi-connect (Wi-Fi interface only, RAM)
-    rootfs/lib/baseline/radio-lib.sh   shared by the radio scripts: interfaces, wording, mod_load
-    rootfs/usr/sbin/       radio (+ radio-up, radio-down links), mfi-probe, wifi-connect, wifi-scan, bt-scan
+    rootfs/usr/sbin/       radio (+ radio-up, radio-down links), mfi-probe
     tools/stage_kernel.py  host: kernel partition image for one unit + dry-run report + --self-test
+  riscv-v821b/             C2Air only: board.env, dts/, kernel/build.sh (board kernel builder), recovery/flash-kernel,
+                           rootfs/ (radio, radio-id, radio.conf), src/bt-attach.c; riscv-v821b/README.md
 ```
 
 ---

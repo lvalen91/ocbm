@@ -60,6 +60,8 @@ case "$SDIO_DEV" in
   "")     CHIP=no_sdio_radio ;;
   *)      CHIP=unknown ;;
 esac
+# The C2Air's part (not a CCPA one), by vendor AND device: its device ids are too short to stand alone.
+case "$SDIO_VEN:$SDIO_DEV" in 0xc8a1:0x0082|0xc8a1:0x0182) CHIP=aicsemi_aic8800d80 ;; esac
 
 # ---- 2. the unit's own support set ---------------------------------------------------------
 # Exactly one firmware tree ships per unit, so its name identifies the vendor without a table.
@@ -95,6 +97,9 @@ BT_PRELOAD=""
 #            SDIO id and loads that chip's drivers from the rootfs's module tree, so the seam calls it and
 #            names no chip itself. Checked FIRST: on the baseline /script is the OCBM overlay, which never
 #            carries the owned scripts, but a stray copy must not route a mainline kernel to 3.14 modules.
+#            The same backend on every baseline board: the CCPA's radio (baseline/arm-imx6ul/rootfs/usr/sbin)
+#            and the C2Air's (baseline/riscv-v821b/rootfs/usr/sbin) share one command line, `radio up
+#            [wifi|bt|both]`, and each keeps its own chip and board knowledge in its own board directory.
 BACKEND=none
 if [ -f /etc/baseline-release ] && [ -x /usr/sbin/radio ]; then
   BACKEND=baseline
@@ -263,6 +268,28 @@ BT_MAC=""
 # Mainline kernels have no sysfs `address`; ocbmd's Bluetooth probe writes /tmp/bt_bdaddr instead.
 [ -n "$HCI_DEV" ] && BT_MAC=$(cat "/sys/class/bluetooth/$HCI_DEV/address" /tmp/bt_bdaddr 2>/dev/null | head -n 1)
 
+# ---- 5b. board facts: what only the board knows ----------------------------------------------
+# No sysfs node and no capability report says which UART carries the BT core when no DT serdev node
+# describes it, or which HCI control backend was verified for btd on a board. A baseline rootfs that
+# needs to say so carries /etc/baseline/radio.conf (the C2Air: baseline/riscv-v821b/rootfs/etc/baseline/
+# radio.conf). It is read as TEXT, one KEY=VALUE per line, and only a value of plain characters is taken:
+# never sourced, so nothing in it can run here or reach the descriptor as shell syntax (§6d). A unit
+# without the file (every CCPA) keeps every default below, and its descriptor is byte-for-byte unchanged:
+# the two keys that exist only for such a board are written only when they have a value.
+BOARD_RADIO=${RADIO_BOARD_CONF:-/etc/baseline/radio.conf}
+board_fact() {
+  sed -n "s/^$1=\([A-Za-z0-9_./:+-]*\).*/\1/p" "$BOARD_RADIO" 2>/dev/null | tail -n 1
+}
+BT_UART=$(board_fact BT_UART)
+: "${BT_UART:=/dev/ttymxc2}"
+# btd's HCI control backend (crates/bt-common/src/hci.rs; unset = its default, which shells out to
+# hciconfig). The board's verified choice if it names one; otherwise native where there is no hciconfig,
+# because the default cannot work there. Every CCPA image carries hciconfig: nothing is written for it.
+BT_HCI_BACKEND=$(board_fact BT_HCI_BACKEND)
+[ -n "$BT_HCI_BACKEND" ] || command -v hciconfig >/dev/null 2>&1 || BT_HCI_BACKEND=native
+# radio_ap_up.sh: "phy" = derive the AP's per-band HT settings from `iw phy` (see there).
+AP_HT_CAPAB=$(board_fact AP_HT_CAPAB)
+
 # ---- 6. emit ------------------------------------------------------------------------------
 # Written via tmp+mv so a reader can never see a half-file. Consumers MUST treat a missing or
 # malformed descriptor as "absent" and fall back to their compiled defaults, never crash on it.
@@ -276,7 +303,7 @@ BT_MAC=""
   echo "RADIO_KO_TARBALL=$KO_TARBALL"
   echo "RADIO_BT_ATTACH=$BT_ATTACH"
   echo "RADIO_BT_PRELOAD=$BT_PRELOAD"
-  echo "RADIO_BT_UART=/dev/ttymxc2"
+  echo "RADIO_BT_UART=$BT_UART"
   echo "RADIO_BACKEND=$BACKEND"
   echo "RADIO_WLAN_MODULES=\"$WLAN_MODS\""
   echo "RADIO_BT_LDISC_KO=$BT_LDISC"
@@ -291,6 +318,8 @@ BT_MAC=""
   echo "RADIO_WLAN_MAC=$WLAN_MAC"
   echo "RADIO_HCI_DEV=$HCI_DEV"
   echo "RADIO_BT_MAC=$BT_MAC"
+  [ -z "$BT_HCI_BACKEND" ] || echo "RADIO_BT_HCI_BACKEND=$BT_HCI_BACKEND"
+  [ -z "$AP_HT_CAPAB" ] || echo "RADIO_AP_HT_CAPAB=$AP_HT_CAPAB"
   echo "RADIO_DETECTED_AT=$(cut -d. -f1 /proc/uptime 2>/dev/null)"
 } > "$OUT.new" 2>/dev/null && mv "$OUT.new" "$OUT"
 

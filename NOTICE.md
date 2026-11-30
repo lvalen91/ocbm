@@ -68,6 +68,37 @@ Following LIVI's structure or values only (no LIVI text taken; these carry no at
 
 The rest of `baseline/` is original work, licensed with the directory under GPL-3.0-or-later.
 
+### C2Air (`baseline/riscv-v821b/`)
+
+Imported 2026-11-30 from the C2Air research repo (its 2026-10-28 state). LIVI's V821B recipe was read at
+release 9.4.0; modified files were changed 2026-10-17 to 2026-10-28 and carry a header with the attribution
+line, their LIVI source path, the date and what changed.
+
+Verbatim:
+- `baseline/riscv-v821b/kernel/patches-fio/` (11 patches; patch 0002 is an Andes Technology submission carried
+  by LIVI, Signed-off-by lines kept, the files it touches are Copyright Renesas Electronics)
+- `baseline/riscv-v821b/kernel/overlay-fio/`
+- `baseline/riscv-v821b/kernel/patches-fio-aic8800/`, `patches-fio-aic8800-mainline/` (LIVI's AIC8800 driver patches)
+- `baseline/riscv-v821b/dts/sun300i-v821b-livi-link.dts`
+
+Derived: `baseline/riscv-v821b/kernel/config/base-fio.cfg` (generated from the recipe's config list).
+
+Modified:
+- `baseline/riscv-v821b/initramfs/init`, `initramfs/sbin/net-up`, `initramfs/sbin/net-down`
+- `baseline/riscv-v821b/kernel/build.sh`
+- `baseline/riscv-v821b/dts/c2air-v821b.dts` and its variants `-dma`, `-legacy`, `-pstore-cached` (GPL-2.0 kept)
+
+Ported (Rust to Python): `baseline/riscv-v821b/kernel/mkbootimg.py` (from LIVI's `mkbootimg-v821b`).
+
+Own work: `kernel/patches-ours*/` (GPL-2.0 when applied to Linux), the other initramfs tools, `kernel/qemu-smoke/`
+and the helper scripts.
+
+AIC8800D80 driver and firmware: the driver is built from friendlyarm/aic8800 at
+`17b18a83234641f792113ebe5ccbdfef9799d702` (SDK 0509; `MODULE_LICENSE("GPL")`, GPL-2.0 notices in some files, no
+repository licence file) plus `kernel/patches-ours-aic8800/`. The firmware blobs (vendor AICSemi, same commit,
+`fw/aic8800D80/`) carry no licence or distribution statement in that tree; they are not stored in this repository.
+
+
 ## Referenced, not incorporated
 
 **aasdk** (`github.com/f1xpl/aasdk`, GPL-3.0-or-later) — an open-source Android Auto
