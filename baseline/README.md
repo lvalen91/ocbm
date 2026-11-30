@@ -909,6 +909,31 @@ images are rebuilt by `tools/ocbm_overlay.sh` into `$OCBM_CACHE/carlink-artifact
 
 > **Paths as of 2026-11-02:** `ccpa/rootfs` is now `boards/ccpa-imx6ul/rootfs`; `ccpa/overlay` is `boards/ccpa-imx6ul/overlay`; `ccpa/<daemon>` (ocbmd, iap2d, carplayd, mfid, aa-bridge, aa-wireless) is `box/<daemon>`; `accessory_init/` is `boards/ccpa-imx6ul/tools/`. The records below (§7.0c-§7.0f) keep the paths they were written with.
 
+### 7.0g Revision 9 (2026-11-30): GM AAOS 14 admission primer (`usb-primer`); rootfs-only; FLASHED and VERIFIED
+
+**What changed.** `common/shared/usb-primer` (new, also used by the C2Air product root), `net-up` (OCBM mode starts
+`usb-primer watch` instead of binding the UDC), `net-down` (stops it first), `usb-mode status` (shows it), `build.sh`
+(installs it). Rule and design: §2.8 "GM AAOS 14 admission primer" and `docs/host/01_ANDROID_AND_AAOS.md`. The image
+also carries the committed `6c1d114` changes made after revision 8 (`radio`, `hostapd.config`; `hostapd` rebuilt).
+Kernel unchanged (revision 5's).
+
+**Build.** `ccpa-build` VM chroot from `git archive HEAD baseline` (`a397e29`… `d55b0a3`), `build.sh rootfs`,
+`TOP=/work/build3`, the source at `/work/src9/baseline` (HEAD's guard refuses a `TOP` inside the source's parent).
+`out/default/release` removed first so the stamp is new, and the old `hostapd` binary moved aside so the rootfs step
+rebuilt it from the current config. `rootfs.img` 3,862,528 B, sha256 `e792e147…9153`, release `20261130T0602Z`.
+
+**Flash (the IW416 unit, serial `OCBM-8db8…`).** Before: `mtd3`'s first 3,854,336 B hashed to revision 8's
+`a5435446…96c1` (the rollback image, kept in the VM as `/work/rootfs.rev8.img`). UART `reboot-recovery`, recovery NCM
+on the host, `flash-rootfs 192.168.50.100:5611 <sha256> </dev/null` with `serve_once.py` → "wrote and verified mtd3",
+bootstate cleared, `reboot`. The `</dev/null` matters over UART: `flash-rootfs`'s `nc` otherwise reads the console and
+a line typed during the pull truncated it (refused, nothing written).
+
+**Verified (GM VCUUM-470.3 realk VM, CCPA passed through, GM's serial slot first overwritten by an unrelated device).**
+Cold boot of the new rootfs: `usb-primer` bound the primer `1314:2d0a` at 18 s uptime, GM `isMtpDevice → true`, added,
+removed (records `OCBM-8db8bb9d0561`), OCBM `2d00` admitted by `isReconnectedPhoneOrTabletDevice → true`; the OCBM app
+claimed it and the box brought up HCI, btd, hostapd and airplayd. No bench override was needed after a reboot (the
+`PRE=3` setting is only for an OCBM restart in place behind QEMU).
+
 ### 7.0f OCBM overlay `20261031T0111Z` (2026-10-30): wireless liveness; overlay-only; FLASHED and VERIFIED on the IW416 unit
 
 **Why.** A stress test of the §7.0e overlay the same day left the box's Bluetooth dead while the host app stayed
