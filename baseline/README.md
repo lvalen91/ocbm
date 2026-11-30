@@ -962,7 +962,11 @@ rootfs (`ocbm-overlay write`) and loaded after a reboot (MANIFEST 22/22, state `
 `flash-rootfs` over recovery NCM → "wrote and verified mtd3", `reboot`. Verified: hands-off boot to the OCBM accessory in
 about 26 s, release `20261130T1225Z`, `mtd3` prefix `98399428…5d00`, seven `/usr/sbin` links, overlay `20261130T1242Z`
 state `ok`, MANIFEST 22/22, `ocbmd`, the supervisor and `usb-primer` running. Both CCPAs now carry the same rootfs and
-overlay; the kernel is the same build with each unit's radio DTB.
+overlay; the kernel is the same build with each unit's radio DTB. Tested positive from the macOS host app
+(2026-11-30): wireless Android Auto (TLS 1.2, first video frame, channel held 31 s) and wireless CarPlay
+(pair-verify, RECORD, video 30 fps), no BD-address placeholder. Wired was not tested. `CAP_MIC_HOST_ELD` is a per-unit
+opt-in (`/run/persist/ocbm/mic-host-eld`, read by `ocbmd-launch` and `rc.ocbm`); it was set on the IW416 unit only,
+then set here too (`persist save`), so both units now advertise caps `0x1ff`.
 
 **Tested positive (macOS host app, 2026-11-30, overlay `20261130T1216Z`).** Wireless Android Auto: `aa-bridge
 --wireless` launched by the supervisor, CH_IP to the app, protocol 6.2, TLS 1.2, 1280x720@30 declared, first video frame
