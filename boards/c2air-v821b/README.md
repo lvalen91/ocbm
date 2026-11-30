@@ -70,7 +70,7 @@ per-unit serial (`C2A` + 14 hex, created once in `/var/lib/ocbm/usb_serial`). On
 the primer holds 2 s, drops, waits 2 s and binds OCBM with the same serial; GM admits it as a reconnected phone or
 tablet. The watcher primes again only after the UDC has been neither configured nor suspended for 3 s. Touch
 `/var/lib/ocbm/no_usb_primer` to bind OCBM directly; per-box timing in `/var/lib/ocbm/usb-primer.conf` (`PRE=3`
-on a QEMU VM bench). Rule, evidence and limits:
+and `IDLE=20` on a QEMU VM bench). Rule, evidence and limits:
 [GM AAOS 14 USB admission gate](../../docs/host/01_ANDROID_AND_AAOS.md#gm-aaos-14-usb-admission-gate-vcu--vcuum-4703-and-the-mtp-primer).
 Verified 2026-11-29 from a cold boot in the GM 470.3 realk VM through to wireless CarPlay video.
 

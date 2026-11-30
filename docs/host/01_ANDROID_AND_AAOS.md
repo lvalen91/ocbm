@@ -52,7 +52,12 @@ without a primer but would draw every adb server on a connected computer, so it 
   CCPA (baseline 7.2.10, scripts in a RAM overlay, not flashed) primer admitted, OCBM admitted by serial, app session.
 - **VM benches:** QEMU's usb-host can miss a short-lived primer (macOS configures it first; the guest gets it
   seconds later or not at all when it follows OCBM's drop within ~1 s). `PRE=3` in the box's `usb-primer.conf`
-  made it 3/3 on the CCPA. Real head units need neither (defaults `PRE=0`, `HOLD=2`).
+  made it 3/3 on the CCPA. A VM restart (or a guest framework restart) keeps the link configured, so the box never
+  sees the host go and the new guest meets OCBM directly: denied (`isDenyListed 1314/2d00`). `IDLE=20` primes again
+  while the link is configured with no OCBM session (`/tmp/host_present` not 1): after 20 s, then 40, 80, 160 s,
+  until a session opens (a prime that lands before the guest's `system_server` is up is denied the same way).
+  Verified 2026-11-30 on the CCPA: framework restart -> one idle prime -> admitted -> session, no manual step.
+  Real head units need none of these (defaults `PRE=0`, `HOLD=2`, `IDLE=0` = off).
 - **Re-prime policy:** once per connect, never during a live session: every OCBM re-enumeration is another
   (never remembered) permission prompt and drops the claim. The C2Air watcher primes again only after the UDC has been
   neither configured nor suspended for 3 s (host gone or unpowered). OPEN: a GM reboot that keeps VBUS and only

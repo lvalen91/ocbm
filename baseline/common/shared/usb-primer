@@ -21,6 +21,13 @@
 # on GADGET, or with a flag file (USB_PRIMER_OFF, any of the paths below) it binds GADGET directly. Priming again
 # happens only after the UDC was neither configured nor suspended for USB_PRIMER_LOSS s (host gone), never while
 # a host holds the link: every OCBM re-enumeration costs the user another GM permission prompt.
+# One exception, IDLE (default 0 = off; set it on VM benches only): a link configured with no OCBM session
+# ($HOST_PRESENT, ocbmd's /tmp/host_present, not 1) primes again after IDLE s, then 2x, 4x, 8x IDLE (and every 8x
+# IDLE after that), until a session opens or the host is really lost. A head unit behind QEMU is restarted while
+# macOS keeps the link configured, so the box never sees the host go and the new guest meets it directly in OCBM
+# mode, which GM denies (isDenyListed 1314/2d00, realk 2026-11-30); a prime that lands before the guest's
+# system_server is up is denied the same way, hence the retries. Off on real head units: each prime is another
+# GM permission prompt, and a real head unit drops the link itself when it restarts.
 set -u
 P_FFS=${USB_PRIMER_FFS:-/run/ocbm-primer-ffs}
 PIDFILE=/run/usb-primer.pid
@@ -28,7 +35,9 @@ PRE=${USB_PRIMER_PRE:-0}
 HOLD=${USB_PRIMER_HOLD:-2}
 GAP=${USB_PRIMER_GAP:-2}
 LOSS=${USB_PRIMER_LOSS:-3}
-# Per-box overrides, KEY=seconds lines (PRE, HOLD, GAP, LOSS), first file found wins: the C2Air's JFFS2 state, the
+IDLE=${USB_PRIMER_IDLE:-0}
+HOST_PRESENT=${USB_PRIMER_HOST_PRESENT:-/tmp/host_present}
+# Per-box overrides, KEY=seconds lines (PRE, HOLD, GAP, LOSS, IDLE), first file found wins: the C2Air's JFFS2 state, the
 # CCPA's persist archive (`persist save` keeps it). For a head unit behind QEMU: macOS configures the primer
 # first and QEMU's usb-host picks it up for the guest seconds later (once 2.4 s, once not within 6 s), so a
 # 2 s hold can end unseen, and a primer right after OCBM dropped was missed; see PRE below. A real head unit configures
@@ -37,7 +46,7 @@ for c in ${USB_PRIMER_CONF:-/var/lib/ocbm/usb-primer.conf /run/persist/usb-prime
     [ -r "$c" ] || continue
     while IFS='=' read -r k v; do
         case $v in '' | *[!0-9]*) continue ;; esac
-        case $k in PRE) PRE=$v ;; HOLD) HOLD=$v ;; GAP) GAP=$v ;; LOSS) LOSS=$v ;; esac
+        case $k in PRE) PRE=$v ;; HOLD) HOLD=$v ;; GAP) GAP=$v ;; LOSS) LOSS=$v ;; IDLE) IDLE=$v ;; esac
     done < "$c"
     break
 done
@@ -149,16 +158,34 @@ watch_link() {
     trap 'primer_down; rm -f "$PIDFILE"; exit 0' TERM INT
     prime
     bad=0
+    idle=0
+    idle_next=$IDLE
     while [ -d "$G" ]; do
         s=$(state)
         case $s in
             configured | suspended) bad=0 ;;
             *) bad=$((bad + 1)) ;;
         esac
+        hp=$(cat "$HOST_PRESENT" 2> /dev/null)
+        if [ "$hp" = 1 ]; then
+            idle=0
+            idle_next=$IDLE
+        elif [ "$s" = configured ]; then
+            idle=$((idle + 1))
+        else
+            idle=0
+        fi
         if [ "$bad" -ge "$LOSS" ] && [ "$ADAPTER" != none ] && ! disabled > /dev/null; then
             log "host lost (UDC state '$s' for ${bad}s); priming again"
             prime
             bad=0
+            idle=0
+            idle_next=$IDLE
+        elif [ "$IDLE" -gt 0 ] && [ "$idle" -ge "$idle_next" ] && [ "$ADAPTER" != none ] && ! disabled > /dev/null; then
+            log "configured ${idle}s with no OCBM session (host never opened it, e.g. GM denied it); priming again"
+            prime
+            idle=0
+            [ "$idle_next" -ge $((IDLE * 8)) ] || idle_next=$((idle_next * 2))
         fi
         sleep 1
     done

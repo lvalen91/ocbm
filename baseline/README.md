@@ -534,7 +534,7 @@ it and binds the OCBM gadget, because GM's VCUUM-470.3 user builds deny the OCBM
 was just admitted as a phone or tablet. It runs only on a known OCBM adapter SoC (device-tree `fsl,imx6ull` /
 `fsl,imx6ul` here, `allwinner,sun300i-v821b` on the C2Air) and binds directly elsewhere or when
 `/run/persist/no_usb_primer` or `/etc/baseline/no_usb_primer` exists. Timing overrides: `/run/persist/usb-primer.conf`
-(`PRE=3` for a head unit behind QEMU; keep it with `persist save`). `net-down` stops it first; `usb-mode
+(`PRE=3` and `IDLE=20` for a head unit behind QEMU; keep them with `persist save`). `net-down` stops it first; `usb-mode
 status` shows it; log `/run/log/usb-primer.log`. Rule and evidence: `docs/host/01_ANDROID_AND_AAOS.md`
 "GM AAOS 14 USB admission gate".
 
