@@ -3,6 +3,7 @@ package com.carlink.ocbm.seam
 import com.carlink.logging.ProbeLog
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -589,5 +590,64 @@ class SeamTest {
         assertArrayEquals(byteArrayOf(1, 2, 3, 4, 5), got)
         pipe.close()
         assertNull(readMsg(pipe))
+    }
+
+    // ---- audio lanes: drop-oldest, never block (2026-11-30: a stalled AAOS audio sink froze CarPlay) ----
+
+    @Test(timeout = 5_000)
+    fun `drop-oldest pipe never blocks the writer when nobody reads, and keeps the newest`() {
+        var reported = 0L
+        val pipe = SeamPipe(1 shl 20, queueDepth = 4, dropOldestWhenFull = true, onOverflow = { reported = it })
+        for (i in 0 until 100) assertTrue(pipe.write(byteArrayOf(i.toByte())))
+        assertEquals(96L, pipe.overflowDropped.get())
+        assertEquals(96L, reported)
+        assertArrayEquals(byteArrayOf(96), nextMsg(pipe))
+        assertArrayEquals(byteArrayOf(97), nextMsg(pipe))
+        assertArrayEquals(byteArrayOf(98), nextMsg(pipe))
+        assertArrayEquals(byteArrayOf(99), nextMsg(pipe))
+    }
+
+    @Test(timeout = 5_000)
+    fun `drop-oldest pipe sheds by bytes too`() {
+        val pipe = SeamPipe(capacityBytes = 10, queueDepth = 512, dropOldestWhenFull = true)
+        repeat(6) { pipe.write(ByteArray(4) { _ -> it.toByte() }) }
+        // 6 x 4 B against a 10 B cap: each write sheds until resident <= 10, so only the last 2-3 remain
+        assertTrue(pipe.overflowDropped.get() >= 3)
+        assertArrayEquals(ByteArray(4) { 5 }, readLastMessage(pipe))
+    }
+
+    @Test(timeout = 5_000)
+    fun `drop-oldest never tears the message being read`() {
+        val pipe = SeamPipe(1 shl 20, queueDepth = 2, dropOldestWhenFull = true)
+        pipe.write(byteArrayOf(1, 2, 3, 4))
+        val head = ByteArray(2)
+        assertEquals(2, pipe.read(head, 0, 2)) // consumer holds message 1, half read
+        repeat(10) { pipe.write(byteArrayOf((10 + it).toByte())) }
+        val rest = ByteArray(2)
+        assertEquals(2, pipe.read(rest, 0, 2))
+        assertArrayEquals(byteArrayOf(3, 4), rest) // the in-hand message completes intact
+        assertArrayEquals(byteArrayOf(18), nextMsg(pipe))
+        assertArrayEquals(byteArrayOf(19), nextMsg(pipe))
+    }
+
+    @Test(timeout = 5_000)
+    fun `drop-oldest pipe refuses writes after close`() {
+        val pipe = SeamPipe(1 shl 20, dropOldestWhenFull = true)
+        pipe.close()
+        assertFalse(pipe.write(byteArrayOf(1)))
+        assertEquals(1L, pipe.dropped.get())
+    }
+
+    private fun readLastMessage(pipe: SeamPipe): ByteArray? {
+        var last: ByteArray? = null
+        while (pipe.available() > 0) last = nextMsg(pipe)
+        return last
+    }
+
+    /** One raw message: a read never crosses a message boundary, so a large buffer returns exactly one. */
+    private fun nextMsg(pipe: SeamPipe): ByteArray? {
+        val buf = ByteArray(1 shl 16)
+        val n = pipe.read(buf, 0, buf.size)
+        return if (n < 0) null else buf.copyOf(n)
     }
 }

@@ -57,12 +57,29 @@ class OcbmAvLanes(
     /** Session-scoped: holds the per-stream key and the frame sequence counter. */
     val videoSeam = VideoSeam(null, log, onKeyframeNeeded).apply { onKey = onVideoKeyed }
 
+    /**
+     * Audio never blocks the shared OCBM read thread (SeamPipe "Audio lanes do NOT block"): a stalled
+     * AAOS audio sink costs audio, not the whole session.
+     */
+    val mediaPipe = SeamPipe(mediaCapacityBytes, dropOldestWhenFull = true, onOverflow = overflowLogger("media"))
+    val voicePipe = SeamPipe(voiceCapacityBytes, dropOldestWhenFull = true, onOverflow = overflowLogger("voice"))
+
     /** ONE instance for both audio channels — the scid key and format tables are shared. */
-    val mediaPipe = SeamPipe(mediaCapacityBytes)
-    val voicePipe = SeamPipe(voiceCapacityBytes)
     val audioSeam = AudioSeam(mediaPipe, voicePipe, log)
 
     val metadataSeam = MetadataSeam(log, onMetadata)
+
+    /** At most one warning per lane every 5 s: a stalled sink drops ~47 AAC messages a second. */
+    private fun overflowLogger(lane: String): (Long) -> Unit {
+        var lastNs = 0L
+        return { total ->
+            val now = System.nanoTime()
+            if (lastNs == 0L || now - lastNs >= 5_000_000_000L) {
+                lastNs = now
+                log.w("$lane audio: AAOS is not draining the $lane lane — dropped the oldest queued audio ($total messages so far) instead of stalling the session")
+            }
+        }
+    }
 
     private val threads = ArrayList<Thread>()
     private val closed = AtomicBoolean(false)

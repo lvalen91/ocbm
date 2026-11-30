@@ -28,6 +28,17 @@ import java.util.concurrent.atomic.AtomicLong
  * Queueing whole messages rather than bytes keeps a producer write O(1) and never splits a message
  * across two [write] calls, so a slow consumer can never observe a torn header.
  *
+ * ## Audio lanes do NOT block: [dropOldestWhenFull]
+ *
+ * The OCBM read thread is ONE thread demultiplexing every channel. Blocking it on one lane stalls all
+ * of them: when AAOS stopped draining media audio (a 0.47x audio clock in the realk VM; a media track
+ * paused for Siri on a car), the full media pipe parked the reader, video and touch starved, the box
+ * logged "host wedged" and CarPlay froze within ~20 s (2026-11-30). Real-time audio cannot be throttled
+ * at the phone anyway, so the audio lanes drop their OLDEST queued messages instead: the worst case is
+ * an audio skip, never a frozen session. Whole messages only — the one the consumer is reading is no
+ * longer queued — so framing stays intact. The video lane keeps blocking (a dropped access unit breaks
+ * the decode chain until the next keyframe).
+ *
  * ## Lifetime
  *
  * [close] makes pending and subsequent reads return EOF, which is what every renderer treats as "seam
@@ -43,6 +54,10 @@ class SeamPipe(
     private val capacityBytes: Int,
     /** Bounds the number of queued messages independently of their size. */
     queueDepth: Int = 512,
+    /** Never block [write]: discard the oldest queued messages to make room (audio lanes). */
+    private val dropOldestWhenFull: Boolean = false,
+    /** Called on the writer's thread with the running total after each overflow drop (drop mode only). */
+    private val onOverflow: ((totalDroppedMessages: Long) -> Unit)? = null,
 ) : InputStream() {
     private val q = ArrayBlockingQueue<ByteArray>(queueDepth)
     private val resident = AtomicLong(0)
@@ -50,6 +65,9 @@ class SeamPipe(
 
     /** Bytes that never entered the pipe because it was closed. Nonzero after teardown is normal. */
     val dropped = AtomicLong(0)
+
+    /** Messages discarded to make room ([dropOldestWhenFull] only): the consumer was behind. */
+    val overflowDropped = AtomicLong(0)
 
     private var cur: ByteArray? = null
     private var curOff = 0
@@ -63,6 +81,11 @@ class SeamPipe(
         // renderer's readFully treats as EOF — killing the consumer and, through runConsumer's finally,
         // the whole lane. No current producer can emit one, so this is a guard against a future one.
         if (msg.isEmpty()) return true
+        return if (dropOldestWhenFull) writeDroppingOldest(msg) else writeBlocking(msg)
+    }
+
+    /** [write] for the video lane: blocks while full (the designed backpressure). */
+    private fun writeBlocking(msg: ByteArray): Boolean {
         if (closed.get()) {
             dropped.addAndGet(msg.size.toLong())
             return false
@@ -86,6 +109,36 @@ class SeamPipe(
                 dropped.addAndGet(msg.size.toLong())
                 return false
             }
+        }
+        return true
+    }
+
+    /** [write] for [dropOldestWhenFull]: never parks the caller. */
+    private fun writeDroppingOldest(msg: ByteArray): Boolean {
+        resident.addAndGet(msg.size.toLong())
+        var droppedNow = 0L
+        while (true) {
+            if (closed.get()) {
+                resident.addAndGet(-msg.size.toLong())
+                dropped.addAndGet(msg.size.toLong())
+                return false
+            }
+            // Over the byte cap: shed queued messages (the in-hand `cur` cannot be shed, so this can stop early).
+            while (resident.get() > capacityBytes) {
+                val old = q.poll() ?: break
+                resident.addAndGet(-old.size.toLong())
+                droppedNow++
+            }
+            if (q.offer(msg)) break
+            // Over the depth cap: shed one and retry.
+            q.poll()?.let {
+                resident.addAndGet(-it.size.toLong())
+                droppedNow++
+            }
+        }
+        if (droppedNow > 0) {
+            val total = overflowDropped.addAndGet(droppedNow)
+            onOverflow?.invoke(total)
         }
         return true
     }
