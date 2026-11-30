@@ -65,9 +65,11 @@ fn now_ms() -> u64 {
 /// its address never claims another device's.
 const PLACEHOLDER_BT_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00];
 
-/// This box's own controller BD address for param 17 sub-param 3, read once from sysfs — the same
-/// source and fallback `wireless::bt_driver::accessory_bt_mac` uses, duplicated because the two
-/// crates share no dependency that could hold one copy.
+/// This box's own controller BD address for param 17 sub-param 3: sysfs `address` (stock kernels),
+/// else `/tmp/bt_bdaddr`, which ocbmd's Bluetooth probe writes from `HCIGETDEVINFO` (mainline kernels
+/// have no sysfs `address`). The same sources and fallback as `wireless::bt_driver::accessory_bt_mac`,
+/// duplicated because the two crates share no dependency that could hold one copy. Only a real address
+/// is cached: a read before the probe has published retries on the next call.
 ///
 /// Was a compile-time constant holding one development Pi's address, so every unit reported that
 /// Pi's address to the phone as its own. The value is cosmetic per
@@ -75,18 +77,21 @@ const PLACEHOLDER_BT_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00];
 /// but a foreign device's real address must never go on the wire.
 fn accessory_bt_mac() -> [u8; 6] {
     static MAC: std::sync::OnceLock<[u8; 6]> = std::sync::OnceLock::new();
-    *MAC.get_or_init(|| {
-        const PATH: &str = "/sys/class/bluetooth/hci0/address";
-        std::fs::read_to_string(PATH)
+    if let Some(m) = MAC.get() {
+        return *m;
+    }
+    const PATHS: [&str; 2] = ["/sys/class/bluetooth/hci0/address", "/tmp/bt_bdaddr"];
+    match PATHS.iter().find_map(|p| {
+        std::fs::read_to_string(p)
             .ok()
             .and_then(|s| parse_bd_addr(s.trim()))
-            .unwrap_or_else(|| {
-                log(&format!(
-                    "WARN {PATH} unreadable -- param 17 carries a placeholder BD address"
-                ));
-                PLACEHOLDER_BT_MAC
-            })
-    })
+    }) {
+        Some(m) => *MAC.get_or_init(|| m),
+        None => {
+            log("WARN no BD address (sysfs hci0/address, /tmp/bt_bdaddr) -- param 17 carries a placeholder");
+            PLACEHOLDER_BT_MAC
+        }
+    }
 }
 
 /// `XX:XX:XX:XX:XX:XX` (sysfs display order) -> the six bytes in that same order, which is the

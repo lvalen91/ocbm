@@ -1451,7 +1451,10 @@ fn read_exact_tolerant<R: Read>(
 /// then no SCO connection would ever arrive, with nothing anywhere saying why. `None` (BDADDR_ANY)
 /// is the correct fallback and works on a single-adapter box.
 pub fn local_bdaddr(hci_dev: &str) -> Option<[u8; 6]> {
-    let text = std::fs::read_to_string(format!("/sys/class/bluetooth/{hci_dev}/address")).ok()?;
+    // sysfs `address` (stock kernels), else /tmp/bt_bdaddr from ocbmd's HCIGETDEVINFO probe (mainline).
+    let text = std::fs::read_to_string(format!("/sys/class/bluetooth/{hci_dev}/address"))
+        .or_else(|_| std::fs::read_to_string("/tmp/bt_bdaddr"))
+        .ok()?;
     parse_bdaddr(text.trim())
 }
 

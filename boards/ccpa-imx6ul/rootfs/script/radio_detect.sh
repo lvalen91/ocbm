@@ -260,7 +260,8 @@ WLAN_MAC=""
 HCI_DEV=""
 for b in /sys/class/bluetooth/hci*/; do [ -d "$b" ] && { HCI_DEV=$(basename "${b%/}"); break; }; done
 BT_MAC=""
-[ -n "$HCI_DEV" ] && BT_MAC=$(cat "/sys/class/bluetooth/$HCI_DEV/address" 2>/dev/null)
+# Mainline kernels have no sysfs `address`; ocbmd's Bluetooth probe writes /tmp/bt_bdaddr instead.
+[ -n "$HCI_DEV" ] && BT_MAC=$(cat "/sys/class/bluetooth/$HCI_DEV/address" /tmp/bt_bdaddr 2>/dev/null | head -n 1)
 
 # ---- 6. emit ------------------------------------------------------------------------------
 # Written via tmp+mv so a reader can never see a half-file. Consumers MUST treat a missing or

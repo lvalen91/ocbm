@@ -1425,7 +1425,7 @@ fn ssp_enabled_cached() -> bool {
     v
 }
 
-/// Is `hci0` present AND powered up?
+/// Is `hci0` present AND powered up, and what is its BD address?
 ///
 /// `HCIGETDEVINFO` on a raw HCI socket — the same ioctl `hciconfig` uses to print `UP RUNNING`.
 ///
@@ -1458,7 +1458,9 @@ fn ssp_enabled_cached() -> bool {
 /// A false result covers the case that actually bit us: no controller registered at all, which is
 /// what a missing `hci_uart` module produces while every layer above still reports success
 /// (`docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5).
-fn hci0_up() -> bool {
+///
+/// Also returns the controller's `bdaddr` (`bdaddr_t` order, little-endian; all zero when unknown).
+fn hci0_info() -> (bool, [u8; 6]) {
     // linux/bluetooth: AF_BLUETOOTH=31, BTPROTO_HCI=1. HCIGETDEVINFO = _IOR('H', 211, int).
     const AF_BLUETOOTH: libc::c_int = 31;
     const BTPROTO_HCI: libc::c_int = 1;
@@ -1480,13 +1482,40 @@ fn hci0_up() -> bool {
     unsafe {
         let fd = libc::socket(AF_BLUETOOTH, libc::SOCK_RAW, BTPROTO_HCI);
         if fd < 0 {
-            return false;
+            return (false, [0; 6]);
         }
         let mut di: HciDevInfo = std::mem::zeroed();
         di.dev_id = 0; // hci0
         let rc = libc::ioctl(fd, HCIGETDEVINFO as _, &mut di as *mut HciDevInfo);
         libc::close(fd);
-        rc >= 0 && (di.flags & HCI_UP) != 0
+        if rc < 0 {
+            return (false, [0; 6]);
+        }
+        ((di.flags & HCI_UP) != 0, di.bdaddr)
+    }
+}
+
+/// The controller's BD address for readers that cannot use the ioctl: written by the [`BtProbe`]
+/// thread once `hci0` is up, as `XX:XX:XX:XX:XX:XX` (the sysfs display format). Mainline kernels have
+/// no `/sys/class/bluetooth/hci0/address`; carplayd (iAP2 param 17), btd and the radio seam read this
+/// file when that attribute is missing.
+const BT_BDADDR_FILE: &str = "/tmp/bt_bdaddr";
+
+/// `bdaddr_t` (little-endian) -> display text (big-endian, uppercase, colon-separated); `None` for
+/// the all-zero "unknown" address.
+fn bdaddr_display(le: [u8; 6]) -> Option<String> {
+    if le == [0; 6] {
+        return None;
+    }
+    let b: Vec<String> = le.iter().rev().map(|x| format!("{x:02X}")).collect();
+    Some(b.join(":"))
+}
+
+/// Write [`BT_BDADDR_FILE`] atomically (tmp + rename), so a reader never sees half an address.
+fn publish_bdaddr(text: &str) {
+    let tmp = format!("{BT_BDADDR_FILE}.tmp");
+    if std::fs::write(&tmp, format!("{text}\n")).is_ok() {
+        let _ = std::fs::rename(&tmp, BT_BDADDR_FILE);
     }
 }
 
@@ -1529,7 +1558,7 @@ fn bt_sample_fresh(now_ms: u64, stamp_ms: u64) -> bool {
 
 /// Every Bluetooth probe ocbmd performs, moved off the dispatch loop onto one long-lived thread.
 ///
-/// `hci0_up()` (see its "why this MUST NOT run on the dispatch loop") and `ssp_enabled()` (which
+/// `hci0_info()` (see its "why this MUST NOT run on the dispatch loop") and `ssp_enabled()` (which
 /// forks `hciconfig`) are the only two, and both can park for an unbounded time while the radio
 /// seam is recovering a controller. They ran inline on ocbmd's single-threaded `poll()` loop, so
 /// one of them blocking stopped USB reads, the heartbeat, the MFi relay and A/V — the box went
@@ -1602,9 +1631,16 @@ fn bt_probe_start() -> std::sync::Arc<BtProbe> {
             // it, so it is re-read only when the dispatch loop asks.
             let mut ssp = false;
             let mut ssp_valid = false;
+            let mut bdaddr_written = String::new();
             loop {
-                let hci_up = hci0_up();
+                let (hci_up, bdaddr) = hci0_info();
                 t.publish(hci_up, ssp, ssp_valid);
+                if let Some(text) = bdaddr_display(bdaddr).filter(|_| hci_up) {
+                    if text != bdaddr_written {
+                        publish_bdaddr(&text);
+                        bdaddr_written = text;
+                    }
+                }
                 if t.ssp_req.swap(false, std::sync::atomic::Ordering::Relaxed) {
                     // Published separately, and AFTER the hci sample: this one can take up to 2 s
                     // (bounded pipe read), and the hci bit must not be held back behind it.
@@ -2506,11 +2542,11 @@ impl Daemon {
         let floor_kb = std::cmp::max(total_kb / 20, 2048);
         let mut f = 0u8;
         // Both Bluetooth bits are LOADS from the `bt_probe` thread's atomics — this thread never
-        // probes the controller itself. `hci0_up()` blocks uninterruptibly while `hci_unregister_dev`
+        // probes the controller itself. `hci0_info()` blocks uninterruptibly while `hci_unregister_dev`
         // holds the HCI locks and `ssp_enabled()` forks `hciconfig`; either one inline here stops USB,
         // the heartbeat and A/V with no exit and therefore no respawn (see [`BtProbe`]).
         //
-        // The bits report UP+RUNNING, not merely "the sysfs node exists" — see [`hci0_up`]. The
+        // The bits report UP+RUNNING, not merely "the sysfs node exists" — see [`hci0_info`]. The
         // node-exists test that replaced survived `hciconfig hci0 down` (wireless_down deliberately
         // leaves the module attached), so it could not see a mid-session hci-down at all.
         //
@@ -3908,14 +3944,17 @@ impl Daemon {
         // Safe on this thread, unlike the ioctl: `show_address` is a sprintf of `hdev->bdaddr` under
         // no HCI lock, and kernfs makes an unregistering attribute fail the open rather than block
         // the reader. Worst case it returns "" mid-teardown.
-        let bt_mac = read_trim("/sys/class/bluetooth/hci0/address");
+        let bt_mac = match read_trim("/sys/class/bluetooth/hci0/address") {
+            s if s.is_empty() => read_trim(BT_BDADDR_FILE), // mainline: no sysfs attribute
+            s => s,
+        };
         let serial = read_trim("/etc/serial_number");
         let name = bt_name_from(&wifi_mac, &serial); // hex-filtered, so a raw serial is fine here
         let transport = json_escape(&read_trim("/tmp/carplay_transport"));
         let phone = read_trim("/tmp/phone_present") == "1";
         // The `bt_probe` thread's atomics, exactly what box_health_tick reads — the two must not be
         // able to disagree, and NEITHER may probe the controller from this thread (see [`BtProbe`]:
-        // an inline `hci0_up()` here wedged the daemon while the radio seam was recovering hci0).
+        // an inline `hci0_info()` here wedged the daemon while the radio seam was recovering hci0).
         // Stale => both false, i.e. UNKNOWN reported as not-up.
         let (hci_up, ssp, _fresh) = self.bt.snapshot();
         // MGMT_GET_INFO can arrive with no SUBSCRIBE behind it (the app's adapter tab polls it), so ask
@@ -5865,6 +5904,16 @@ mod tests {
         pl.extend_from_slice(&inst.to_le_bytes());
         pl.extend_from_slice(label);
         pl
+    }
+
+    #[test]
+    fn bdaddr_display_reverses_bdaddr_t_and_rejects_zero() {
+        assert_eq!(
+            bdaddr_display([0x55, 0x44, 0x33, 0x22, 0x11, 0x00]).as_deref(),
+            Some("00:11:22:33:44:55")
+        );
+        assert_eq!(bdaddr_display([0xaa, 0, 0, 0, 0, 0xb0]).as_deref(), Some("B0:00:00:00:00:AA"));
+        assert_eq!(bdaddr_display([0; 6]), None);
     }
 
     // ---- bundle identity (2026-11-11) ---------------------------------------------------------

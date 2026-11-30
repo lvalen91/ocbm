@@ -243,7 +243,7 @@ box_name() {  # $1 = optional hci dev, used only as a late fallback source
     case "$_sfx" in ''|*[!0-9a-f]*) _sfx="" ;; esac
   fi
   if [ -z "$_sfx" ] && [ -n "${1:-}" ]; then
-    _sfx=$(cat "/sys/class/bluetooth/$1/address" 2>/dev/null | tr -d ':' | tr 'A-F' 'a-f' | sed 's/.*\(....\)$/\1/')
+    _sfx=$(cat "/sys/class/bluetooth/$1/address" /tmp/bt_bdaddr 2>/dev/null | head -n 1 | tr -d ':' | tr 'A-F' 'a-f' | sed 's/.*\(....\)$/\1/')
     case "$_sfx" in ''|*[!0-9a-f]*) _sfx="" ;; esac
   fi
   [ -n "$_sfx" ] || _sfx=$(cat /etc/serial_number 2>/dev/null | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f' | sed 's/.*\(....\)$/\1/')

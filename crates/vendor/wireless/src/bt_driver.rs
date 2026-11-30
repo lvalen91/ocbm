@@ -84,25 +84,30 @@ const PLACEHOLDER_BT_MAC: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00];
 /// but a foreign device's real address must never go on the wire.
 fn accessory_bt_mac() -> [u8; 6] {
     static MAC: std::sync::OnceLock<[u8; 6]> = std::sync::OnceLock::new();
-    *MAC.get_or_init(|| {
-        let path = format!("/sys/class/bluetooth/{}/address", crate::HCI_DEV);
-        match std::fs::read_to_string(&path)
+    if let Some(m) = MAC.get() {
+        return *m;
+    }
+    // sysfs `address` (stock kernels), else /tmp/bt_bdaddr from ocbmd's HCIGETDEVINFO probe (mainline
+    // kernels have no sysfs `address`). Only a real address is cached; a miss retries next call.
+    let paths = [
+        format!("/sys/class/bluetooth/{}/address", crate::HCI_DEV),
+        "/tmp/bt_bdaddr".to_string(),
+    ];
+    match paths.iter().find_map(|p| {
+        std::fs::read_to_string(p)
             .ok()
             .and_then(|s| crate::control::parse_addr(s.trim()))
-        {
-            // `parse_addr` yields mgmt little-endian; `build_ident_info` wants display order.
-            Some(mut a) => {
-                a.reverse();
-                a
-            }
-            None => {
-                log(&format!(
-                    "WARN {path} unreadable -- param 17 carries a placeholder BD address"
-                ));
-                PLACEHOLDER_BT_MAC
-            }
+    }) {
+        // `parse_addr` yields mgmt little-endian; `build_ident_info` wants display order.
+        Some(mut a) => {
+            a.reverse();
+            *MAC.get_or_init(|| a)
         }
-    })
+        None => {
+            log("WARN no BD address (sysfs address, /tmp/bt_bdaddr) -- param 17 carries a placeholder");
+            PLACEHOLDER_BT_MAC
+        }
+    }
 }
 
 /// Write `data` fully to `w`, checking `should_abort` between attempts -- same discipline as the
