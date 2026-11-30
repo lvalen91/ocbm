@@ -94,7 +94,7 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   the IW416 unit.
 - **Revision 11 (2026-11-30, §7.0i): `/usr/sbin` links for the whole OCBM set.** Rootfs-only: one link per `bin` line
   of `baseline/common/shared/ocbm-set` (`ocbmd iap2d carplayd btd aa-bridge airplayd iap_role_switch` → `/opt/ocbm/bin`),
-  where revisions 8-10 linked only `ocbmd btd carplayd`. Rootfs `98399428…5d00` (`20261130T1225Z`). **FLASHED and VERIFIED** on the IW416 unit.
+  where revisions 8-10 linked only `ocbmd btd carplayd`. Rootfs `98399428…5d00` (`20261130T1225Z`). **FLASHED and VERIFIED** on the IW416 unit and the RTL8822CS unit.
 - **Unit overlay rule.** The overlay recorded for the unit is the newest complete-set overlay with positive test
   results: Apple CarPlay and Android Auto, wired and wireless where the hardware allows. A newer image replaces it only
   after it tests positive. 2026-11-30: the IW416 unit (`OCBM-8db8bb9d0561`) runs overlay `20261130T1216Z`
@@ -953,6 +953,16 @@ bootstate cleared, `reboot`.
 **Verified.** Hands-off boot to the OCBM accessory in about 29 s; `/etc/baseline-release` `20261130T1225Z`; `mtd3`
 prefix `98399428…5d00`; the seven `/usr/sbin` links resolve into `/opt/ocbm/bin`; overlay `20261130T1216Z` loaded,
 bundle `732f1565fdee` state `ok`, MANIFEST 22/22; `ocbmd` and the supervisor running.
+
+**Second unit (RTL8822CS, serial `OCBM-5882…`, no UART; OCBM and NCM only).** Before: rootfs revision 8 by stamp
+(`20261030T2035Z`) but not byte-identical to the IW416 unit's (first 3,854,336 B hash `1cc5bf2f…0d9e`), revision 6's
+kernel with the `rtl8822cs` DTB, overlay `20261129T0707Z` (incomplete). Overlay `20261130T1242Z` written from the
+rootfs (`ocbm-overlay write`) and loaded after a reboot (MANIFEST 22/22, state `ok`). The bench key was added with
+`persist add-key` so recovery accepts it over NCM. Then `reboot-recovery` from the OCBM console, `scp -O` and
+`flash-rootfs` over recovery NCM → "wrote and verified mtd3", `reboot`. Verified: hands-off boot to the OCBM accessory in
+about 26 s, release `20261130T1225Z`, `mtd3` prefix `98399428…5d00`, seven `/usr/sbin` links, overlay `20261130T1242Z`
+state `ok`, MANIFEST 22/22, `ocbmd`, the supervisor and `usb-primer` running. Both CCPAs now carry the same rootfs and
+overlay; the kernel is the same build with each unit's radio DTB.
 
 **Tested positive (macOS host app, 2026-11-30, overlay `20261130T1216Z`).** Wireless Android Auto: `aa-bridge
 --wireless` launched by the supervisor, CH_IP to the app, protocol 6.2, TLS 1.2, 1280x720@30 declared, first video frame
