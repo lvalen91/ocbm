@@ -1,6 +1,6 @@
 # Metadata, controls and the iAP2 data channel
 
-> **STATUS:** CURRENT · single owner for this topic. Consolidated 2026-08-31 from pre-consolidation docs 47, 45, 20, 32, 34, 33, 35; the originals are in git history and in the 2026-08-31 backup. Correct this file in place — do not add a sibling.
+> **STATUS:** CURRENT · single owner for this topic. Consolidated 2026-08-31 from pre-consolidation docs 47, 45, 20, 32, 34, 33, 35 (originals in git history and the 2026-08-31 backup). Correct this file in place; do not add a sibling.
 
 **Contents:** the metadata surface we declare → the DataStream/RCS carrier → SDK research → the GM real-world references → the code audit that closed the loop.
 
@@ -10,18 +10,19 @@
 
 Status: authoritative for the iAP2 metadata plane.
 
-§1–4 enumerate the surface and measure what was arriving before this change. §5 is the implementation.
-§6 is the device record: four sessions, ending with the Identify accepted and every declared feed
-arriving over the RCS tunnel.
+- §1–4: the surface, and what arrived before this change.
+- §5: the implementation.
+- §6: the device record. Four sessions, ending with the Identify accepted and every declared feed
+  arriving over the RCS tunnel.
 
-Outcome: the declaration and subscribe problem is closed. One defect remains, and it is on the host
-side — three panes read empty although the records reach the app (§6.6).
+Outcome: the declaration and subscribe problem is closed. One host-side defect is open: three panes
+read empty although the records reach the app (§6.6).
 
-> **⚠️ "One defect remains" was true on 2026-07-25 and FALSE for the ten days after.** A second,
-> unrelated defect broke the wireless TRANSPORT under this surface from 2026-07-31 (docs/carplay/05_METADATA_AND_CONTROLS.md §8), so on
-> wireless the records did not reach the app at all. The declaration/subscribe conclusions here stand
-> and the host-side pane defect is still open — but verify the transport is alive before debugging
-> anything in §6.6 on a wireless session. Full reasoning: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-1`.
+> **⚠️ "One defect remains" held on 2026-07-25, not for the ten days after.** A separate defect broke
+> the wireless transport under this surface from 2026-07-31 (docs/carplay/05_METADATA_AND_CONTROLS.md §8), so on
+> wireless no records reached the app. The declaration/subscribe conclusions stand and the pane defect
+> is still open. On a wireless session, confirm the transport is alive before debugging §6.6.
+> Ledger: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-1`.
 
 
 Sources: `spec::IAP2_MESSAGES` (144 ids, direction-typed, asserted by
@@ -32,7 +33,7 @@ Sources: `spec::IAP2_MESSAGES` (144 ids, direction-typed, asserted by
 
 ### 1. Two independent families
 
-Metadata reaches the accessory over two unrelated channels. They are often conflated.
+Metadata reaches the accessory over two unrelated channels. Do not conflate them.
 
 | | iAP2 messages | AirPlay `/command` plists |
 |---|---|---|
@@ -50,9 +51,9 @@ Only the iAP2 family is discussed below. The `/command` family is fully enumerat
 
 Device-sourced iAP2 messages, from `spec::IAP2_MESSAGES`. Grouped by what they are for; the subscribe
 that turns each on is in brackets. Every id below is `Source::Device` — it belongs in Identify param 7,
-and its bracketed subscribe (`Source::Accessory`) in param 6. **Feeds that LOOK like this but run the
-other way are in §2.1 — check there before adding anything to param 7.** Apple's
-`Start*`/`*Update`/`Stop*` naming does NOT imply direction; read the `Source` column in `spec.rs`.
+and its bracketed subscribe (`Source::Accessory`) in param 6. **Feeds that look like these but run the
+other way are in §2.1; check there before adding anything to param 7.** Apple's
+`Start*`/`*Update`/`Stop*` naming does not imply direction; read the `Source` column in `spec.rs`.
 
 #### Media
 
@@ -68,8 +69,8 @@ other way are in §2.1 — check there before adding anything to param 7.** Appl
 | Id | Message | Subscribe |
 |---|---|---|
 | 0x5201 | RouteGuidanceUpdate — destination, current road, time/distance remaining, current maneuver index, guidance state | 0x5200 |
-| 0x5202 | RouteGuidanceManeuverInformation — one maneuver: description, road after, distance, exit info (**ExitInfo, id 13, only arrives if the 0x5200 subscribe carries selector 3 SupportsExitInfo — sent since 2026-10-19 as an interim test; arrival VERIFIED live 2026-10-19, §5.8**) | 0x5200 |
-| 0x5204 | LaneGuidanceInformation — declared only at tier `extended` and above (`features.rs` `lane_guidance`, `Trigger::RidesOn("route_guidance")`: no `Start*` of its own, it rides the 0x5200 subscribe and is dropped if `route_guidance` is skipped). The claimed 2026-07-29 delivery (`0x5204` ×12 beside `0x5201` ×574, `docs/ops/05_AUDITS.md` §"`0x5204` confirmed via `RidesOn`") is **UNVERIFIED (no archived evidence)** — no file under `docs/ops/captures/` contains it (2026-10-19). **Live-observed 2026-10-19** (tier `extended`, AirPlayTunnel arm, without Identify param 30 sub 8 declared): the box counted 0x5204 messages (9 in one route burst, 16 in another) and the app Lanes card populated; still **UNVERIFIED (no archived evidence)** as raw wire bytes, §5.8 | 0x5200 |
+| 0x5202 | RouteGuidanceManeuverInformation — one maneuver: description, road after, distance, exit info (**ExitInfo, id 13, arrives only if the 0x5200 subscribe carries selector 3 SupportsExitInfo; sent since 2026-10-19 as an interim test, arrival VERIFIED live 2026-10-19, §5.8**) | 0x5200 |
+| 0x5204 | LaneGuidanceInformation — declared only at tier `extended` and above (`features.rs` `lane_guidance`, `Trigger::RidesOn("route_guidance")`: no `Start*` of its own; rides the 0x5200 subscribe; dropped if `route_guidance` is skipped). **Live-observed 2026-10-19** (tier `extended`, AirPlayTunnel arm, Identify param 30 sub 8 not declared): the box counted 0x5204 messages (9 in one route burst, 16 in another) and the app Lanes card populated; as raw wire bytes still **UNVERIFIED (no archived evidence)**, §5.8. The earlier claimed 2026-07-29 delivery (`0x5204` ×12 beside `0x5201` ×574, `docs/ops/05_AUDITS.md` §"`0x5204` confirmed via `RidesOn`") is **UNVERIFIED (no archived evidence)**: no file under `docs/ops/captures/` contains it (checked 2026-10-19) | 0x5200 |
 | 0x10DB | DestinationInformation | 0x10DA |
 
 #### Telephony
@@ -93,37 +94,36 @@ message.
 #### Power, apps, accessibility, other
 
 0xAE01 PowerUpdate [0xAE00] · 0xAD01 AppDiscoveryUpdate [0xAD00] · 0xAD04 AppDiscoveryAppIcon
-[**0xAD03 RequestAppDiscoveryAppIcons** — a request/response, NOT the 0xAD00 subscribe; conflating the
-two is what produced the `OptionalMsgNotValidWithoutRequiredMsgs` shape fixed 2026-07-30, §5.3] ·
+[**0xAD03 RequestAppDiscoveryAppIcons** — a request/response, not the 0xAD00 subscribe; conflating the
+two produced the `OptionalMsgNotValidWithoutRequiredMsgs` shape fixed 2026-07-30, §5.3] ·
 0x5403 AssistiveTouchInformation [0x5402] · 0x560C VoiceOverUpdate and 0x5610 VoiceOverCursorUpdate
 [0x560B / 0x560F] · 0x5701 WiFiInformation [0x5700 RequestWiFiInformation — a one-shot request, not a
 Start/Stop pair] · 0x6801 DeviceHIDReport [0x6800] · 0x6807 HIDComponentUpdate [**no accessory
 subscribe — §2.1**] · 0xB101 DeviceBluetoothLowEnergyUpdate [**no accessory subscribe — §2.1**] ·
 0xDA01 USBDeviceModeAudioInformation [0xDA00]
 
-CINEMO's CT5 head unit implements handlers for essentially all of these
+CINEMO's CT5 head unit implements handlers for nearly all of these
 (`On{NowPlaying,RouteGuidance,RouteGuidanceManeuver,CallState,Communications,List,MediaLibrary,
 AppDiscovery,Power,BluetoothConnection,DeviceInformation,DeviceLanguage,DeviceTime,VoiceOver,
-VoiceOverCursor,HIDComponent,WirelessCarPlay}Update` in `libNmeIAP.so`). It is a fair statement of the
+VoiceOverCursor,HIDComponent,WirelessCarPlay}Update` in `libNmeIAP.so`), so this list is the
 achievable surface for a shipping accessory.
 
 #### 2.1 Accessory-sourced — these would be ours to SEND, not receive
 
-Four feeds read like device metadata and run the other way. Apple's `source` field puts the PAYLOAD on
-the accessory and both halves of the Start/Stop on the device: **the phone subscribes to US.** So the
-payload id belongs in param 6 and its Start/Stop in param 7 — the exact opposite of §2. Params 6/7 are
-un-strippable, so getting this backwards costs an unrecoverable `0x1D03` (§5.6).
+Four feeds read like device metadata but run the other way. Apple's `source` field puts the payload on
+the accessory and both halves of the Start/Stop on the device: **the phone subscribes to the accessory.**
+The payload id therefore belongs in param 6 and its Start/Stop in param 7, the opposite of §2. Params 6/7
+cannot be stripped, so a reversed declaration causes an unrecoverable `0x1D03` (§5.6).
 
 | Payload — param 6, ours to send | Its Start/Stop — param 7, phone sends | Declared today |
 |---|---|---|
 | 0x0D01 RoadObjectDetectionUpdate, Accessory (`spec.rs IAP2_MESSAGES 0x0D01`) | 0x0D00 / 0x0D02, both Device (`spec.rs IAP2_MESSAGES 0x0D00/0x0D02`) | no — would also need ident param 33 RoadObjectDetectionComponent |
-| 0xFFFB LocationInformation, Accessory (`spec.rs IAP2_MESSAGES 0xFFFB`) | 0xFFFA / 0xFFFC, both Device (`spec.rs IAP2_MESSAGES 0xFFFA/0xFFFC`) | no — would also need ident param 22 LocationInformationComponent. **NOT implemented as a sender** — `crates/vendor/metadata/src/location.rs` has parsers only (`parse_location_information`, `parse_start_location_information`, `merge`); no 0xFFFB builder exists anywhere, and Identify param 22's `build_location_information_component` has zero callers. *(Corrected 2026-08-16 — an earlier version of this row claimed a sender.)* |
+| 0xFFFB LocationInformation, Accessory (`spec.rs IAP2_MESSAGES 0xFFFB`) | 0xFFFA / 0xFFFC, both Device (`spec.rs IAP2_MESSAGES 0xFFFA/0xFFFC`) | no — would also need ident param 22 LocationInformationComponent. **NOT implemented as a sender** — `crates/vendor/metadata/src/location.rs` has parsers only (`parse_location_information`, `parse_start_location_information`, `merge`); no 0xFFFB builder exists anywhere, and Identify param 22's `build_location_information_component` has zero callers. |
 | 0xA101 VehicleStatusUpdate, Accessory (`spec.rs IAP2_MESSAGES 0xA101`) | 0xA100 / 0xA102, both Device (`spec.rs IAP2_MESSAGES 0xA100/0xA102`) | no — see the ⚠️ at the SESSION-CRITICAL opt-in identify components comment block in `message.rs` before touching ident param 21 |
 | 0xB102 AccessoryBluetoothLowEnergyUpdate, Accessory (`spec.rs IAP2_MESSAGES 0xB102`) | 0xB100 / 0xB107, both Device (`spec.rs IAP2_MESSAGES 0xB100/0xB107`) | no |
 
-Two ids listed in §2 are genuinely Device-sourced but have **no accessory-sendable subscribe at all**,
-because both halves of their trigger pair are Device-sourced. There is nothing to put in param 6 for
-them; the phone starts them or they do not start.
+Two ids in §2 are Device-sourced but have **no accessory-sendable subscribe**: both halves of their
+trigger pair are Device-sourced. Nothing goes in param 6 for them; only the phone can start them.
 
 * **0xB101 DeviceBluetoothLowEnergyUpdate** (`spec.rs IAP2_MESSAGES 0xB101`) — 0xB100 Start and 0xB107 Stop are both
   `Source::Device`. Declaring 0xB100 in param 6 is a direction error. Our half of this feature is
@@ -134,16 +134,16 @@ them; the phone starts them or they do not start.
 
 ⚠️ **`features::Feature` cannot express the inverted shape.** `sent_ids` is the trigger's start/stop and
 `received_ids` is `updates` (`features.rs` `sent_ids`/`received_ids`), so a naive
-`Feature { start: 0xFFFA, stop: 0xFFFC, updates: &[0xFFFB] }` declares BOTH backwards. The plan at
-`docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §Mechanism B step (3) contains exactly that error for both 0xFFFA/0xFFFB and 0xA100/0xA101 —
-fix it there before implementing.
+`Feature { start: 0xFFFA, stop: 0xFFFC, updates: &[0xFFFB] }` declares BOTH backwards, and the same holds for
+0xA100/0xA101. Any implementation of either (vehicle status is Workstream C item C-4 in
+`docs/carplay/04_CAPABILITIES_AND_CONFIG.md`) needs the inverted shape first.
 
-Direction is machine-checked for what we actually declare: `declared_message_lists_are_direction_correct`
+Direction is machine-checked for what we declare: `declared_message_lists_are_direction_correct`
 (`message.rs`) asserts every param-6 id is `Source::Accessory` and every param-7 id is
 `Source::Device`, and `declared_directions_match_apples_catalog` (`features.rs`) does the same for
-the generated table. **THIS DOCUMENT IS NOT COVERED BY EITHER TEST**, which is why five entries in §2
-were wrong until 2026-08-16. Re-derive from `spec.rs` — which is generated verbatim from Apple's
-`i2mspecarchive` and marked do-not-hand-edit — never from this prose.
+the generated table. **This document is not covered by either test** (five §2 entries were wrong until
+2026-08-16). Re-derive directions from `spec.rs` (generated verbatim from Apple's `i2mspecarchive`,
+marked do-not-hand-edit), never from this prose.
 
 ---
 
@@ -184,39 +184,39 @@ Box log `/tmp/carplayd_wl.log`, wireless session of 2026-07-25, before §5:
 | 0x4158 CommunicationsUpdate | 0 | Telephony — empty |
 | 0x4171 ListUpdate | 0 | — |
 
-So four categories arrive, not two. Call state works over the RCS tunnel.
+Four categories arrived, not two. Call state worked over the RCS tunnel.
 
-> **⚠️ RE-MEASURED 2026-08-10 — the table above is the OLD floor.** At tier `extended`, same hardware:
-> Identify 342 B, `0x1D02` accepted, and `0x4158 CommunicationsUpdate` = 2 where this document
-> measured 0. The compiled default stays `proven` as the recovery baseline — a doctrine question
-> (docs/carplay/04_CAPABILITIES_AND_CONFIG.md), not a measurement one. Full reasoning: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-2`.
-
-
-> **⚠️ TIER `all` IS REFUTED on the AirPlayTunnel arm (device evidence, 2026-08-10).** iOS named three
-> `voice_over_cursor` ids in a decoded `0x1D03`; skipping them removed the ids but iOS rejected anyway
-> with a GENERIC param-6 objection, so iterative skipping is a dead end. This says nothing against
-> `extended`, which is accepted on this arm. Full reasoning: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-3`.
+> **⚠️ Re-measured 2026-08-10: the table above is the old floor.** At tier `extended`, same hardware:
+> Identify 342 B, `0x1D02` accepted, `0x4158 CommunicationsUpdate` = 2 (measured 0 above). The
+> compiled default stays `proven` as the recovery baseline; that is a doctrine decision
+> (docs/carplay/04_CAPABILITIES_AND_CONFIG.md), not a measurement. Ledger: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-2`.
 
 
-> **⚠️ "ARRIVE" / "WORKS" BELOW DESCRIBE THE 2026-07-25 SESSION ONLY.** The RCS tunnel was dead
+> **⚠️ Tier `all` is refuted on the AirPlayTunnel arm (device evidence, 2026-08-10).** iOS named three
+> `voice_over_cursor` ids in a decoded `0x1D03`. With them skipped, iOS still rejected with a generic
+> param-6 objection, so iterative skipping is a dead end. `extended` is unaffected and accepted on this
+> arm. Ledger: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-3`.
+
+
+> **⚠️ "Arrive" / "works" below describe the 2026-07-25 session only.** The RCS tunnel was dead
 > 2026-07-31 → 08-10 (docs/carplay/05_METADATA_AND_CONTROLS.md §8), so nothing arrived over it in that window. The declaration and
-> subscribe findings are unaffected — the failure was one layer below. Wired was unaffected
-> throughout. Full reasoning: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-4`.
+> subscribe findings are unaffected (the failure was one layer below). Wired was unaffected
+> throughout. Ledger: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-47-4`.
 
 
 **Call History is locally derived, not received.** `MetadataWindow.swift` moves `activeCall` into
-`callHistory` when a 0x4155 reports the call disconnected. Those entries are calls this session
-observed. The iPhone's own Recents and Favorites lists — 0x4171 ListUpdate, the `recentCall` and
-`favorite` JSON kinds — had not arrived as of this pre-§5 measurement; across 131 host-app logs there was
-not one `recentCall` (**UNVERIFIED (no archived evidence)** for the 131-log census).
-The Call History tab is real but shows only what happened while connected.
-*(Corrected 2026-10-19: "never arrived" is stale. Three `0x4171 ListUpdate` frames DID arrive over the
-tunnel at tier `extended` after the Contacts & Favorites consent — §6.6 and
-`docs/ops/captures/2026-07-25_SUCCESS_metadata_declaration_accepted.txt`, plus the byte capture
-`2026-07-29_iphone_0x4171_listupdate.txt`. Whether they surface as `recentCall`/`favorite` kinds in the app
-is not shown by any archived capture; `MetadataWindow.swift` handles those kinds.)*
+`callHistory` when a 0x4155 reports the call disconnected, so its entries are calls this session
+observed. The Call History tab shows only what happened while connected.
 
-**Telephony was the genuinely empty tab (pre-§5; one `0x4158` arrived at `extended` on 2026-07-25, two on 2026-08-10 — §4 callout, §6.6).** It is fed exclusively by 0x4158 CommunicationsUpdate:
+The iPhone's own Recents and Favorites lists (0x4171 ListUpdate; JSON kinds `recentCall` and
+`favorite`) had not arrived as of this pre-§5 measurement: across 131 host-app logs there was not one
+`recentCall` (**UNVERIFIED (no archived evidence)** for the 131-log census). Since then, three
+`0x4171 ListUpdate` frames arrived over the tunnel at tier `extended` after the Contacts & Favorites
+consent (§6.6; `docs/ops/captures/2026-07-25_SUCCESS_metadata_declaration_accepted.txt`; byte capture
+`2026-07-29_iphone_0x4171_listupdate.txt`). No archived capture shows them surfacing as
+`recentCall`/`favorite` kinds in the app; `MetadataWindow.swift` handles those kinds.
+
+**Telephony was the empty tab (pre-§5; one `0x4158` arrived at `extended` on 2026-07-25, two on 2026-08-10 — §4 callout, §6.6).** It is fed exclusively by 0x4158 CommunicationsUpdate:
 carrier, signal strength, registration status, active call count, voicemail count, airplane mode, mute,
 telephony-enabled.
 
@@ -231,15 +231,14 @@ Two distinct reasons for the two gaps:
 2. **Everything else was never asked for.** Power, app discovery, media library, VoiceOver, Bluetooth
    connection and the device-info updates are neither declared nor subscribed.
 
-The parsing and display sides are not the constraint. `iap2-core::metadata` has working parsers for
+Parsing and display were not the constraint. `iap2-core::metadata` has working parsers for
 `communications` (0x4158) and `list_update` (0x4171); a single `metadata::dispatch` call dispatches them;
 `MetadataWindow.swift` handles the `communications`, `recentCall` and `favorite` JSON kinds. The
-pipeline is complete from the wire inwards. Nothing arrives to feed it.
+pipeline was complete from the wire inwards; nothing arrived to feed it.
 
-Note on measuring this from the host app's log: it records records #1–3, every 50th, and (added since)
-the first record of each kind (`if firstOfKind || jsonCount <= 3 || jsonCount % 50 == 0`,
-`MetadataWindow.swift`; corrected 2026-10-19, the `firstOfKind` arm was missing). Kind counts taken from
-it are a sample, not a census. Use the box log.
+Measuring from the host app's log: it records records #1–3, every 50th, and the first record of each
+kind (`if firstOfKind || jsonCount <= 3 || jsonCount % 50 == 0`, `MetadataWindow.swift`). Kind counts
+from it are a sample, not a census. Use the box log for counts.
 
 ---
 
@@ -247,25 +246,28 @@ it are a sample, not a census. Use the box log.
 
 #### 5.1 One table
 
-`iap2-core/src/features.rs` is the box-side table that Identify params 6 and 7 and the subscribe
-sequence are all GENERATED from, on both transports — never hand-edit one of the three independently
-(the generation invariant, §5.6). Each entry names the `Start*` id we send, the `*Update` ids we
-expect, and the field selectors for the subscribe body. Per docs/carplay/04_CAPABILITIES_AND_CONFIG.md, the app's pushed config is the
-source of truth for WHICH TIER (and skip list) is selected — landed 2026-08-10 (§5.2 MIGRATED paragraph). The
-table CONTENT (ids, selectors, which tier each feature belongs to) is compiled and is not app-pushed; the levers
-of §5.2 are the app-less bench path only. *(Corrected 2026-10-19: this paragraph still described the tier
-selection as "interim … pending migration to app-pushed config".)*
+`iap2-core/src/features.rs` is the box-side table from which Identify params 6 and 7 and the subscribe
+sequence are all GENERATED, on both transports. Never hand-edit one of the three independently (the
+generation invariant, §5.6). Each entry names the `Start*` id we send, the `*Update` ids we expect, and
+the field selectors for the subscribe body.
 
-They used to be three hand-maintained lists in three files, and they drifted: 0x4157 and 0x4170 were
-being subscribed while 0x4158 and 0x4171 were absent from param 7, so iOS ignored both for the
-project's entire history. `message.rs::ident_info_wired_message_lists_are_byte_pinned` (`message.rs` test)
-byte-pins BOTH wired lists (params 6 and 7) at the proven policy and asserts the full extended-tier id vectors;
-its closing loop asserts only that every expected update is declared receivable (the sendable half of that
-loop is not asserted, because the refuted `rx-only` mode breaks it on purpose). Rule 2/3 below are separately
-tested in `features.rs` (`no_receive_is_declared_without_its_send`,
-`subscribe_tier_never_exceeds_the_declared_send_tier`), and direction by
-`declared_message_lists_are_direction_correct` — a test assertion, not a compile-time guarantee.
-*(Corrected 2026-10-19: the earlier sentence described only the closing loop.)*
+- **Tier selection:** per docs/carplay/04_CAPABILITIES_AND_CONFIG.md, the app's pushed config selects WHICH TIER (and skip list);
+  landed 2026-08-10 (§5.2 MIGRATED paragraph).
+- **Table content** (ids, selectors, which tier each feature belongs to): compiled, not app-pushed.
+- The levers of §5.2 are the app-less bench path only.
+
+Before the table, these were three hand-maintained lists in three files, and they drifted: 0x4157 and
+0x4170 were subscribed while 0x4158 and 0x4171 were absent from param 7, so iOS ignored both.
+
+Tests:
+
+- `message.rs::ident_info_wired_message_lists_are_byte_pinned` (`message.rs` test) byte-pins BOTH wired
+  lists (params 6 and 7) at the proven policy and asserts the full extended-tier id vectors. Its closing
+  loop asserts only that every expected update is declared receivable; the sendable half is not asserted,
+  because the refuted `rx-only` mode breaks it on purpose.
+- Rules 2/3 below: `features.rs` (`no_receive_is_declared_without_its_send`,
+  `subscribe_tier_never_exceeds_the_declared_send_tier`).
+- Direction: `declared_message_lists_are_direction_correct` (a test assertion, not a compile-time guarantee).
 
 Field ids come from Apple's `iap2messages-internal.i2mspecarchive` via `tools/i2mspec_dump.py`, which
 decodes the NSKeyedArchiver graph the Simulator ships. `tools/i2mspec_dump.py --message 0x4158 --text`
@@ -284,19 +286,18 @@ parameter ids; do not hand-derive them.
 VoiceOver, hosts AssistiveTouch, browses the library — which changes how iOS drives the head unit,
 not just what it reports. Everything in `Extended` only reports state.
 
-`rx-only` also exists — param 6 at the baseline, param 7 grown. It is a **documented dead end**, kept
-only so the experiment is not repeated: it constructs exactly the condition Apple's reason enum calls
+`rx-only` (param 6 at the baseline, param 7 grown) is a **documented dead end**, kept only so the
+experiment is not repeated: it constructs the condition Apple's reason enum calls
 `OptionalMsgNotValidWithoutRequiredMsgs` (§6.2).
 
-The compiled default is `proven` — an interim safety floor per docs/carplay/04_CAPABILITIES_AND_CONFIG.md (compiled box-side defaults for
+The compiled default is `proven`, an interim safety floor per docs/carplay/04_CAPABILITIES_AND_CONFIG.md (compiled box-side defaults for
 configurable values are to be retired as the app-pushed config covers tier selection). A build that
 defaults to a declaration the device may reject cannot hold a session, and the failure is
 unrecoverable within it.
 
-Levers (box-side, APP-LESS BENCH ONLY since the 2026-08-10 migration below — with an app connected the pushed tier wins; corrected 2026-10-19,
-this said "until then these are how the current build is driven"), resolved ONCE per process (not per Identify) and cached —
-editing the file mid-run has no effect until the daemon restarts, which matters for the long-lived
-`iap2d`:
+Levers: box-side, app-less bench only since the 2026-08-10 migration below (with an app connected the
+pushed tier wins). They are resolved once per process (not per Identify) and cached: editing the file
+mid-run has no effect until the daemon restarts, which matters for the long-lived `iap2d`.
 
 ```
 CARPLAY_METADATA=proven|extended|all|rx-only     # environment
@@ -304,39 +305,46 @@ CARPLAY_METADATA=proven|extended|all|rx-only     # environment
 CARPLAY_METADATA_SKIP=power,destination          # environment equivalent of skip=
 ```
 
-The file is read **unconditionally** — `file_setting()` is always called. Only the tier *word* loses to `CARPLAY_METADATA`; the `skip=` lists **concatenate**, so the file's `skip=` applies even when `CARPLAY_METADATA` sets the tier. `/tmp` is tmpfs on the box, so a reboot always
-returns to the compiled default — an experiment cannot strand a working session. **Re-arm after any box
-reboot** with `echo extended > /tmp/carplay_metadata`.
+- The file is read **unconditionally** (`file_setting()` is always called).
+- Only the tier *word* loses to `CARPLAY_METADATA`. The `skip=` lists **concatenate**, so the file's
+  `skip=` applies even when `CARPLAY_METADATA` sets the tier.
+- `/tmp` is tmpfs on the box, so a reboot always returns to the compiled default; an experiment cannot
+  strand a working session. **Re-arm after any box reboot** with `echo extended > /tmp/carplay_metadata`.
 
 **MIGRATED 2026-08-10 (docs/carplay/04_CAPABILITIES_AND_CONFIG.md B3) — these levers are now the APP-LESS BENCH PATH ONLY.** Tier
-selection rides the app-pushed `metadata: {tier, skip}` section: the app emits it in every config
-push (macOS: Settings ▸ Vehicle ▸ Data feeds ▸ Metadata declaration + Skip features, `VehicleTab.swift` Data feeds section,
-emitter `SettingsWindow.swift` `metadataYAML`, pickers offer proven/extended/all only; Android: `tier` only, no skip,
-`VehicleConfigYaml.kt` `metadata:` emit; shipping `proven`, byte-equivalent to the compiled floor) and each daemon arms it once per
-process before its Identify — iap2d at startup and again at SendIdentify, carplayd per control
-connection (`iap2d/src/main.rs` at startup and at SendIdentify, `carplayd/src/main.rs` config load), via `iap2_core::config::Iap2Config::arm_metadata_policy` (`config.rs`) →
-`features::arm_pushed_policy` (`features.rs`; first-arm-wins, so one link's declaration and its subscribes always
-come from one snapshot). Precedence is **pushed > env > file > compiled `proven`**, so with an app
-connected the re-arm instruction above has no effect — raise the tier in the app. The app-pushed
-path REFUSES `rx-only` outright, and the app re-pushes on every SUBSCRIBE, which retires the re-arm
-wart. **When a CHANGED tier takes effect differs per arm** (arming is first-arm-wins per process):
-carplayd is spawned per session, so the AirPlayTunnel arm picks up a new tier on the next session;
-iap2d is long-lived and survives app teardown, so the WIRED arm changes only when iap2d restarts —
-a phone unplug/replug (the gadget goes un-CONFIGURED, iap2d exits, `projection_up.sh` respawns it),
-NOT an app reconnect. A differing push against an already-armed process logs
-`pushed metadata tier … IGNORED`. The pushed tier governs the WIRED and AirPlayTunnel Identifies only. The BT-time
-Identify is unreachable from it: its params 6/7 are a hardcoded list in `message.rs`'s `TransportComponent::Wireless`
-arm that never consults the policy, so the byte-pin (§5.3) is structural. Do not wire the tier into that arm to "fix
-the inconsistency". The `skip` list from a pushed config REPLACES the bench lists rather than
-concatenating: app intent must not be silently mixed with stale on-box experiment state.
+selection rides the app-pushed `metadata: {tier, skip}` section.
+
+- **Emitters.** The app emits the section in every config push. macOS: Settings ▸ Vehicle ▸ Data feeds ▸
+  Metadata declaration + Skip features (`VehicleTab.swift` Data feeds section; emitter
+  `SettingsWindow.swift` `metadataYAML`; pickers offer proven/extended/all only). Android: `tier` only,
+  no skip (`VehicleConfigYaml.kt` `metadata:` emit). Shipping value `proven`, byte-equivalent to the
+  compiled floor.
+- **Arming.** Each daemon arms it once per process before its Identify: iap2d at startup and again at
+  SendIdentify, carplayd per control connection (`iap2d/src/main.rs` at startup and at SendIdentify,
+  `carplayd/src/main.rs` config load), via `iap2_core::config::Iap2Config::arm_metadata_policy`
+  (`config.rs`) → `features::arm_pushed_policy` (`features.rs`). First-arm-wins, so one link's
+  declaration and its subscribes always come from one snapshot.
+- **Precedence:** **pushed > env > file > compiled `proven`**. With an app connected the re-arm
+  instruction above has no effect; raise the tier in the app. The app-pushed path REFUSES `rx-only`,
+  and the app re-pushes on every SUBSCRIBE, so no re-arm is needed.
+- **When a CHANGED tier takes effect differs per arm** (arming is first-arm-wins per process). carplayd
+  is spawned per session, so the AirPlayTunnel arm picks up a new tier on the next session. iap2d is
+  long-lived and survives app teardown, so the WIRED arm changes only when iap2d restarts: a phone
+  unplug/replug (the gadget goes un-CONFIGURED, iap2d exits, `projection_up.sh` respawns it), NOT an app
+  reconnect. A differing push against an already-armed process logs `pushed metadata tier … IGNORED`.
+- **Scope.** The pushed tier governs the WIRED and AirPlayTunnel Identifies only. The BT-time Identify is
+  unreachable from it: its params 6/7 are a hardcoded list in `message.rs`'s `TransportComponent::Wireless`
+  arm that never consults the policy, so the byte-pin (§5.3) is structural. Do not wire the tier into
+  that arm to "fix the inconsistency".
+- **Skip.** A pushed `skip` list REPLACES the bench lists rather than concatenating, so app intent is
+  never mixed with stale on-box experiment state.
 
 **gm_ccpa pushes no tier.** The gm_ccpa app runs the receiver in-process (`carplay-jni`) with a static `/info` and `CARPLAY_WIRELESS_METADATA=1`; no `metadata:` section is pushed and no `arm_metadata_policy` call exists under `host/gm_ccpa`, so its tunnel Identify uses the compiled/env/file default (`proven`). **UNVERIFIED** beyond that code search: no run has confirmed the declared tier on that host.
 
 #### 5.3 What the declaration became
 
-Wireless tunnel, `extended` — the shape iOS accepted (~342 B Identify; corrected 2026-08-01: was
-340 B — `0xAD03 RequestAppDiscoveryAppIcons` was added to `app_discovery`'s param 6 on 2026-07-30,
-`features.rs`, adding 2 bytes):
+Wireless tunnel, `extended`: the shape iOS accepted (~342 B Identify: 340 B plus 2 B for
+`0xAD03 RequestAppDiscoveryAppIcons`, added to `app_discovery`'s param 6 on 2026-07-30, `features.rs`):
 
 ```
 param 6  0x5000 0x5002  0x5200 0x5203  0x4154
@@ -354,8 +362,8 @@ legal only while `0x5200` is in param 6; `active_with_skip` drops `lane_guidance
 (`features.rs`).
 
 The Bluetooth-time Identify is untouched and must stay that way: docs/wireless/00_WIRELESS_CARPLAY.md recorded iOS
-rejecting params-6/7 growth there twice, breaking the WiFi handoff. Note that those rejects carried
-only the generic marker, so what they actually objected to was never established (§6.2).
+rejecting params-6/7 growth there twice, breaking the WiFi handoff. Those rejects carried only the
+generic marker, so what they objected to was never established (§6.2).
 
 #### 5.4 Bug fixed on the way
 
@@ -379,14 +387,15 @@ one-off telephony pane. Unmapped kinds still land in the category's event list, 
 
 #### 5.6 Declaration rules iOS enforces
 
-Learned from the device, not inferred. Rule 1 is structural in `features.rs` (the `Trigger` type makes an
-unpaired Start a deliberate, evidence-carrying `UnpairedStart` — `0x4154` is the only one, guarded by
-`unpaired_starts_are_exactly_the_documented_exceptions` — and
-`every_start_is_paired_with_apples_own_stop` checks the Stop is Apple's own); rule 2 is enforced by rider
-dependencies (`Trigger::RidesOn`) plus the test `no_receive_is_declared_without_its_send`; rule 3 is a test
-assertion (`subscribe_tier_never_exceeds_the_declared_send_tier`); rule 4 (consent) is not encoded at all and is
-not representable as a protocol invariant. *(Corrected 2026-10-19: earlier text said Rules 1 and 2 are structural
-and an unpaired Start is "unwritable".)*
+Learned from the device, not inferred. Enforcement:
+
+- Rule 1: structural in `features.rs`. The `Trigger` type makes an unpaired Start a deliberate,
+  evidence-carrying `UnpairedStart` (`0x4154` is the only one, guarded by
+  `unpaired_starts_are_exactly_the_documented_exceptions`), and
+  `every_start_is_paired_with_apples_own_stop` checks the Stop is Apple's own.
+- Rule 2: rider dependencies (`Trigger::RidesOn`) plus the test `no_receive_is_declared_without_its_send`.
+- Rule 3: a test assertion (`subscribe_tier_never_exceeds_the_declared_send_tier`).
+- Rule 4 (consent): not encoded; not representable as a protocol invariant.
 
 1. **A `Start*` must be declared with its `Stop*`.** Omitting the Stop returns
    `RequiredInfoMissing` against the Stop id and rejects the whole feature (§6.3). Declaration is a
@@ -394,8 +403,8 @@ and an unpaired Start is "unwritable".)*
    Destination Sharing additionally requires `0x10DD DestinationInformationStatus`.
 2. **A receive must not be declared without its send.** Apple's reason enum names this
    `OptionalMsgNotValidWithoutRequiredMsgs`; it is what refuted `rx-only` (§6.2).
-3. **A subscribe for an id param 6 does not declare is silently ignored** — no error, no data. This is
-   how 0x4157/0x4170 were sent for the project's history with nothing coming back (§4).
+3. **A subscribe for an id param 6 does not declare is silently ignored** — no error, no data.
+   0x4157/0x4170 were sent this way with nothing coming back (§4).
 4. **Some feeds need user consent.** 0x4170 prompts for Contacts & Favorites on the iPhone. The prompt
    is driven by the iAP2 declaration, not by any Bluetooth profile (§6.4).
 
@@ -422,13 +431,15 @@ code, because selectors gate whether fields exist at all.
 = 42 (matches Identify param 30, `message.rs`, param 30 block) + selector 1 `SourceName` + selector 2
 `SourceSupportsRouteGuidance` + selector 3 `SupportsExitInfo` (18 B body). Nothing else.
 
-*(Changed 2026-10-19 — ExitInfo test, RESULT BELOW (verified): selector 3 is now sent UNCONDITIONALLY (`metadata.rs`; body was 14 B
-with selectors 1/2 only, so the tunnel-arm link frame grows 30 B -> 34 B). Motivation: an iPhone-side capture
-showed iOS holding gated 0x5201 ids 21/23 in carkitd's dict while stripping them from the wire, and a 13-maneuver
-0x5202 burst on a highway route carried ids 0..11 only while the iPhone itself displayed "Exit 9". Identify is
-unchanged (0x5200/0x5203 were already declared, `features.rs` `route_guidance`). This is a test/interim placement: per
-docs/carplay/04_CAPABILITIES_AND_CONFIG.md the selector set should become app-pushed config once the result is in.
-Result: see "Verified 2026-10-19" below.)*
+**Change (2026-10-19, ExitInfo test).** Selector 3 is sent UNCONDITIONALLY (`metadata.rs`). The body
+was 14 B with selectors 1/2 only, so the tunnel-arm link frame grows 30 B -> 34 B.
+
+- Motivation: an iPhone-side capture showed iOS holding gated 0x5201 ids 21/23 in carkitd's dict while
+  stripping them from the wire, and a 13-maneuver 0x5202 burst on a highway route carried ids 0..11 only
+  while the iPhone itself displayed "Exit 9".
+- Identify is unchanged (0x5200/0x5203 were already declared, `features.rs` `route_guidance`).
+- Placement is test/interim: per docs/carplay/04_CAPABILITIES_AND_CONFIG.md the selector set should become app-pushed config.
+- Result: "Verified 2026-10-19" below.
 
 **Verified 2026-10-19 (live, tier `extended`, AirPlayTunnel arm via carplayd, highway route; route data deliberately not recorded here).**
 1. *Control:* with selectors 1,2 only (body 14 B, tunnel frame 30 B) a 13-maneuver 0x5202 burst carried param ids 0..11
@@ -439,14 +450,17 @@ Result: see "Verified 2026-10-19" below.)*
    "iAP2 metadata: exitInfo seen on maneuver idx 6"; the box logged 36x 0x5202 and 16x 0x5204. Other maneuvers had none.
    Conclusion: the gate is real, selector 3 suffices, and the parser path (0x5202 id 13 -> `exitInfo` JSON -> app) works
    end to end.
-3. *Not proven:* (a) the iPhone-side capture (`idevicesyslog -p accessoryd -p carkitd`) caught 0x5201 frames but dropped the
-   0x5202/0x5204 burst (stream drop), so id 13 was never seen as raw wire bytes *on this OCBM box*; the evidence is the box parser's JSON (only
-   id 13 yields `exitInfo`). *(Follow-up 2026-10-19, second accessory type: on a stock CPC200 with patched ARMiPhoneIAP2 v6
-   the same iPhone-side capture caught the 0x5202 frames: accessory 0x5200 ids [0,1,2,3], a 20-maneuver burst with id 13 on one
-   maneuver, text "Exit 9" decoded from raw wire bytes. Raw hex still not archived. Ledger `R-49-13`; CPC200 `ARMiPhoneIAP2_patches/02_nav_patch.md` §6c.)* The raw-hex lever above was built but left off. (b) One exit, one route, no off-ramp
-   (maneuver type 8/22/23) tested. (c) Whether the NEXT MANEUVER card renders the exit text was not observed. (d) The
-   logs/screenshots hold route data and are NOT archived in `docs/ops/captures/`: **UNVERIFIED (no archived evidence)** as
-   files; a future session should archive a scrubbed raw capture.
+3. *Not proven:*
+   - (a) The iPhone-side capture (`idevicesyslog -p accessoryd -p carkitd`) caught 0x5201 frames but dropped the
+     0x5202/0x5204 burst (stream drop), so id 13 was never seen as raw wire bytes *on this OCBM box*; the evidence is the
+     box parser's JSON (only id 13 yields `exitInfo`). Follow-up 2026-10-19, second accessory type (stock CPC200 with
+     patched ARMiPhoneIAP2 v6): the same iPhone-side capture caught the 0x5202 frames: accessory 0x5200 ids [0,1,2,3], a
+     20-maneuver burst with id 13 on one maneuver, text "Exit 9" decoded from raw wire bytes. Raw hex still not archived.
+     Ledger `R-49-13`; CPC200 `ARMiPhoneIAP2_patches/02_nav_patch.md` §6c. The raw-hex lever (below) was built but left off.
+   - (b) One exit, one route, no off-ramp (maneuver type 8/22/23) tested.
+   - (c) Whether the NEXT MANEUVER card renders the exit text was not observed.
+   - (d) The logs/screenshots hold route data and are NOT archived in `docs/ops/captures/`: **UNVERIFIED (no archived
+     evidence)** as files. Next action: archive a scrubbed raw capture.
 4. *Lane guidance (0x5204):* delivered live at tier `extended` on the tunnel arm without Identify param 30 sub 8 declared
    (counts above; Lanes card populated). This is live-observed evidence replacing the unarchived 2026-07-29 "x12" claim,
    but there is still no archived raw capture. On the wire the pre-change 13-maneuver burst had NO id 12 on any maneuver
@@ -459,9 +473,10 @@ Result: see "Verified 2026-10-19" below.)*
    frames showed ids 0..20 only while carkitd's dictionary also held id 21 (timezone) and id 23 (charging list), so
    selectors 4/5 gate ids 21+ the same way (inference; selectors 4/5 NOT yet sent to confirm). This also explains the old
    "iPhone sends all 21 fields" note: 21 is what iOS sends with selectors 1,2 only.
-6. *Code state:* test build deployed to the box, committed in `bbf3325` (corrected 2026-10-19: this said "uncommitted"); selector 3 unconditional (`metadata.rs`, comment marks it
-   test/interim); selectors 4/5 unsent; app change = Exit Info (raw) card + os_log in `MetadataWindow.swift`. Follow-up not
-   done: make selectors 3/4/5 part of the app-pushed config.
+6. *Code state:* committed in `bbf3325`; the test build went to the box as a bench development push (a unit carrying
+   hand-copied parts is INCOMPLETE and must not be distributed). Selector 3 unconditional (`metadata.rs`, comment marks it
+   test/interim); selectors 4/5 unsent; app change = Exit Info (raw) card + os_log in `MetadataWindow.swift`. Open
+   follow-up: make selectors 3/4/5 part of the app-pushed config.
 
 **Raw route-guidance hex lever (added 2026-10-19, bench/logging only, OFF by default).** `touch /tmp/carplay_rg_hex`
 on the box (or spawn the daemon with `CARPLAY_RG_HEX` set) and both receive paths — wireless `receiver::events`
@@ -482,10 +497,10 @@ road/destination text — arm it only for a capture.
 | 4 `DestinationTimeZoneOffsetMinutes` | "Must be included to receive DestinationTimeZoneOffsetMinutes" | 0x5201 id 21 | yes (`metadata.rs` `route_guidance`) — never requested |
 | 5 `EVChargeInfo` | gates DestinationChargingInfo, ChargingStationInfo, ArrivalBatteryLevel, DepartureBatteryLevel, CompletedTripBatteryLevel | 0x5201 ids 22–26 | only id 24 (`metadata.rs` `route_guidance`) — never requested |
 
-*(Corrected 2026-10-19: the `start_route_guidance` comment in `metadata.rs` already says ExitInfo/timezone/EV are gated by ids 3/4/5; no
-doc stated the consequence. Superseded for selector 3 and 0x5201 ids 21/23: withholding verified live 2026-10-19 (above). The raw-wire
-evidence is not archived, so it is **UNVERIFIED (no archived evidence)** as files; selectors 4/5 withholding was inferred
-from the iPhone-side decode, not tested by sending them.)*
+The `start_route_guidance` comment in `metadata.rs` records that ExitInfo/timezone/EV are gated by ids 3/4/5.
+Withholding is verified live 2026-10-19 for selector 3 and 0x5201 ids 21/23 (above); the raw-wire evidence is not
+archived, so it is **UNVERIFIED (no archived evidence)** as files. Selector 4/5 withholding is inferred from the
+iPhone-side decode, not tested by sending them.
 
 Selectors 1/2 are sent, and the fields they unlock (0x5201 id 19 `SourceName`, id 20 `SourceSupportsRouteGuidance`) are
 NOT decoded by `iap2_core::metadata::route_guidance` (`metadata.rs`); only the box-side typed decoder
@@ -503,7 +518,7 @@ only the box log summary (`receiver/src/events.rs`), not the host JSON.
 * 0x5204: 0 (component id) and 3 `LaneGuidanceDescription` (`metadata.rs` `lane_guidance`).
 
 Because 0x5201 ids 16–18 and 0x5202 id 12 are dropped, lane guidance cannot be tied to its maneuver or gated by
-`PresentLaneGuidance` on the host side today (and the 2026-10-19 wire burst carried no id 12 anyway). Also note Identify param 30 omits sub 8
+`PresentLaneGuidance` on the host side today (and the 2026-10-19 wire burst carried no id 12 anyway). Identify param 30 omits sub 8
 `MaxLaneGuidanceStorageCapacity`, which Apple's note says "must be included to receive Lane Guidance"
 (`message.rs`, param 30 comment); that code comment records that the claimed 2026-07-29 `0x5204` delivery contradicts the
 gate, but that capture is not archived (§2 table row for 0x5204), so the gate is **UNVERIFIED either way** (2026-10-19: 0x5204 was live-delivered without sub 8 declared, which weighs against
@@ -513,8 +528,8 @@ the gate, but is counted at the box, not an archived capture).
 
 ### 6. Device results, 2026-07-25
 
-Three sessions against a real iPhone. The third produced the answer; the first two are recorded because
-each refuted a standing belief.
+Three sessions against a real iPhone. The third produced the answer; the first two each refuted a
+standing belief.
 
 #### 6.1 `extended` — rejected, no detail
 
@@ -527,11 +542,14 @@ Param 6 held at the accepted baseline, param 7 grown. First reject named a speci
 `[param 6][], [param 7][0x4171]`. Dropping `call_history` removed that complaint and the message was
 still rejected, now with the bare param-6 marker — while param 6 had not changed at all.
 
-Two conclusions. The bare param-6 marker is a **generic rejection marker, not a statement about param 6's
-contents**; docs/wireless/00_WIRELESS_CARPLAY.md's "params 6/7 growth is rejected as a class" was read off that marker in runs that
-happened to grow param 6, so it was confounded and is not supported. And `rx-only` is structurally
-invalid: Apple's reason enum contains `OptionalMsgNotValidWithoutRequiredMsgs`, which is exactly what
-declaring a receive without its send constructs. The mode is retained only as a documented dead end.
+Conclusions:
+
+1. The bare param-6 marker is a **generic rejection marker, not a statement about param 6's contents**.
+   docs/wireless/00_WIRELESS_CARPLAY.md's "params 6/7 growth is rejected as a class" was read off that marker in runs that
+   grew param 6, so it is confounded and not supported.
+2. `rx-only` is structurally invalid: Apple's reason enum contains `OptionalMsgNotValidWithoutRequiredMsgs`,
+   which is what declaring a receive without its send constructs. The mode is retained only as a
+   documented dead end.
 
 #### 6.3 The reject reason, read from the phone
 
@@ -550,9 +568,9 @@ iapreject:  Param: MessagesSentByAccessory
     [msgID: 0xad02 Reason: RequiredInfoMissing]    StopAppDiscoveryUpdates
 ```
 
-**iOS requires each `Start*` to be declared together with its `Stop*`.** The table set `stop: None` on
-every new feature, reasoning that we never send a Stop so there was nothing to declare. Declaration is a
-capability statement, not a promise of traffic. Fixed: every extended and capability feature now
+**iOS requires each `Start*` to be declared together with its `Stop*`.** The table had set `stop: None`
+on every new feature because we never send a Stop. Declaration is a capability statement, not a promise
+of traffic. Fixed: every extended and capability feature now
 declares its Stop, and Destination Sharing additionally declares `0x10DD DestinationInformationStatus`.
 
 `call_state` is deliberately left without `0x4156` — the baseline iOS accepts omits it, and iOS did not
@@ -563,16 +581,17 @@ ask for it.
 The 6.3 session prompted the user for **Contacts & Favorites** on the iPhone, from declaring
 `0x4170 StartListUpdates` alone.
 
-This closes the question of whether call history needs a Bluetooth phonebook profile. It does not. At
-the time of this session the adapter advertised exactly one SDP service — "Wireless iAPv2",
+Call history does not need a Bluetooth phonebook profile. At the time of this session the adapter advertised exactly one SDP service — "Wireless iAPv2",
 `00000000-deca-fade-deca-deafdecacaff`, SerialPort descriptor, no HFP, no PBAP, no MAP
-(`crates/bt-common/src/sdp_server.rs` `iap2_service`) — and the consent prompt appeared anyway. (Since
-2026-09-03 the same responder additionally advertises an Android Auto SDP record — `sdp_server::run_services`
-in `crates/vendor/wireless/src/main.rs` — but that record carries no phonebook profile either, so the
+(`crates/bt-common/src/sdp_server.rs` `iap2_service`) — and the consent prompt appeared anyway. (The
+responder now always serves the iAP2 record (channel 1) plus Hands-Free (HFP-HF, channel 5) and Headset
+(HSP-HS, channel 6) records, and adds the Android Auto record (channel 4) only when the box raises its
+own AP and the pushed config sets `android_auto: true` — `sdp_server::run_services` in
+`crates/vendor/wireless/src/main.rs`. None of these is a phonebook profile (no PBAP, no MAP), so the
 conclusion is unaffected.) The grant is driven by the iAP2 declaration and is held against the Bluetooth
 device identity, which iOS joins to the CarPlay vehicle entry (forgetting one removes the other).
 
-It also explains 6.2's `0x4171` complaint: consent had not yet been granted when that session ran.
+This also explains 6.2's `0x4171` complaint: consent had not yet been granted when that session ran.
 
 No PBAP/HFP stub is required.
 
@@ -587,13 +606,16 @@ OptionalMsgNotValidWithoutRequiredMsgs · NotValidWithoutRequiredTransport · No
 NotValidWithoutAssociatedData · InvalidData · FeatureNotSupportedByClass
 ```
 
-Capture with `idevicesyslog -u <udid> -p accessoryd -o <file>` during the session — **wireless only**:
-in a wired session the phone's USB port is on the box, so the live capture is impossible; run wired,
-re-plug the phone on the Mac and pull the archive retroactively (docs/ops/02_TESTING.md §"The trace persists",
-2026-09-05) — then `grep -E "iapreject|Identification info rejected"`. Both transports also log a decoded line next to the
-raw payload: `RX 0x1D03 decoded: param 7 unsupported: 0x4171 ListUpdate`.
+1. Capture with `idevicesyslog -u <udid> -p accessoryd -o <file>` during the session (**wireless only**).
+   In a wired session the phone's USB port is on the box, so live capture is impossible: run wired,
+   re-plug the phone on the Mac and pull the archive retroactively (docs/ops/02_TESTING.md §"The trace persists",
+   2026-09-05).
+2. `grep -E "iapreject|Identification info rejected"`.
 
-Three sessions were spent guessing at a reject the phone was willing to explain in one.
+Both transports also log a decoded line next to the raw payload:
+`RX 0x1D03 decoded: param 7 unsupported: 0x4171 ListUpdate`.
+
+(Three sessions were spent bisecting a reject that one `accessoryd` capture explains.)
 
 #### 6.6 Fourth session — Identify accepted, data flowing on the box
 
@@ -621,13 +643,12 @@ Inbound over the RCS tunnel, one session:
 
 The declaration problem is solved. Call history arrives, after the Contacts & Favorites consent.
 
-**Open:** the host app's Telephony, Power and Device panes read empty despite the records reaching it
-(its log shows `device` records at #1–3). The remaining fault is between the box's JSON field names and
-the app's key lookups, or in the box parsers emitting empty objects. Diagnosis was slow because a pane
-whose fields do not map renders as "nothing arrived", which is indistinguishable from a protocol
-failure. Fixed: every structured record is now also kept raw in its category's event list, and
-`KeyValuePane` renders those raw records when no field mapped. The next session sees the actual JSON in
-the pane.
+**Open:** the host app's Telephony, Power and Device panes read empty although the records reach it
+(its log shows `device` records at #1–3). The fault is either a mismatch between the box's JSON field
+names and the app's key lookups, or box parsers emitting empty objects. A pane whose fields do not map
+renders as "nothing arrived", indistinguishable from a protocol failure. Fixed: every structured record
+is now also kept raw in its category's event list, and `KeyValuePane` renders those raw records when no
+field mapped, so the pane shows the actual JSON.
 
 Also hardened: `device_update` and `lane_guidance` indexed `v[0]` without a length check. An empty TLV
 value would have panicked the metadata thread.
@@ -641,18 +662,17 @@ value would have panicked the metadata thread.
 Status: authoritative for the wireless iAP2 transport. Supersedes the transport premise of docs/wireless/00_WIRELESS_CARPLAY.md.
 
 Wireless iAP2 does not ride `iAPSendMessage` inside `POST /command` for inbound traffic. iOS opens a
-RemoteControlSession (RCS) DataStream — SETUP stream type 130 — and carries the iAP2 link there. This
-project never answered that SETUP, so the channel never existed, which is why no inbound iAP2 frame
-arrived in its history.
+RemoteControlSession (RCS) DataStream — SETUP stream type 130 — and carries the iAP2 link there. Before
+this work the project never answered that SETUP, so the channel never existed and no inbound iAP2 frame
+arrived.
 
-Confirmed working on hardware 2026-07-25: link establishment, MFi authentication, identification,
+Confirmed on hardware 2026-07-25: link establishment, MFi authentication, identification,
 NowPlaying, RouteGuidance, CallState and album artwork all operate over this channel.
 
-> **⚠️ OPERATIONAL STATUS ONLY IS STALE — the protocol facts below are unaffected and remain
-> correct.** Read every present-tense "works / operates / confirmed in service" claim as **"proven
-> once on 2026-07-25, then regressed on 2026-07-31"**; the channel was dead 2026-07-31 → 08-10 (§8),
-> and the code that produced the 07-25 result was never committed in that form. Read §8 before
-> trusting any claim about what currently runs. [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-45-1`.
+> **⚠️ Operational status below is stale; the protocol facts are correct.** Read every present-tense
+> "works / operates / confirmed in service" claim as **"proven once on 2026-07-25, then regressed on
+> 2026-07-31"**. The channel was dead 2026-07-31 → 08-10 (§8), and the code that produced the 07-25
+> result was never committed in that form. Read §8 before trusting any claim about what currently runs. [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-45-1`.
 
 Evidence: `captures/2026-07-25_SUCCESS_airplayd_wl_handshake.txt`,
 `captures/2026-07-25_SUCCESS_artwork_session2.txt`,
@@ -691,11 +711,9 @@ carEndpoint_sendCommandOverRCSChannel(FigEndpointRef, FigEndpointRemoteControlSe
 
 `E9459FD0-BCAD-4C45-820F-1E72447EF2F2` is the iAP `clientTypeUUID`.
 
-**CONFIRMED AND EXPANDED 2026-07-30 — there are SEVEN client types, not four, and the pairing is no
-longer inferred.** This paragraph previously listed four and hedged that "the UUID-to-name pairing is
-positional and therefore inferred". Both limitations are now retired. The `CFStringCompare` chain in
-`_DataStreamSessionSetup` (Simulator `CarPlaySDK.framework`, `0xdc04`–`0xdfe4`) sets an integer type
-tag and loads the matching name CFString on the very next instruction, so the pairing is **literal**:
+**Seven client types (confirmed 2026-07-30).** The `CFStringCompare` chain in `_DataStreamSessionSetup`
+(Simulator `CarPlaySDK.framework`, `0xdc04`–`0xdfe4`) sets an integer type tag and loads the matching
+name CFString on the next instruction, so the UUID-to-name pairing is **literal**, not positional:
 
 | tag | name | `clientTypeUUID` |
 |-----|------|------------------|
@@ -709,16 +727,15 @@ tag and loads the matching name CFString on the very next instruction, so the pa
 
 Tags 3 and 4 are independently corroborated on the wire by Apple's own Simulator, which prints name
 and UUID on one line (`DataStream VehicleDataProtocolHigh (id=1) for [..-RCS-274/FF4A6720-…]`). Tags
-5–7 were unknown to this project; `UrlFling` is not hypothetical — `AirPlayUrlFling` appears as a live
+5–7 were previously unknown to this project. `UrlFling` is in use: `AirPlayUrlFling` appears as a live
 log category in the same capture.
 
-**Divergence from Apple worth knowing:** at `0xdc08`, an **absent** `clientTypeUUID` sends Apple's
+**Divergence from Apple:** at `0xdc08`, an **absent** `clientTypeUUID` sends Apple's
 receiver straight to the teardown path (`w8 = -6735`, `__DataStreamSessionTearDown`) — the same path as
 an *unrecognised* UUID. Apple treats absent as a hard SETUP failure, as it does for absent `channelID`
 and `clientUUID`. Our `session.rs` instead defaults an empty string to iAP. That branch should be
 unreachable anyway (see §1.3: the SETUP request carries the real value; the `clientTypeUUID=(-)` in the
-phone's log is a *log line*, not the request), so the deviation is permissive-but-harmless rather than
-a bug — but it is a deviation.
+phone's log is a *log line*, not the request), so the deviation is permissive but harmless.
 
 #### 1.3 SETUP exchange
 
@@ -735,27 +752,27 @@ seed                 = <u64, per session>
 streamConnectionID   = absent
 ```
 
-> **⚠️ `streamConnectionID` ABSENT IS NORMAL AND REQUIRED READING. Never treat it as invalid.**
+> **⚠️ An absent `streamConnectionID` is normal for this stream. Never treat it as invalid.**
 >
-> This stream does **not** carry a `streamConnectionID`, and it never will — it salts from `seed`
-> (§1.4). Any code that parses it as `unwrap_or(0)` and then rejects zero will silently destroy the
-> entire wireless metadata plane, because the stream is skipped before its own handler runs, no
-> `streamID` transport token is returned, and the phone's outbound iAP2 path never exists. The tunnel
-> pins at `Init`, no metadata arrives, and **A/V stays perfectly healthy**, so nothing looks wrong.
+> This stream carries no `streamConnectionID`; it salts from `seed` (§1.4). Code that parses it as
+> `unwrap_or(0)` and rejects zero silently disables the whole wireless metadata plane: the stream is
+> skipped before its own handler runs, no `streamID` transport token is returned, and the phone's
+> outbound iAP2 path never exists. The tunnel pins at `Init`, no metadata arrives, and **A/V stays
+> healthy**, so nothing looks wrong.
 >
-> This is not hypothetical. It happened for ten days, 2026-07-31 → 2026-08-10 (§8).
+> This happened for ten days, 2026-07-31 → 2026-08-10 (§8).
 >
 > The A/V streams (100–102, 110, 111) DO require a non-zero scid — it is their HKDF salt, and Apple
 > enforces it at `AirPlayReceiverSession.c:4343` (the **screen** path). That requirement belongs to
 > those types only. Any guard expressing it must be an **allowlist of the A/V types**, never a
 > deny-list of exceptions; a deny-list silently applies an A/V rule to every stream type Apple adds
-> next, which is exactly how the outage happened.
+> next, which is how the outage happened.
 >
 > **Do not "fix" this by citing R14G17's `_GetStreamSecurityKeys:4723-4747`**, which builds
 > `"DataStream-Salt" + streamConnectionID`. That is the screen/audio use of the same constant. Type
 > 130 reuses the constant with a different id (`seed`), and type 130 does not exist in R14G17 at all
-> (`AirPlayCommon.h:251-255` stops at 110). Misreading those lines is the most likely route to
-> reverting the fix.
+> (`AirPlayCommon.h:251-255` stops at 110). Misreading those lines is the likeliest way to revert
+> the fix.
 
 Required response (`_DataStreamSessionSetup` in `CarPlaySDK.framework`):
 
@@ -843,10 +860,10 @@ The reject path contains no logging call and branches before the `CFRetain`: a s
 sites; `CarPlaySDK`'s `_AirPlayReceiverSessionDataStreamSendInternal` stamps `'cmnd'` at all three of
 its, and `'comm'` does not appear anywhere in `CarPlaySDK`.
 
-This was the final blocker. An earlier revision built the outbound header by reproducing the phone's own
-frame verbatim, which is correct for receive and wrong for transmit. Every ACK was stamped `'comm'` and
-discarded. The device sat in FSM state `Pending`, which has no timeout-to-RST edge, retransmitting
-SYN-ACK indefinitely with no diagnostic on either side.
+This was the final blocker. An earlier revision built the outbound header by copying the phone's own
+frame, which is correct for receive and wrong for transmit. Every ACK was stamped `'comm'` and
+discarded. The device sat in FSM state `Pending` (no timeout-to-RST edge), retransmitting SYN-ACK
+indefinitely with no diagnostic on either side.
 
 Apple's `_AirPlayReceiverSessionSendiAPMessage` sends iAP as `'sync'` rather than `'asyn'`, with a random
 8-byte messageID and a 10 s wait. We send `'asyn'` and it is accepted: the filter never inspects the
@@ -860,7 +877,7 @@ and the DataStream frames at 16,384 bytes, so any message above one frame arrive
 must be reassembled on `totalLength` before the envelope is parsed.
 
 `drain_rcs` in `session.rs` accumulates decrypted plaintext and emits complete messages, capped at
-256 KB — `totalLength` is peer-supplied and a corrupt value must not drive allocation on a 123 MB box.
+256 KB — `totalLength` is peer-supplied and a corrupt value must not drive allocation on a box with MemTotal 124,552–124,600 kB.
 
 An earlier revision parsed each decrypted frame in isolation, so every multi-frame message failed
 `declared == pt.len()` and was dropped. Album artwork was the case that exposed it: Setup (42 B) and the
@@ -965,7 +982,9 @@ and no declaration was needed.
 - `receiver/src/iap_tunnel.rs` — link state machine, `link_up` gating, session-2 artwork routing.
 - `iap2-core/src/link.rs` — `SYN_PARAMS_ZERO_ACK_TUNNEL`, `SYN_PARAMS_TUNNEL_RETRANSMIT`.
 
-Deployed and verified: `carplayd c1db72bea1c8aa0756d9a44d7f33a612`.
+Deployed and verified: `carplayd c1db72bea1c8aa0756d9a44d7f33a612` (a single-binary development push on the
+bench, historical: a unit with hand-copied parts is an INCOMPLETE install, not a supported configuration, and must not
+be distributed; OCBM is installed only as the full set).
 
 ---
 
@@ -1015,11 +1034,11 @@ Tooling: `tools/capture_iphone_carplay.v2.sh`, `tools/extract_iap2_trace.sh`.
 
 ### 7. Corrections to earlier documents
 
-- docs/wireless/00_WIRELESS_CARPLAY.md assume `iAPSendMessage` is the inbound carrier. Their message-shape, plist-key and
+- docs/wireless/00_WIRELESS_CARPLAY.md assumes `iAPSendMessage` is the inbound carrier. Their message-shape, plist-key and
   link-layer content remains valid; the transport conclusion does not.
 - docs/wireless/00_WIRELESS_CARPLAY.md (2026-07-17) identified the failure correctly — unhandled SETUP stream types are dropped — and
   went unactioned for eight days.
-- docs/carplay/05_METADATA_AND_CONTROLS.md and docs/carplay/05_METADATA_AND_CONTROLS.md identified `carEndpoint_createiAPChannelIfNeeded` and
+- Two pre-consolidation documents (now merged into docs/carplay/05_METADATA_AND_CONTROLS.md) identified `carEndpoint_createiAPChannelIfNeeded` and
   `carEndpoint_sendCommandOverRCSChannel` as the mechanism on 2026-07-23, then retracted it as dead code
   because a static caller search found no callers. The call is made indirectly through endpoint
   activation. Absence of an observed caller is not evidence of absence of a caller.
@@ -1032,8 +1051,7 @@ Tooling: `tools/capture_iphone_carplay.v2.sh`, `tools/extract_iap2_trace.sh`.
 
 #### Claims made and later corrected during this investigation
 
-Recorded because the pattern matters more than the individual errors. Each was a generalisation from
-partial evidence, stated as an observation:
+Each was a generalisation from partial evidence, stated as an observation:
 
 1. `accessoryd`'s `dataLength: 9` was attributed to the AirPlay transport; it was a Bluetooth endpoint.
 2. A re-DETECT was attributed to sink registration; it was a startup race, and a second capture with no
@@ -1063,9 +1081,8 @@ asked directly, ask it — `accessoryd` names the parameter, the message id and 
 
 ### 8. The 2026-07-31 → 08-10 regression (added 2026-08-10)
 
-**The channel documented above was dead for ten days.** Recorded here because this is the document a
-future session reads before touching this code, and because the failure mode is invisible in the
-place people look.
+**The channel documented above was dead for ten days.** The failure mode does not show in A/V health
+checks; read this section before touching this code.
 
 **What broke.** The 2026-07-31 commit that added the scid guard (its hash no longer resolves after the history rewrite) added a guard rejecting any SETUP stream whose
 `streamConnectionID` was 0 or absent, applied to **every** stream type. Per §1.3 the RCS iAP channel
@@ -1089,12 +1106,11 @@ skipped *before reaching its own handler*. No `streamID` transport token went ba
 5. **docs/ops/02_TESTING.md's triage table pointed away from it** — "no stream-130 SETUP at all → look at `/info` and
    the `enabledFeatures` echo". The SETUP *was* arriving; we were refusing it. Row added.
 
-**How it was actually found** (the general lesson): the box log was read for what the *phone* was
-asking, rather than for what we were failing to do. The rejection was printing 33 times per session
-in plain text the whole time. Sampling A/V health and tunnel state showed only that metadata was
-absent — never why.
+**How it was found:** the box log was read for what the *phone* was asking, not for what we were
+failing to do. The rejection printed 33 times per session in plain text. Sampling A/V health and
+tunnel state showed only that metadata was absent, not why.
 
-**Fix.** The guard is now an allowlist of the types whose key derivation actually consumes scid
+**Fix.** The guard is now an allowlist of the types whose key derivation consumes scid
 (`100..=102 | 110 | 111`); everything else falls through to its own arm, and an unimplemented type is
 omitted at the `_` arm with a named diagnostic, as Apple's receiver does. Regression test:
 `crates/vendor/receiver/tests/setup_stream_130.rs` (a type-130 SETUP with no `streamConnectionID`
@@ -1104,7 +1120,7 @@ must yield a response entry with a non-zero `streamID`; a type-110 with scid 0 m
 one session, the SYN → reject → resent-SYN causal sequence, and the before/after contrast against
 `2026-07-25_SUCCESS_airplayd_wl_handshake.txt:25,36` (same `scid=0`, accepted, `seed` salt solved).
 
-**⚠️ The fix is not hardware-validated, and the arm behind it has ZERO hardware hours.** At the last
+**⚠️ Status as of 2026-08-10: the fix is not hardware-validated, and the arm behind it has ZERO hardware hours.** At the last
 07-25 commit (hash no longer resolves; the last commit before the 2026-07-31 guard) `session.rs` had no 130 arm, no scid guard and no key probe, and
 `datastream.rs` did not exist. The code that produced the 07-25 success was never committed in that
 form — it was rewritten into the 2026-07-31 guard commit alongside the guard that made it unreachable. So the 07-25
@@ -1131,7 +1147,7 @@ Claims are **[E]** evidenced (string / exported symbol / extracted const bytes /
 - **iAP2 spec crate** (machine-generated from the plugin): `crates/vendor/iap2-core/src/spec.rs` (the live copy; an older one remains in the `carplayd` PoC checkout, outside the repo) — message IDs + Apple's own param-ID names.
 - **Wire captures** (stock CCPA, byte-decoded): `ncm_carplayd/research/WIRED_METADATA_PLANE.md`, `WIRED_ALBUM_ART.md`, `WIRED_NAV_METADATA.md`.
 - **ios27 HID inventory:** `ncm_carplayd/research/ios27_sdk_inventory/11_hid_input.md`.
-- **Live code:** `box/carplayd/src/main.rs`, `box/iap2d/src/main.rs`; `ncm_carplayd/receiver_core/crates/receiver/src/{session.rs,events.rs,hid.rs,info.rs}`; sibling `carplayd/vendor/ncm_carplayd/.../src/{hid.rs,info.rs}`.
+- **Live code:** `box/carplayd/src/main.rs`, `box/iap2d/src/main.rs`; `crates/vendor/receiver/src/{session.rs,events.rs,hid.rs,info.rs}` (vendored from `ncm_carplayd/receiver_core`); an older copy of `hid.rs`/`info.rs` remains in the archived `carplayd` PoC checkout, outside the repo.
 
 ---
 
@@ -1143,8 +1159,8 @@ across both** [E — `WIRED_METADATA_PLANE.md` §"The load-bearing fact"; docs/c
 
 | Plane | Transport | Terminated today by | Carries |
 |---|---|---|---|
-| **AirPlay/IP session** | RTSP `/command` (binary-plist, encrypted "Events" channel) + A/V/HID streams | ccpa `carplayd` + ncm `receiver_core` (the "box"/Mac) | UI/session control: modes, ducking, night-mode, appearance, limitedUI, focus, view-area, vehicle-info, HID reports, Siri trigger. **NO now-playing/nav/call text.** |
-| **iAP2 control session** | iAP2 TLV messages over the MFi link (msgId + nested param TLVs) | ccpa `iap2d` (MFi auth + Identify **+ the generated declare/subscribe metadata plane**, corrected 2026-08-16) | NowPlaying (artist/title/album/artwork), CallState, RouteGuidance/turn-by-turn, MediaLibrary; Location and Vehicle ride the same session but are accessory-SOURCED (we would send them, not receive them — §2.1; not implemented as senders). |
+| **AirPlay/IP session** | RTSP `/command` (binary-plist, encrypted "Events" channel) + A/V/HID streams | box `carplayd` (`crates/vendor/receiver`) | UI/session control: modes, ducking, night-mode, appearance, limitedUI, focus, view-area, vehicle-info, HID reports, Siri trigger. **NO now-playing/nav/call text.** |
+| **iAP2 control session** | iAP2 TLV messages over the MFi link (msgId + nested param TLVs) | box `iap2d` (MFi auth + Identify **+ the generated declare/subscribe metadata plane**, corrected 2026-08-16) | NowPlaying (artist/title/album/artwork), CallState, RouteGuidance/turn-by-turn, MediaLibrary; Location and Vehicle ride the same session but are accessory-SOURCED (we would send them, not receive them — §2.1; not implemented as senders). |
 
 **Consequence for the Metadata window:** artist/title/nav/call text is an **iAP2** feed that the box's
 `iap2d` must subscribe to — it never rides the AirPlay `/command` channel. The AirPlay `/command` inbound
@@ -1176,38 +1192,45 @@ schemas below are **[E]** where the adjacent key strings sit next to the command
 | `setEnhancedSiriParams` | iOS→acc | `enhancedSiriParameters`: `bufferSizeMs`, `bufferAudioFormat`, `burstPeriodMs`, `voiceModelLanguage` | configure Siri mic buffering [E — adjacent keys] |
 | `setOEMLogConfiguration` / `handleLogArchiveRequest` | iOS→acc | log config | OEM log control [E] |
 
-**ocbm status (anchors + verdict corrected 2026-08-16):** `receiver::session::AvSession::command()`
-**logs every inbound `/command` type** and forwards the raw plist to the host over the `:9004` metadata
-seam (`META_CMD`) — the `[command] ← iPhone POST /command type='{ty}'` log, then
-`iap2_core::metadata::emit_command_plist(request_plist)`. *(The old line anchors are
-dead, and so is the `META_SINK` static they named: `metadata::emit_command_plist` now owns the single
-`:9004` connection this process makes, because ocbmd keeps one producer per channel and two sockets from
-the same process evicted each other in a loop.)* So the Metadata window can *already* display the inbound
-`type` + raw params for every command above. **One inbound command IS acted on** — this bullet previously
-read "No inbound command is acted on", which stopped being true when `modesChanged` handling landed.
-`modesChanged` drives two effects: `events::handle_inbound_event`'s `modesChanged` arm updates the
-MainScreen-focus atomic read by `events::screen_focused`, and `events::modes_changed_tunnel_nudge()` fires
-a one-shot iAP2-tunnel link nudge (docs/wireless/00_WIRELESS_CARPLAY.md #2.8, docs/wireless/00_WIRELESS_CARPLAY.md) — the latter wired on BOTH the event channel and
-`session::command()`, because `events.rs` records that inbound `modesChanged` actually arrives on the
-CONTROL channel. `disableBluetooth` is recognised and logged but deliberately not acted on; everything
-else is display-only. [E — cited symbols]
+**ocbm status:** `receiver::session::AvSession::command()` **logs every inbound `/command` type** and
+forwards the raw plist to the host over the `:9004` metadata seam (`META_CMD`): the
+`[command] ← iPhone POST /command type='{ty}'` log, then
+`iap2_core::metadata::emit_command_plist(request_plist)`. `metadata::emit_command_plist` owns the single
+`:9004` connection this process makes (it replaced the `META_SINK` static), because ocbmd keeps one
+producer per channel and two sockets from the same process evicted each other in a loop. The Metadata
+window can therefore display the inbound `type` + raw params for every command above.
 
-**Inbound `requestUI` / `suggestUI` are logging-only BY DESIGN (owner decision 2026-09-05) — do not
-"fix" this.** Measured in a wired, iPhone-only session on 2026-09-05: the phone sent `POST /command`
-`type='requestUI'` 17×, `type='suggestUI'` 20× and `type='modesChanged'` 345×. `carplayd` logs each via
-the `[command] ← iPhone POST /command type=…` line above and forwards the raw plist over the `:9004`
-seam; `suggestUI` appears nowhere in the box's Rust source (`rg suggestUI crates ccpa` → nothing), and
-neither reaches the app as a structured event — the app's metadata stream that session carried only
-nowPlaying / callState / routeGuidance / maneuver / appList / power and friends. That is the intended
-state. The mechanism exists for a head unit that must BACKGROUND its projection UI behind an OS-level
-screen of its own (native navigation, reverse camera, vehicle settings) and later restore it when the
-phone asks: `requestUI` is the phone's "bring me back" (the accessory-initiated mirror is the outbound
-`requestUI` — R14G17 IG line 671, "Requests UI to be shown on the other side"), `suggestUI` the soft
-version. This app has no OS-level UI to yield to — the projection IS
-the whole surface — so there is no function to act on. **Log and leave.** A future reader who finds an
-unhandled inbound `requestUI` / `suggestUI` is looking at a decision, not a gap; the outbound
-`requestUI` (`events::send_request_ui`, the Home-button history in §2.2/§Q2) is a separate, unrelated
-path. [E — measured counts; the rationale is the owner's stated design, not something in R14G17]
+**One inbound command is acted on: `modesChanged`.** It drives two effects:
+
+- `events::handle_inbound_event`'s `modesChanged` arm updates the MainScreen-focus atomic read by
+  `events::screen_focused`.
+- `events::modes_changed_tunnel_nudge()` fires a one-shot iAP2-tunnel link nudge
+  (docs/carplay/02_SESSION_LIFECYCLE.md, "The structural gate"). It is wired on BOTH the event channel and `session::command()`, because
+  `events.rs` records that inbound `modesChanged` arrives on the CONTROL channel.
+
+`disableBluetooth` is recognised and logged but deliberately not acted on; everything else is
+display-only. [E — cited symbols]
+
+**Inbound `requestUI` / `suggestUI` are logging-only BY DESIGN (owner decision 2026-09-05). Do not
+"fix" this.**
+
+- Measured in a wired, iPhone-only session on 2026-09-05: the phone sent `POST /command`
+  `type='requestUI'` 17×, `type='suggestUI'` 20× and `type='modesChanged'` 345×.
+- `carplayd` logs each via the `[command] ← iPhone POST /command type=…` line above and forwards the raw
+  plist over the `:9004` seam. `suggestUI` appears nowhere in the box's Rust source
+  (`rg suggestUI crates box` → nothing). Neither reaches the app as a structured event; that session's
+  app metadata stream carried only nowPlaying / callState / routeGuidance / maneuver / appList / power
+  and similar. This is the intended state.
+- Rationale: the mechanism serves a head unit that must BACKGROUND its projection UI behind an OS-level
+  screen of its own (native navigation, reverse camera, vehicle settings) and restore it when the phone
+  asks. `requestUI` is the phone's "bring me back" (the accessory-initiated mirror is the outbound
+  `requestUI` — R14G17 IG line 671, "Requests UI to be shown on the other side"); `suggestUI` is the soft
+  version. This app has no OS-level UI to yield to (the projection is the whole surface), so there is
+  nothing to act on. **Log and leave.**
+- An unhandled inbound `requestUI` / `suggestUI` is a decision, not a gap. The outbound `requestUI`
+  (`events::send_request_ui`, the Home-button history in §2.2/§Q2) is a separate, unrelated path.
+
+[E — measured counts; the rationale is the owner's stated design, not something in R14G17]
 
 ### 1.2 (b) NowPlaying / media metadata → **iAP2**, not AirPlay [E, wire-verified]
 **Answer: wired CarPlay delivers artist/title/album/artwork/playback-state to the accessory over an iAP2
@@ -1241,7 +1264,7 @@ is iAP2, NOT AirPlay"]
   ElapsedTime (u32 ms), id 0x07 AppName (utf8, e.g. "Music"). Catalog also: queue index/count, shuffle,
   repeat, `SetElapsedTimeAvailable` [E — `WIRED_METADATA_PLANE.md` §36-40].
 
-**What the accessory must do to receive it** (all four are load-bearing, learned the hard way) [E —
+**What the accessory must do to receive it** (all four are required) [E —
 `WIRED_METADATA_PLANE.md` L133-140]:
 1. Complete iAP2 auth+identify (state ≥ 5).
 2. **Declare `0x5001` receivable** in the `0x1D01 IdentificationInformation` `MessagesReceivedFromDevice`
@@ -1278,7 +1301,7 @@ Three distinct nav mechanisms; do not conflate them:
 ManeuverState, CurrentRoadName(3, utf8), DestinationName(4), EstimatedTimeOfArrival(5, u64 epoch),
 TimeRemainingToDestination(6, u64 s), DistanceRemaining(7, u32 m), DistanceRemainingDisplayString(8),
 …Units(9), DistanceRemainingToNextManeuver(10, u32 m) + display string(11)/units(12),
-RouteGuidanceManeuverCurrentList(13), …TotalCount(14), VisibleInApp(15), LaneGuidanceCurrentIndex/TotalCount(16/17), PresentLaneGuidance(18), SourceName(19), SourceSupportsRouteGuidance(20), DestinationTimeZoneOffsetMinutes(21), and EV/charging fields (22-26) *(corrected 2026-10-19: this said "timezone/EV fields (22-26)" — timezone is id 21 and ids 15-20 were omitted; which of these we parse is in §5.8)*.
+RouteGuidanceManeuverCurrentList(13), …TotalCount(14), VisibleInApp(15), LaneGuidanceCurrentIndex/TotalCount(16/17), PresentLaneGuidance(18), SourceName(19), SourceSupportsRouteGuidance(20), DestinationTimeZoneOffsetMinutes(21), and EV/charging fields (22-26). Which of these we parse: §5.8.
 `0x5202` [E — `spec.rs` `mod route_maneuver`]: ManeuverDescription(2, utf8), ManeuverType(3, enum),
 AfterManeuverRoadName(4), DistanceBetweenManeuver(5, u32 m) + string(6)/units(7), DrivingSide(8),
 JunctionType(9), JunctionElementAngle(10)/ExitAngle(11), LinkedLaneGuidanceInformation(12), ExitInfo(13 — only sent when the 0x5200 subscribe includes selector 3, sent since 2026-10-19 as a test, §5.8). Wire-verified live values in `WIRED_NAV_METADATA.md`.
@@ -1312,10 +1335,10 @@ ConferenceGroup(10), DisconnectReason(11), StartTimestamp(12, secs64). Stock sub
 idle wire `41 55 00 05 00 02 00` → Status(id2,u8)=0. [E — `WIRED_METADATA_PLANE.md` L105-118,131]
 
 Declare `0x4155` receivable + subscribe `0x4154`. Phonebook / call-history (List-Updates `0x4170`) are
-**not** in the stock declared set and are likely BT-consent gated — deferred. [E — `WIRED_METADATA_PLANE.md`
-L138-140] *(Corrected 2026-10-19: "BT-consent gated" is refuted by §6.4 — the Contacts & Favorites prompt is driven
-by the iAP2 declaration of `0x4170`, with no Bluetooth phonebook profile involved; `0x4170`/`0x4171` ARE declared at
-tier `extended` and above and ListUpdate frames arrived, §6.6.)*
+**not** in the stock declared set [E — `WIRED_METADATA_PLANE.md` L138-140]. They are not BT-consent gated:
+the Contacts & Favorites prompt is driven by the iAP2 declaration of `0x4170`, with no Bluetooth phonebook
+profile involved (§6.4). `0x4170`/`0x4171` are declared at tier `extended` and above, and ListUpdate frames
+arrived (§6.6).
 
 ### 1.5 (e) Everything else
 | Category | Direction | Transport | Fields (evidenced) |
@@ -1340,14 +1363,12 @@ tier `extended` and above and ListUpdate frames arrived, §6.6.)*
 | Album artwork | iOS→acc | iAP2 File Transfer (session 2, ref by NowPlaying attr 0x1a) | **YES** — `metadata::Artwork` reassembles the session-2 transfer inside `iap2d`'s link loop |
 | Route guidance / turn-by-turn | iOS→acc | iAP2 `0x5200`/`0x5201`/`0x5202` (+ id30 component gate) | **YES** — same generated declare/subscribe plane |
 | CallState | iOS→acc | iAP2 `0x4154`/`0x4155` | **YES** — declared + subscribed at the default *proven* tier (`features.rs` `call_state`) |
-| MediaLibrary | iOS→acc | iAP2 `0x4C00-09` | **TIER-GATED** — in the generated table as `media_library` at the `capability` tier (`features.rs`: start 0x4C03, stop 0x4C05, also 0x4C00/0x4C02, updates 0x4C01/0x4C04); NOT declared or subscribed at the default *proven* tier, so nothing arrives unless the app pushes `metadata.tier: all` — but tier `all` (which includes it) is **refuted as a whole on the AirPlayTunnel arm** (`0x1D03`, 2026-08-10, §4 callout). The phone named only the three `voice_over_cursor` ids, then rejected generically with them skipped, so `media_library` itself was never isolated as a culprit or as innocent. No recorded wired run (corrected 2026-10-19; the first pass over-attributed the reject to this feature) |
+| MediaLibrary | iOS→acc | iAP2 `0x4C00-09` | **TIER-GATED** — in the generated table as `media_library` at the `capability` tier (`features.rs`: start 0x4C03, stop 0x4C05, also 0x4C00/0x4C02, updates 0x4C01/0x4C04); NOT declared or subscribed at the default *proven* tier, so nothing arrives unless the app pushes `metadata.tier: all` — but tier `all` (which includes it) is **refuted as a whole on the AirPlayTunnel arm** (`0x1D03`, 2026-08-10, §4 callout). The phone named only the three `voice_over_cursor` ids, then rejected generically with them skipped, so `media_library` itself was never isolated as a culprit or as innocent. No recorded wired run |
 | GPS / vehicle telemetry (nav INPUT) | **acc→iOS** | VDC `Navigation` + NMEA | NO — separate uplink workstream, not a display feed |
 | Night mode / appearance / limitedUI / oemIcon / vehicleInfo | iOS→acc / acc→iOS | AirPlay `/command` + `/info` | **PARTIAL** — inbound `/command` variants are logged/forwarded; the outbound `setNightMode` / `uiAppearanceUpdate` / `mapAppearanceUpdate` / `setLimitedUI` senders are host-driven |
 
-*(An earlier version of this table answered "NO — iap2d is auth+identify only" for NowPlaying, nav
-and call. That was true when written and is now false: `iap2d` arms the app-pushed metadata policy and,
-once Identified, fires every `Start*Updates` in the active tier from the same generated table params
-6/7 come from. The rows above are the rewritten, current answers.)*
+`iap2d` arms the app-pushed metadata policy and, once Identified, fires every `Start*Updates` in the
+active tier from the same generated table params 6/7 come from.
 
 ---
 
@@ -1446,24 +1467,23 @@ bytes; docs/carplay/03_SDK_GROUND_TRUTH.md §2 HIDConfig keys]
 
 ### 2.3 PRESS SEMANTICS — tap vs hold, per device
 The wire model is uniform: **a report describes the current instantaneous state.** iOS reacts to the
-transition. Two idioms [E — `HIDMediaButtonsFillReport` shape + sibling `hid.rs` + live ccpa `main.rs`]:
+transition. Two idioms [E — `HIDMediaButtonsFillReport` shape + sibling `hid.rs` + live `box/carplayd/src/main.rs`]:
 
 - **Single-press / "tap"** (array-index devices: MediaButtons, TelephonyButtons): send the press report
   `[index]` **immediately followed by** the release report `[0]` (index 0 = the descriptor's unassigned
-  usage). This is exactly what ccpa does: the `INPUT_MEDIA_BTN` arm of carplayd's `handle_input_frame`
+  usage). This is exactly what the box does: the `INPUT_MEDIA_BTN` arm of carplayd's `handle_input_frame`
   sends `hid::media_button_report(index)` then
   `hid::media_button_report(hid::media_button::NONE)`. `HIDMediaButtonsFillReport` implies release because
   the report is an Array whose value 0 = "no usage asserted" — you MUST send a following 0 or the button
   stays logically held. [E — `hid::media_button_report`, carplayd `handle_input_frame`'s `INPUT_MEDIA_BTN`
-  arm; anchors corrected 2026-08-16]
+  arm]
 - **Press-and-hold** (Var-bitfield devices: DPad, Knob buttons, SteeringWheel, TouchpadButtons, and touch):
   emit the **down** report (bit set / tip=1) on mouse-down and the **up** report (bit cleared / tip=0) on
   mouse-up. Touch already does this: carplayd `handle_input_frame` (touch arm)
   DOWN/MOVE → tip=1, UP → tip=0, and `hid::touch_report(0, …)` keeps coords but clears the contact bit on
   release. For a Controls window button, a click = down-then-up back to back (a tap); a held button = down
   on press, up on release. [E — `hid::touch_report` / `hid::touch_report_multi`, carplayd
-  `handle_input_frame`; the old `hid.rs` anchor and its `touch_report_len_and_release` test never
-  existed in this file — corrected 2026-08-16]
+  `handle_input_frame`; no `touch_report_len_and_release` test exists]
 - **Knob rotation** is a **relative** i8 delta (`+CW/−CCW`), sent per detent; there is no "release" — send
   the delta then optionally a 0. [E — Wheel `81 06` Input(Rel)]
 
@@ -1489,17 +1509,17 @@ enum's string forms) [E — `sdk_strings.txt:9279-9282`]:
 
 **⇒ Siri via the button IS a hold.** A press-and-hold Siri button maps to `requestSiri{siriAction:
 buttondown}` on mouse-down and `requestSiri{siriAction: buttonup}` on mouse-up (optionally `prewarm` on
-hover/first-touch). `voiceactivation` is the separate always-listening path. This corrected the then-current
-ccpa/ncm implementation (historical; fixed 2026-07-30, §2.4b), which sent a single bare `{type:"requestSiri"}` with no `siriAction` and a
-comment "a single command, not a press/hold pair" (`events::send_request_siri`) — that shape was never
-wire-captured and, per the enum, is under-specified: the Controls window should send the
-buttondown/buttonup pair with `siriAction`. [E — enum vs current code]
+hover/first-touch). `voiceactivation` is the separate always-listening path. Before the 2026-07-30 fix
+(§2.4b) the ccpa/ncm implementation sent a single bare `{type:"requestSiri"}` with no `siriAction` and a
+comment "a single command, not a press/hold pair" (`events::send_request_siri`). That shape was never
+wire-captured and, per the enum, is under-specified: the Controls window sends the buttondown/buttonup
+pair with `siriAction`. [E — enum vs current code]
 
 ### 2.4b Siri hardware-button — full mechanism [E]
 Full end-to-end trace from the CarPlaySDK binary (`_AirPlayReceiverSessionRequestSiriActionInternal`
 0x271e44 + wrappers) and the CarPlaySimulator app's own Siri-button handler. This **supersedes §2.4's
-open items** and **corrects our current impl**: the wire carries `siriAction` as an **integer enum**, not a
-string. All addresses/bytes below are from the two local binaries (read-only).
+open items**: the wire carries `siriAction` as an **integer enum**, not a string (implementation fixed
+2026-07-30). All addresses/bytes below are from the two local binaries (read-only).
 
 #### (1) No HID path — Siri is `/command requestSiri` only [E]
 Scanned every descriptor builder (`nm -gU` roster: `HID{MediaButtons,Telephony,DPad,Knob*,SteeringWheel,
@@ -1530,14 +1550,15 @@ VoiceActivation wrappers (`mov w1,#0x4`):
 
 | value | name | how sent |
 |---|---|---|
-| **0** | `NotApplicable` (n/a) | not a real trigger action (corrected 2026-08-01: was `prewarm`) |
-| **1** | `prewarm` | pre-warm recognizer (optional, on hover/first-touch) (corrected 2026-08-01: was `buttondown`) |
-| **2** | `buttondown` | Siri button pressed **down** (corrected 2026-08-01: was `buttonup`) |
-| **3** | `buttonup` | Siri button **released** (corrected 2026-08-01: previously absent from this table) |
+| **0** | `NotApplicable` (n/a) | not a real trigger action |
+| **1** | `prewarm` | pre-warm recognizer (optional, on hover/first-touch) |
+| **2** | `buttondown` | Siri button pressed **down** |
+| **3** | `buttonup` | Siri button **released** |
 | **4** | `voiceactivation` | "Hey Siri" (uses `siriTriggerZone`/sample; not the button) |
 
-(corrected 2026-08-01: this note previously claimed "3 is unused — indices 0‑2 only"; that was the same
-off-by-one misreading. Index **3 = `buttonup`** per R14G17 `AirPlayCommon.h:1366-1369`.) [E]
+Index **3 = `buttonup`** per R14G17 `AirPlayCommon.h:1366-1369`. (Corrected 2026-08-01: an off-by-one
+reading of the log-name table had given 0 prewarm, 1 buttondown, 2 buttonup and "3 unused"; the
+values above are authoritative.) [E]
 
 #### (3) Public wrappers prove timestamp/zone are NULL for the button [E]
 - `RequestSiriAction(session, action, completion, ctx)` @0xb6e0 → `Internal(session, action, **NULL, NULL,
@@ -1568,7 +1589,7 @@ NO AcquireFocus** on the button path. The mic path is a **separate feature**:
   `setEnhancedSiriParams`(`bufferSizeMs`/`bufferAudioFormat`/`burstPeriodMs`/`voiceModelLanguage`). "Handling
   audio setup, but Enhanced Siri not supported for this config" is the no-feature branch. [E]
 
-  > **EXPANDED 2026-08-02 — "streams car-mic audio" undersells the obligation by a wide margin.**
+  > **Enhanced Siri obligations (expanded 2026-08-02).** "Streams car-mic audio" understates them.
   > `wwdc2019-252.txt:86-134` is the architecture session (WWDC 2023-10150 explicitly redirects to it:
   > *"See 'Advances in CarPlay Systems' for a detailed look"*). Enhanced Siri is a **two-stage detector
   > with the first stage in the car**, and the accessory owns a real DSP pipeline:
@@ -1608,9 +1629,9 @@ precondition. [E — simulator dispatcher structure; iOS honoring is [I]]
 
 #### (6) Button-press → action mapping (pressed bool) [E]
 `VideoStreamView.handleKeyEvent(...)` (@0xd8600) maps the Siri key: `tst w27,#0x1; mov w8,#1; cinc w23,w8,eq`
-(@0xd95d4) ⇒ **pressed=true → siriAction = 2 (buttondown)**, **pressed=false → 3 (buttonup)** (corrected
-2026-08-01: this section's raw reading was 1/2 and was the source of the off-by-one; the wire values are
-2/3 per `AirPlayCommon.h:1366-1369` and device logs `cp.log:1802-1805`). Logged
+(@0xd95d4) ⇒ **pressed=true → siriAction = 2 (buttondown)**, **pressed=false → 3 (buttonup)**. The wire
+values 2/3 are per `AirPlayCommon.h:1366-1369` and device logs `cp.log:1802-1805`; the raw `cinc` reading
+of 1/2 was the source of the 2026-08-01 off-by-one. Logged
 `handleKeyEvent siriAction: %d keyCode: %hu pressed: %{bool}d`. So the button is a **press-to-talk HOLD**:
 down=2 on key-down, up=3 on key-up. [E]
 
@@ -1622,30 +1643,30 @@ it only needs the encrypted event channel up. (Whether a given iOS build silentl
 undeclared accessory is [I] — untested — but the SDK send-path imposes no such requirement.) [E send-path / I iOS-side]
 
 #### VERDICT (as of the original research; RESOLVED 2026-07-30, see the LANDED note below) — is our buttondown/buttonup `requestSiri` correct + complete?
-**At the time: NO — one concrete bug (since fixed): `siriAction` must be an INTEGER, not a string.** Our
-`events.rs:send_request_siri_action(action:&str)` sends `params:{siriAction:"buttondown"}` (a CFString);
-carplayd `carplayd/src/main.rs` Siri command arms wires `CMD_SIRI_DOWN→"buttondown"`, `CMD_SIRI_UP→"buttonup"`. The SDK ground truth
+**At the time: NO — one bug (since fixed): `siriAction` must be an INTEGER, not a string.** The original
+`events.rs:send_request_siri_action(action:&str)` sent `params:{siriAction:"buttondown"}` (a CFString);
+carplayd's Siri command arms (`carplayd/src/main.rs`) wired `CMD_SIRI_DOWN→"buttondown"`, `CMD_SIRI_UP→"buttonup"`. The SDK ground truth
 (`CFDictionarySetInt64` + simulator passing `rawValue:Int32`) is that the wire value is an **integer enum**:
-- press → `params:{siriAction: 2}` (buttondown) (corrected 2026-08-01: was `siriAction: 1`)
-- release → `params:{siriAction: 3}` (buttonup) (corrected 2026-08-01: was `siriAction: 2`)
-- (optional pre-warm on first touch → `1`; `voiceactivation` = `4` is a different, Hey-Siri path) (corrected 2026-08-01: prewarm was `0`)
+- press → `params:{siriAction: 2}` (buttondown)
+- release → `params:{siriAction: 3}` (buttonup)
+- optional pre-warm on first touch → `1`; `voiceactivation` = `4` is a different, Hey-Siri path
+- (Corrected 2026-08-01 from the off-by-one 1 / 2 / prewarm `0`.)
 
 Everything else in our approach is **correct/complete**:
 - Envelope `{type:"requestSiri", params:{…}}` ✓ (matches the resolved cfstrings). [E]
 - Omitting `siriTriggerTimestamp`/`siriTriggerZone` ✓ — the plain button call passes NULL for both; zone is
   voiceactivation-only. [E]
-- Down/up **HOLD** semantics ✓ — matches `cinc` pressed→2/3 (down=2, up=3; the 1/2 here was the off-by-one corrected 2026-08-01). [E]
+- Down/up **HOLD** semantics ✓ — matches `cinc` pressed→2/3 (down=2, up=3). [E]
 - **No** `accessoryAcquireFocus` needed ✓. [E]
 - **No** mic/AuxIn/`enhancedSiri` needed for the button to bring up Siri ✓ (that's Enhanced Siri only). [E]
 
-**Fix = change the value type from string to int** — **2 on press / 3 on release, NOT 1/2** (corrected
-2026-07-31: 1 is prewarm, so 1/2 was off by one; the values eight lines above are the right ones).
-**LANDED 2026-07-30** — `events::send_request_siri_action` (`events.rs`) now takes `action: i64` and `carplayd/src/main.rs` (Siri command arms)
-passes 2 and 3. The bare `{type:"requestSiri"}` shape
-(`send_request_siri`, `CMD_REQUEST_SIRI`) is under-specified (no `siriAction`) and already validated-negative
-— keep only the integer down/up pair. The prior string-valued attempt was never SDK-conformant; the string
-never matches the integer enum iOS expects, which is the most likely reason it "dispatches but iOS doesn't
-react."
+**Fix: change the value type from string to int — 2 on press / 3 on release, NOT 1/2** (1 is prewarm;
+off-by-one corrected 2026-07-31).
+**LANDED 2026-07-30:** `events::send_request_siri_action` (`events.rs`) takes `action: i64` and `carplayd/src/main.rs` (Siri command arms)
+passes 2 and 3. The bare `{type:"requestSiri"}` shape (`send_request_siri`, `CMD_REQUEST_SIRI`) is
+under-specified (no `siriAction`) and validated-negative; keep only the integer down/up pair. The earlier
+string value never matched the integer enum iOS expects, the likeliest reason it "dispatches but iOS
+doesn't react."
 
 ### 2.5 Telephony device [E]
 `HIDTelephonyCreateDescriptor` (bytes §2.1): a 1-byte Telephony-page (0x0B) **array** report, LogicalMax 17,
@@ -1660,8 +1681,8 @@ the "who is calling" label comes from the iAP2 feed. [E]
 **INCIDENT 2026-07-06** (`sibling info.rs` module doc): adding a **third** `hidDevices[]` entry
 (`knob_descriptor`, UID 3) to the every-session `/info` capability response caused **both** the AirPlay and
 the separate iAP2 session to stop reconnecting, unrecoverable even by USB replug. A 6-agent investigation
-cleared the descriptor bytes themselves (HID 1.11 valid) and every other file; `hidDevices` growing to a
-never-before-seen third entry in the unconditional `/info` was the only remaining cause. Reverted to **two**
+cleared the descriptor bytes (HID 1.11 valid) and every other file, leaving `hidDevices` growing to a
+never-before-seen third entry in the unconditional `/info` as the only remaining cause. Reverted to **two**
 devices. The knob code (`knob_descriptor`/`HID_UID_KNOB`/`hid::knob`) is kept but **not advertised**. [E —
 `info.rs` module doc]
 
@@ -1688,14 +1709,14 @@ until the incident is resolved — not a box-owned constant.
 
 | Control | Transport | Report / payload | On our stack today? |
 |---|---|---|---|
-| Touch (tap / drag) | HID `hidSendReport` uid 1 | 5 B `[tip][X u16 LE][Y u16 LE]` abs; tip=1 down / 0 up | **YES** — `hid.rs` + ccpa `main.rs` ingest `:9110` |
+| Touch (tap / drag) | HID `hidSendReport` uid 1 | 5 B `[tip][X u16 LE][Y u16 LE]` abs; tip=1 down / 0 up | **YES** — `hid.rs` + `carplayd/src/main.rs` ingest `:9110` |
 | Media buttons (play/pause/next/prev) | HID `hidSendReport` uid 2 | 1 B Consumer array index; tap = `[i]` then `[0]` | **YES** — `carplayd/src/main.rs` (`INPUT_MEDIA_BTN` arm, `send_hid_report(2, …)`) |
 | Home / Back | HID uid 3 D-Pad, byte0 bit0 AC Home / bit1 AC Back | 2 B Var bitfield, press then all-zero release | **WIRED** — host `ControlsWindow.swift` `nav(_:_:)` (Home: `AppDelegate.swift` `bridge.nav(OCBM.navHome, Wire.home)`, in the `.mediaHome` case; not `ControlsWindow.swift`) → `carplayd/src/main.rs` (`INPUT_NAV` arm, `send_hid_report(3, …)`); D-Pad advertised by default. `requestUI` is NOT Home and is no longer sent by the host |
 | Siri | AirPlay `/command requestSiri` | `{siriAction:<int>}` — **2** on press, **3** on release (HOLD); timestamp/zone omitted | **WIRED** — `ControlsWindow.swift` (Siri down/up) → `carplayd/src/main.rs` (`CMD_SIRI_DOWN`/`CMD_SIRI_UP` arms) → `events::send_request_siri_action`. Bare `{type:requestSiri}` retained deprecated, A/B only |
 | Map zoom | AirPlay `/command changeMapZoomLevel` | `{uuid:<ALT_DISPLAY_UUID>, zoomDirection: 0 in / 1 out}` | **WIRED (cluster only)** — `VideoChromeOverlay.swift` (zoom buttons) → `carplayd/src/main.rs` (`CMD_NAV_ZOOM_IN`/`_OUT` arms) → `events::send_change_map_zoom`; dropped unless the alt screen is advertised (`CMD_NAV_ZOOM_IN`/`_OUT` are also in the `if !levers::altscreen()` guard arm of `carplayd/src/main.rs`; alt-display appearance is gated separately by `levers::altscreen()`) |
 | Knob (rotate / select / nudge) | HID **uid 4** | 4 B `[flags][nudge_x i8][nudge_y i8][rotation i8]`, press then all-zero release | **WIRED, arming-gated** — `ControlsWindow.swift` `sendKnob` → `carplayd/src/main.rs` (`INPUT_KNOB` arm, `send_hid_report(4, …)`); needs app-pushed `hidConfig.knobSupport` (default off) |
 | D-Pad | HID **uid 3** (Apple's `HIDDPadCreateDescriptor`) | 2 B Var bitfield (Home/Back/Select/Up/Down/Left/Right) | **WIRED** — `ControlsWindow.swift` `nav(_:_:)` → `carplayd/src/main.rs` (`INPUT_NAV` arm); advertised by default (`dPadSupport` defaults true) |
-| Steering wheel / touchpad | HID (2-3 B Var bitfields) | — | **ABSENT** — no descriptor entry, no OCBM opcode; `steeringWheelSupport` is **parse-only in our code** — nothing consumes it (`vehicle_config.rs`, under the "Nothing consumes these yet, deliberately" block). *(Corrected 2026-08-16 — this said it "only sets the display features bit 0x20", which is true of Apple's `HIDConfig.displayFeatures` but false of ours: the word we emit is the constant `if levers::dpad() { 0x1A } else { 0x0A }` in `info.rs`, so `dPadSupport` is its only input.)* |
+| Steering wheel / touchpad | HID (2-3 B Var bitfields) | — | **ABSENT** — no descriptor entry, no OCBM opcode; `steeringWheelSupport` is **parse-only in our code** — nothing consumes it (`vehicle_config.rs`, under the "Nothing consumes these yet, deliberately" block). Apple's `HIDConfig.displayFeatures` sets display features bit 0x20 from it; ours does not: the word we emit is the constant `if levers::dpad() { 0x1A } else { 0x0A }` in `info.rs`, so `dPadSupport` is its only input. |
 | Telephony (answer/end/flash/mute/DTMF) | HID **uid 5** + iAP2 `0x4155` for state | 1 B Telephony array index, then `[0]` | **WIRED, arming-gated** — `ControlsWindow.swift` `sendTelephony` → `carplayd/src/main.rs` (`INPUT_TELEPHONY` arm, `send_hid_report(5, …)`); needs pushed `telephonyButtonsSupport` (default off). **Call state IS declared + subscribed** at the default *proven* tier (`features.rs` `call_state`, `iap2d/src/main.rs` post-Identified subscribe block) |
 | Appearance / limitedUI outbound | AirPlay `/command` | `uiAppearanceUpdate` / `mapAppearanceUpdate` / `setNightMode` / `setLimitedUI` | **WIRED** — `ControlsWindow.swift` `sendAppearance` and the limitedUI toggle, `OCBM/OCBMClient.swift` (night) → `carplayd/src/main.rs` (appearance/night/limitedUI command arms) → `events::send_ui_appearance_update` / `send_map_appearance_update` / `send_set_night_mode` / `send_set_limited_ui`; alt-display appearance is alt-screen gated (`levers::altscreen()` in `carplayd/src/main.rs`) |
 | Focus / haptic outbound | AirPlay `/command` | `changeModes` / `performHapticFeedback` | **NO host-driven** — take-screen `changeModes` fires automatically at RECORD (`events::send_take_screen`, called from `session.rs` at RECORD); no outbound haptic exists (inbound decode label only) |
@@ -1708,37 +1729,35 @@ until the incident is resolved — not a box-owned constant.
 1. **AirPlay `/command` inbound (available NOW):** `session.rs` already forwards every inbound command
    plist to the host over `:9004` as `[u32 BE len][0x01 META_CMD][plist]`. The window can decode `type` +
    params for modesChanged / duckAudio / setNightMode / appearance / limitedUI / focus and show a "session
-   state" panel with **zero new box work**. Start here — it's free.
-2. **iAP2 feeds (NowPlaying / RouteGuidance / CallState / artwork): LANDED — corrected 2026-08-16.**
-   *(This item originally read as a to-do: "require porting the sibling's solved `iap2d` metadata path —
-   flip `declare_wired`, add the `MessagesReceivedFromDevice` declaration (`4e0a 4e0b 4155 5001 5201
-   5202`), the `RouteGuidanceDisplayComponent` id-30 identify component, the `Start*Updates` subscribes
-   (0x5000/0x4154/0x5200), the TLV param decoder, delta-merge per feed, and the session-2 File-Transfer
-   handler for artwork … a known-quantity port, not new RE." Every piece of that list now exists.)*
+   state" panel with **zero new box work**. Start here.
+2. **iAP2 feeds (NowPlaying / RouteGuidance / CallState / artwork): LANDED.**
+   Every item of the original port plan exists: the `MessagesReceivedFromDevice` declaration
+   (`4e0a 4e0b 4155 5001 5201 5202`), the `RouteGuidanceDisplayComponent` id-30 identify component, the
+   `Start*Updates` subscribes (0x5000/0x4154/0x5200), the TLV param decoder, delta-merge per feed, and the
+   session-2 File-Transfer handler for artwork.
    The declaration and the subscribe list are GENERATED from `crates/vendor/iap2-core/src/features.rs`
    (docs/carplay/05_METADATA_AND_CONTROLS.md) — never hand-edit one of the two. `iap2d` fires the tier's `Start*Updates` once
    `State::Identified` is reached, decodes the Device→Accessory updates in
    `iap2_core::metadata::dispatch`, reassembles artwork with `metadata::Artwork` off the session-2 File
    Transfer, and emits newline-JSON over the existing `:9004` seam (`metadata.rs` `SEAM_ADDR`) — no new
-   TCP seam was added on the fragile management link. `declare_wired` is still `false` and always was
+   TCP seam was added on the fragile management link. `declare_wired` is still `false` and is
    irrelevant here: it only adds the wired-CarPlay ids `0x4301`/`0x4300`.
    Per docs/carplay/04_CAPABILITIES_AND_CONFIG.md, WHICH tier is declared/subscribed is app-pushed config (`metadata: {tier, skip}`); the
    box implements the declare/subscribe mechanics.
 3. **Do not** put VDC/NMEA nav in this window — that's accessory→iOS GPS uplink, opposite direction.
 
 **Controls window (Q2).** 
-- **Shipping today (corrected 2026-08-16):** touch (uid 1), media buttons (uid 2) and the D-Pad (uid 3,
+- **Shipping today:** touch (uid 1), media buttons (uid 2) and the D-Pad (uid 3,
   advertised by default) unconditionally; knob (uid 4) and telephony (uid 5) once the app pushes
   `hidConfig.knobSupport` / `telephonyButtonsSupport` and the session reconnects. Plus the `/command`
   surfaces needing no HID entry: `requestSiri`, `changeMapZoomLevel`, `setNightMode`,
   `uiAppearanceUpdate`/`mapAppearanceUpdate`, `setLimitedUI`, `showUI`/`stopUI`. **Home is NOT `requestUI`**
-  — it is the uid-3 D-Pad AC-Home bit; the host stopped sending `requestUI` in 2026-07-12.
+  — it is the uid-3 D-Pad AC-Home bit; the host stopped sending `requestUI` on 2026-07-12.
 - **Press semantics:** array-index buttons (media/telephony) = send `[index]` then `[0]` for a tap.
   Var-bitfield buttons (dpad/knob/wheel/touch) = down report on mouse-down, up report on mouse-up (hold if
   held). Knob rotation = relative i8 per detent.
-- **Siri — LANDED 2026-07-30, not a to-do.** *(This bullet originally prescribed the STRING form
-  `siriAction:"buttondown"`/`"buttonup"` plus timestamp and zone. It was written from §2.4-era research and
-  is superseded by §2.4b in this same document — corrected 2026-08-16.)* The box sends
+- **Siri — LANDED 2026-07-30.** (§2.4b supersedes the §2.4-era STRING form
+  `siriAction:"buttondown"`/`"buttonup"` plus timestamp and zone.) The box sends
   `{type:"requestSiri", params:{siriAction: 2}}` on press and `{siriAction: 3}` on release.
   `siriAction` is the **integer** `AirPlaySiriAction` enum, never a string: R14G17
   `AirPlayCommon.h:1126` types the key `[Number:AirPlaySiriAction]`, `:1366-1369` gives the values, and
@@ -1746,15 +1765,13 @@ until the incident is resolved — not a box-owned constant.
   (`AirPlaySiriActionFromString()` exists in the header but has **zero call sites** anywhere in the drop —
   it is a logging helper, not a wire parser, so the string form was never accepted on any iOS.)
   `siriTriggerTimestamp`/`siriTriggerZone` are deliberately **omitted** — the plain-button path passes NULL
-  for both and the zone is written only when `siriAction == 4`. Live path: `events::send_request_siri_action` (`events::send_request_siri_action`),
-  `carplayd/src/main.rs` (Siri command arms), host `ControlsWindow.swift` (Siri down/up) (anchors corrected 2026-10-19).
+  for both and the zone is written only when `siriAction == 4`. Live path: `events::send_request_siri_action`,
+  `carplayd/src/main.rs` (Siri command arms), host `ControlsWindow.swift` (Siri down/up).
   **Still not device-proven as a trigger:** the 2026-08-10 hardware confirmation covers Siri *audio* (mic
   uplink), not that our `/command` initiated the session.
-- **~~Do NOT advertise a third `hidDevices[]` entry~~ — RETIRED 2026-08-16.** uid 3/4/5 all ship under
-  app-pushed `hidConfig`; the 2026-07-06 incident no longer gates them. (Historical text follows.) The
-  2026-07-06 reconnect incident broke both sessions unrecoverably. The report layouts and byte-exact descriptor
-  bytes for all of them are now in §2.1 ready to use once advertising a 3rd device is proven safe (e.g.
-  behind a session-scoped negotiation rather than the unconditional `/info`).
+- **Third `hidDevices[]` entry: restriction RETIRED 2026-08-16.** uid 3/4/5 all ship under app-pushed
+  `hidConfig`; the 2026-07-06 reconnect incident (both sessions broken unrecoverably, §2.6) no longer
+  gates them. Report layouts and byte-exact descriptor bytes for all of them are in §2.1.
 
 ### 2.7 Simulator D-Pad send-path trace [E]
 
@@ -1764,8 +1781,7 @@ Every claim cites a symbol/address. **Diagnosis — SUPERSEDED 2026-07-30, see t
 0x08 HighFidelityTouch · 0x10 Touchpad · 0x20 DirectionButtons` — so **`0x10` is Touchpad, not Direction
 Buttons**, and `dPadSupport` contributes **nothing** to this word (`0x10` is ORed from `touchpadSupport`,
 `0x20` from `steeringWheelSupport`). §2.7.4 misread `[HIDConfig+0x24]` as the D-pad bool; +0x24 is
-`touchpadSupport`. The uid-3 entry was always correct; there was no missing bitmask gate. (§2.7.4's own
-note at the end of this section already caught half of this.)
+`touchpadSupport`. The uid-3 entry was always correct; there was no missing bitmask gate.
 
 #### 2.7.1 Action → fill → transmit chain (SIM)
 - `HIDDPadView` button press builds a `DPadInputData` struct (8 bools: up,down,left,right,select,home,
@@ -1851,18 +1867,14 @@ as touch. No auto-repeat in the transmit path. Timing is not the cause.
    `AirPlayReceiverSessionSendHIDReport(uid=3, …)` — that was never the problem.
 
 ### Caveats
-- The display `features` bit map (0x2/0x4/0x8 touch, 0x10 dpad, 0x20 …) is [E] from the SIM airPlayValues
-  table @0x3ec78c. **REFUTED 2026-08-16 — see §2.7.4's own correction:** `0x10` is **Touchpad**
-  (`AirPlayCommon.h:213`) and `0x20` is DirectionButtons; `dPadSupport` contributes nothing to Apple's
-  word, so there is no "D-pad routing gate". ~~only "Direction Buttons"=0x10 and its role as the D-pad routing gate are load-bearing~~
-  here. Whether iOS *additionally* requires a matching touch bit alongside 0x10 is [I] — set 0x10 in
-  addition to the touch bits we already advertise.
+- The display `features` bit map is [E] from the SIM airPlayValues table @0x3ec78c. `0x10` is
+  **Touchpad** (`AirPlayCommon.h:213`) and `0x20` is DirectionButtons; `dPadSupport` contributes nothing
+  to Apple's word, so there is no "D-pad routing gate" (§2.7.4; the earlier "0x10 = D-pad" reading was
+  refuted 2026-08-16).
 - iAP2 param-ID maps in §1.2-1.4 are **wire-verified** on a stock CCPA capture, but a few enum *values*
   (PlaybackStatus, ManeuverType, CallState Status/Direction) are [I] pending per-value capture.
 - The MediaButtons 7th usage (index 6 = Consumer 0x029E) is **[E] present** in the real SDK descriptor but
-  its semantic is **[I]** (Apple-specific; our port omits it). **CORRECTED 2026-08-16 — this bullet
-  previously said the numeric `AirPlaySiriAction` / `AirPlayZoomDirection` values "remain [I] (only string
-  forms emitted)". Both are wrong now:** `AirPlaySiriAction` is **[E]** (R14G17 `AirPlayCommon.h:1366-1369`
+  its semantic is **[I]** (Apple-specific; our port omits it). `AirPlaySiriAction` is **[E]** (R14G17 `AirPlayCommon.h:1366-1369`
   — 0 n/a · 1 prewarm · 2 buttondown · 3 buttonup; 4 voiceactivation is from `CarPlaySDK.framework`, not
   the 2017 header) and we emit it as an integer (`events::send_request_siri_action`); `AirPlayZoomDirection` is likewise
   emitted as an integer (`events::send_change_map_zoom`). `AirPlayAppearanceMode/Setting` numeric values **do** remain
@@ -1879,20 +1891,19 @@ as touch. No auto-repeat in the transmit path. Timing is not the cause.
 **Status: REFERENCE.** Answers the standing question from docs/wireless/00_WIRELESS_CARPLAY.md: is ocbm's wireless metadata
 gap (NowPlaying/RouteGuidance/CallState never arriving, even after fixing the plist-casing bug and the
 missing `iAPChannel` SETUP gate) caused by needing **additional advertisement**, or **something else**?
-Researched by mining GM's real, shipping CINEMO-based CarPlay implementation (CT5 AAOS14, unobfuscated
-Java + native libs; Silverado AAOS12, existing corpus) — reference material only, not ocbm code.
+Source: GM's shipping CINEMO-based CarPlay implementation (CT5 AAOS14, unobfuscated Java + native libs;
+Silverado AAOS12, existing corpus). Reference material only, not ocbm code.
 
-**Short answer: not advertisement.** GM's real implementation needs no wireless-specific advertised
-capability or feature bit at all. GM's OWN design uses a genuinely separate, real iAP2-over-socket
-link, distinct from the AirPlay/RTSP video-audio session (§2) — but a **follow-up pass against Apple's
-own iOS27 extraction (§4, resolved 2026-07-23, corrected on a second deeper pass) found Apple's real
-mechanism does NOT work that way**: no second socket exists in Apple's stack either. `iAPSendMessage`'s
-payload flows, with no added framing, straight into a cross-framework call
-(`APAccTransportClientEndpointForwardData` → `CoreAccessoriesLibrary`'s `acc_transportClient_
-processIncomingData`) on the SAME already-connected AirPlay endpoint — architecturally much closer to
-what ocbm already attempts than to GM's separate-socket design. **The real gap is therefore
-narrower than a missing transport**: it's the exact wire format/gating inside that one still-
-undecompiled function. See §4–5 for the precise, now-scoped open question.
+**Short answer: not advertisement.** GM's implementation needs no wireless-specific advertised
+capability or feature bit. GM's own design uses a separate iAP2-over-socket link, distinct from the
+AirPlay/RTSP video-audio session (§2). A **follow-up pass against Apple's iOS27 extraction (§4,
+resolved 2026-07-23, corrected on a second pass) found Apple's mechanism does NOT work that way**: no
+second socket exists in Apple's stack. `iAPSendMessage`'s payload flows, with no added framing, into a
+cross-framework call (`APAccTransportClientEndpointForwardData` → `CoreAccessoriesLibrary`'s
+`acc_transportClient_processIncomingData`) on the same already-connected AirPlay endpoint, closer to ocbm's approach than
+to GM's separate-socket design. The gap was therefore narrower than a missing transport: the wire
+format/gating inside that one undecompiled function (§4–5). Later work superseded this framing: see the
+callout at the end of §2 and §4.
 
 ---
 
@@ -1918,23 +1929,22 @@ undecompiled function. See §4–5 for the precise, now-scoped open question.
   Identify message per transport component. Not app-settable, not exposed via `/info` or any
   SETUP-response field, and not applicable to an independent Rust implementation — this is Cinemo's
   own build-time licensing, not a protocol mechanism ocbm is missing.
-- **The metadata subscription code itself is 100% transport-agnostic.** `RouteGuidance.onStart()`,
+- **The metadata subscription code is fully transport-agnostic.** `RouteGuidance.onStart()`,
   `CommunicationManager.startUpdating()`, and `MediaManager.startMediaAccess()` each call their
   `Start*Updates()` iAP2 messages byte-for-byte identically regardless of whether the underlying
   `Accessory` is `USBAccessory` or `WIFIAccessory`. The only difference found anywhere is a longer
   cumulative-ACK timeout for WiFi (300 vs 60, expected for a lossier transport) — nothing
   metadata-specific.
 
-**Conclusion of this section: if ocbm is looking for an extra feature to advertise or declare,
-GM's real implementation proves there isn't one to find.** The gap is architectural, not a missing flag.
+**Conclusion:** GM's implementation has no extra feature to advertise or declare. The gap is
+architectural, not a missing flag.
 
 ---
 
 ### 2. What GM DOES do — a real, separate iAP2 socket, not an AirPlay tunnel
 
-This is the key structural finding. GM's wireless CarPlay does **not** carry iAP2 messages tunneled
-inside AirPlay/RTSP commands (which is what ocbm's current `iAPSendMessage`-based experiment
-does). Instead:
+GM's wireless CarPlay does **not** carry iAP2 messages tunneled inside AirPlay/RTSP commands (which
+is what ocbm's then-current `iAPSendMessage`-based experiment did). Instead:
 
 1. Cinemo's config registers a **dedicated WiFi iAP2 transport**:
    `OPTION_IAP_TRANSPORT_LIBRARIES = ...,NmeTransport:CreateNmeIAPWifiTransport,...` alongside the USB
@@ -1953,20 +1963,19 @@ does). Instead:
    works — metadata flows because a **real iAP2 protocol session** exists on that link, with its own
    Identify/message-id declaration, not because of anything advertised over AirPlay.
 
-**This is the structural piece ocbm is missing.** The current wireless-metadata experiment
-(docs/wireless/00_WIRELESS_CARPLAY.md) tunnels bare `msg_payload` bytes through AirPlay's `iAPSendMessage` command — essentially
-asking the AirPlay control channel to carry iAP2-shaped cargo without ever standing up a real iAP2
-link (identify, message-id declaration, SYN/ACK-equivalent) on the wireless side. GM's evidence
-suggests that's structurally insufficient: iOS's real NowPlaying/RouteGuidance producers may simply
-never route data to a channel that never completed a genuine iAP2 Identify on its own transport
-component — regardless of what's declared in the AirPlay SETUP `enabledFeatures`/`iAPChannelInfo`.
+**Inference at the time: this was the structural piece ocbm lacked.** The then-current wireless-metadata
+experiment (docs/wireless/00_WIRELESS_CARPLAY.md) tunnelled bare `msg_payload` bytes through AirPlay's `iAPSendMessage`
+command without standing up a real iAP2 link (identify, message-id declaration, SYN/ACK-equivalent) on
+the wireless side. GM's evidence suggested that is insufficient: iOS's NowPlaying/RouteGuidance producers
+may never route data to a channel that has not completed a genuine iAP2 Identify on its own transport
+component, regardless of what the AirPlay SETUP `enabledFeatures`/`iAPChannelInfo` declare.
 
 
-> **⚠️ THE "NO SECOND SOCKET" CONCLUSION ABOVE IS REFUTED.** Apple's type-130 SETUP request carries
-> `wantsDedicatedSocket = true` and its response returns a `dataPort` we bind — so a dedicated socket
+> **⚠️ The "no second socket" conclusion above is refuted.** Apple's type-130 SETUP request carries
+> `wantsDedicatedSocket = true` and its response returns a `dataPort` we bind, so a dedicated socket
 > **does** exist, negotiated inside the AirPlay session rather than as a separate GM-style iAP2 link.
-> What survives is exactly that distinction. The "mandatory / `-6714`" strength of the claim is
-> explicitly UNPROVEN — read the sourcing caveat before repeating it.
+> Only that distinction survives. The "mandatory / `-6714`" strength of the claim is UNPROVEN; read the
+> sourcing caveat before repeating it.
 > [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-32-4`, `R-32-5`.
 
 ---
@@ -1976,25 +1985,19 @@ component — regardless of what's declared in the AirPlay SETUP `enabledFeature
 - **Exactly how iOS and the accessory agree on the secondary socket's IP:port is not determined.**
   GM's Android app receives the endpoint pre-computed from closed native Cinemo/AirPlay code — the
   Java/native-string evidence available doesn't show which AirPlay/RTSP exchange field carries it
-  (e.g. a SETUP response key, a follow-up RTSP request, or something else). This is the concrete next
-  research question, and it points at Apple's OWN side (already-extracted iOS27 material — accessoryd/
-  AirPlaySender strings, `CARPLAY_FEATURE_REFERENCE.md`, docs/carplay/02_SESSION_LIFECYCLE.md's Apple findings) rather than GM's,
-  since GM's app just consumes whatever the closed SDK decided.
-- **CORRECTED (2026-07-23, resolved via direct firmware extraction — see docs/carplay/05_METADATA_AND_CONTROLS.md):** this doc
-  originally reported, based only on the pre-existing `gminfo_resources` documentation summary, that
-  Silverado's r14 build "appears to lack this WiFi iAP2 transport entirely." A follow-up pass extracted
-  Silverado's REAL native libraries directly from its firmware (never done before — the prior corpus
-  only listed filenames, not symbol contents) and found **r14 has the exact same WiFi iAP2 socket
-  transport as CT5's r17** (`CreateNmeIAPWifiTransport` in `libNmeTransport.so`,
-  `NmeWifiTransportClient`/`Server` in `libNmeBaseClasses.so`, `GetIAPUrlWifi()` + `iap://wifi://` +
-  a live log string `"This is a CarPlay session over wireless, %s"` in `libNmeCarPlay.so`) — just
-  distributed across generically-named libraries rather than isolated in one obviously-named file, which
-  is why the earlier filename-only inventory missed it. **There is no meaningful r14→r17 architecture
-  difference here — both generations have had this capability all along.** See docs/carplay/05_METADATA_AND_CONTROLS.md for the full
-  writeup, including why the pre-existing documentation corpus's summary was misleading rather than
-  wrong (it correctly listed which `.so` *files* exist, but the WiFi-transport symbols live inside
-  generically-named ones like `libNmeTransport.so`/`libNmeBaseClasses.so`, not a dedicated file, so a
-  filename-only survey couldn't have found them).
+  (e.g. a SETUP response key, a follow-up RTSP request, or something else). The next research step
+  points at Apple's side (already-extracted iOS27 material — accessoryd/AirPlaySender strings,
+  `CARPLAY_FEATURE_REFERENCE.md`, docs/carplay/02_SESSION_LIFECYCLE.md's Apple findings) rather than GM's, since GM's app
+  consumes whatever the closed SDK decided.
+- **CORRECTED (2026-07-23, direct firmware extraction; full writeup in "GM Silverado R14 vs CT5 R17"
+  below):** this section first reported, from the `gminfo_resources` documentation summary alone, that
+  Silverado's r14 build "appears to lack this WiFi iAP2 transport entirely." Silverado's native
+  libraries, extracted from its firmware (the prior corpus listed filenames only, not symbol contents),
+  show **r14 has the same WiFi iAP2 socket transport as CT5's r17**: `CreateNmeIAPWifiTransport` in
+  `libNmeTransport.so`, `NmeWifiTransportClient`/`Server` in `libNmeBaseClasses.so`, `GetIAPUrlWifi()` +
+  `iap://wifi://` + a live log string `"This is a CarPlay session over wireless, %s"` in
+  `libNmeCarPlay.so`. These sit in generically named libraries, not a dedicated file, so a filename-only
+  survey could not find them. **No r14→r17 architecture difference exists here.**
 
 ---
 
@@ -2041,8 +2044,8 @@ observations above are the record.
 > sections as a secondary record and re-derive before relying on a detail. Note `accessoryd` itself is
 > NOT in the split cache. [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-32-8`.
 
-Decompiled evidence *was* saved as these scratch files (no path retained):
-(per-session scratchpad; the path is deliberately not recorded) files: `processIncomingData_remote`, `copyConnUUID2`, `manager2_processIncomingDataForConnectionEndpoint`, `manager2_block_invoke`, `outlined_18_33`, `getConnectionStruct`, `connection2_processIncomingDataForEndpoint_internal`, `endpoint2_processIncomingData`, `isTransportRestricted`
+Decompiled evidence was saved as these per-session scratch files (path deliberately not recorded):
+`processIncomingData_remote`, `copyConnUUID2`, `manager2_processIncomingDataForConnectionEndpoint`, `manager2_block_invoke`, `outlined_18_33`, `getConnectionStruct`, `connection2_processIncomingDataForEndpoint_internal`, `endpoint2_processIncomingData`, `isTransportRestricted`
 
 ---
 
@@ -2050,24 +2053,22 @@ Decompiled evidence *was* saved as these scratch files (no path retained):
 
 <!-- absorbed: ../carplay/05_METADATA_AND_CONTROLS.md -->
 
-**Status: REFERENCE.** Answers a direct follow-up question: given docs/carplay/05_METADATA_AND_CONTROLS.md found CT5 (AAOS14, CINEMO
-r17) uses a dedicated WiFi iAP2 socket transport (`NmeIAPWifiTransport`) for wireless metadata, how does
-Silverado (AAOS12, CINEMO r14) — which the pre-existing `gminfo_resources` documentation corpus
-implied lacked any such transport — support wireless metadata at all? **Answer: there is no real
-architecture difference. Silverado's r14 has the exact same WiFi iAP2 socket transport as CT5's r17.**
-The earlier impression of a difference was an artifact of a filename-only documentation survey, not a
-real generational change in GM/CINEMO's design.
+**Status: REFERENCE.** Question: CT5 (AAOS14, CINEMO r17) uses a dedicated WiFi iAP2 socket transport
+(`NmeIAPWifiTransport`) for wireless metadata (GM real-world reference, above). How does Silverado
+(AAOS12, CINEMO r14), which the `gminfo_resources` documentation corpus implied lacked such a transport,
+support wireless metadata? **Answer: there is no architecture difference. Silverado's r14 has the same
+WiFi iAP2 socket transport as CT5's r17.** The apparent difference came from a filename-only
+documentation survey, not from a change in GM/CINEMO's design.
 
-**Corrects a claim in docs/carplay/05_METADATA_AND_CONTROLS.md §3**, which (based only on the pre-existing corpus) said Silverado
-"appears to lack this WiFi iAP2 transport entirely" — that claim is retracted here.
+**Corrects §3 of the GM real-world reference above** (docs/carplay/05_METADATA_AND_CONTROLS.md), which, from the corpus alone, said
+Silverado "appears to lack this WiFi iAP2 transport entirely". That claim is retracted.
 
 ---
 
 ### What was done
 
-Unlike the original Silverado research (which relied entirely on the pre-existing `gminfo_resources`
-documentation corpus, never opening a native binary), this pass extracted Silverado's **real firmware**
-directly: the maintainer's GM firmware research archive (outside the repo), `2024_Silverado_ICE/firmware/update_packages/Y181/`.
+This pass extracted Silverado's firmware directly (the original Silverado research used only the
+`gminfo_resources` documentation corpus and opened no native binary): the maintainer's GM firmware research archive (outside the repo), `2024_Silverado_ICE/firmware/update_packages/Y181/`.
 The delivery manifest identified `86331654` as the real Android system partition (a zip containing a
 plain ext2 image, already separately pre-extracted at `.../Y181/extractions/86331654`, 3.2GB) —
 confirmed via `debugfs -R "ls -l /"` to be the true `/system` (full `apex`/`app`/`priv-app`/`lib64`
@@ -2096,23 +2097,21 @@ instead of one dedicated file:**
 | `libNmeIAP.so` | The iAP2 protocol-layer WiFi info-sharing: `RequestAccessoryWiFiConfigurationInformation`/`AccessoryWiFiConfigurationInformation` (SSID/passphrase/channel/security handoff), gated by a Cinemo SKU feature bit `CARPLAY_WIRELESS` (`Identify_Transports: Cinemo SKU feature CARPLAY_WIRELESS is missing for WiFi transport component`) |
 | `libNmeSDK.so` | Full JNI bridge: `CinemoIAPWiFiInfo`, `CinemoIAPAccessoryWifiConfigInfo`, `ICinemoCarPlay_GetIAPUrlWifi`, etc. |
 
-`libNmeAndroidTransport.so` (Android Auto's transport, genuinely separate) has **zero** wifi strings —
+`libNmeAndroidTransport.so` (Android Auto's transport, separate) has **zero** wifi strings —
 confirming the capability found is CarPlay-specific, not an Android Auto artifact bleeding into the
 search.
 
-**Why the documentation corpus missed this**: its library inventory correctly listed which `.so`
-*files* exist, but the WiFi-transport code isn't in a separately, obviously-named file (there's no
-`libNmeIAPWifiTransport.so`) — it's built into the generic-sounding `libNmeTransport.so` and
-`libNmeBaseClasses.so`. A filename survey without opening the binaries could never have found this; the
-corpus was misleading, not fabricated.
+**Why the documentation corpus missed this:** its library inventory correctly listed which `.so`
+*files* exist, but the WiFi-transport code has no dedicated file (there is no
+`libNmeIAPWifiTransport.so`); it is built into `libNmeTransport.so` and `libNmeBaseClasses.so`. A
+filename survey cannot find it. The corpus was misleading, not fabricated.
 
-**`GMConnections.apk` — a correction to the extraction task's own assumption**: this app (package
-`com.gm.hmi.connection`) is NOT the CarPlay/iAP2 protocol implementation — it's the connections-
-settings HMI layer (Bluetooth pairing, WiFi hotspot toggle, projection device-conflict UI), a *client*
-of `gm.carplay.CarPlayServiceManager`/`gm.connection.DeviceConnectionManager`, not their implementer
-(unlike CT5's `GMCarPlay.apk`, which bundled the real `com.gm.server.carplay.service.internals.*`
-implementation directly). Still useful: its `ProjectionRepository.java` confirms the real activation
-flow —
+**`GMConnections.apk`** (package `com.gm.hmi.connection`) is NOT the CarPlay/iAP2 protocol
+implementation, contrary to the extraction task's assumption. It is the connections-settings HMI layer
+(Bluetooth pairing, WiFi hotspot toggle, projection device-conflict UI), a *client* of
+`gm.carplay.CarPlayServiceManager`/`gm.connection.DeviceConnectionManager`, not their implementer
+(unlike CT5's `GMCarPlay.apk`, which bundled the `com.gm.server.carplay.service.internals.*`
+implementation). Its `ProjectionRepository.java` confirms the activation flow —
 ```java
 return this.mCalibrationRequest.getBooleanValue(CalItem.Apple_CarPlay_enableWireless);
 ```
@@ -2124,12 +2123,12 @@ calibration flag gates a real, reachable code path, not dead/vestigial code.
 
 ### Bottom line
 
-**There is no meaningful r14→r17 architectural evolution for wireless metadata.** Both generations have
-had the same dedicated-socket design (`NmeWifiTransportServer`/`Client`, `CreateNmeIAPWifiTransport`,
+**There is no r14→r17 architectural change for wireless metadata.** Both generations have
+the same dedicated-socket design (`NmeWifiTransportServer`/`Client`, `CreateNmeIAPWifiTransport`,
 `GetIAPUrlWifi`/`GetIAPOverWiFiURL`) all along — GM's own design choice (per docs/carplay/05_METADATA_AND_CONTROLS.md) is consistent
 across at least two hardware/SoC generations and three model years. What differs between the two units
 is policy/configuration (whether the `CARPLAY_WIRELESS` Cinemo SKU bit and `Apple_CarPlay_
-enableWireless` GM calibration flag are actually set true on a given build), not SDK capability — and
+enableWireless` GM calibration flag are set true on a given build), not SDK capability — and
 this firmware read alone can't determine Y181's actual calibration state, only that the mechanism it
 gates is fully implemented and reachable in the binary.
 
@@ -2138,7 +2137,7 @@ does NOT require a dedicated socket** (confirmed via `AirPlaySender` disassembly
 choice to use one across generations is GM/CINEMO's own architectural preference, not something Apple's
 protocol demands.
 
-> **⚠️ THE PARAGRAPH ABOVE IS THE ONE CORRECTED CLAIM IN THIS DOCUMENT.** Apple's type-130 SETUP does
+> **⚠️ The paragraph above is corrected.** Apple's type-130 SETUP does
 > negotiate a dedicated DataStream socket — inside the AirPlay session, not as a separate GM-style
 > iAP2 link, so the *architectural* contrast survives even though "requires no socket" does not. The
 > "mandatory / `-6714`" strength is unproven. [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-34-2`, `R-34-3`.
@@ -2148,15 +2147,14 @@ protocol demands.
 Originally extracted to a session scratch directory under `/private/tmp` (gone; not re-derivable). The persistent
 copies (all 26 Silverado `libNme*.so`, `GMConnections.apk`, and its jadx decompile) live in
 the maintainer's GM CarPlay reference collection, outside the repo (alongside the CT5 material; see its `README.md`) and
-the repo mirror `reference/gm_cinemo/`. *(Corrected 2026-10-19: the earlier "Carplay WWDC/GM CarPlay
-Reference" download folder no longer exists; the `/private/tmp` scratch path is also gone.)*
+the repo mirror `reference/gm_cinemo/`.
 
 ---
 
 ## Investigation record — the 2026-07 research passes
 
-Two dated artifacts closed here: a combined session/metadata findings report and a 12-reviewer code
-audit. Both were written before the 2026-07-25 hardware work identified the real inbound carrier, so
+Two dated artifacts are summarised here: a combined session/metadata findings report and a 12-reviewer
+code audit. Both were written before the 2026-07-25 hardware work identified the real inbound carrier, so
 their central framing is obsolete. What they established, and what died with them:
 
 **Stands.**
@@ -2167,9 +2165,9 @@ their central framing is obsolete. What they established, and what died with the
   independently.
 - The wireless-metadata failure was **not** an advertisement problem, and Apple does **not** use a
   GM-style separate iAP2 socket.
-- `iAPChannel` really is a SETUP-negotiated capability gate.
+- `iAPChannel` is a SETUP-negotiated capability gate.
 - The code audit's Part 1 bugs — found independently by multiple reviewers — are **all fixed and
-  shipped**. Its line anchors are long stale; do not chase them.
+  shipped**. Its line anchors are stale; do not chase them.
 
 **Died.**
 

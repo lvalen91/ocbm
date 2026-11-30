@@ -8,12 +8,12 @@
 
 <!-- absorbed: ../wireless/00_WIRELESS_CARPLAY.md -->
 
-Research pass answering: *what does the CCPA box already have for Wireless CarPlay, and what must
+Research question: *what does the CCPA box already have for Wireless CarPlay, and what must
 be added?* Sources: live UART inventory of the box; the iAP2 spec archive + CarPlaySDK protocol reference notes
-(mempalace `carplay_receiver`); WWDC transcripts (2016-722/723, 2017-717). Everything below is
-ground-truth-verified, not assumed.
+(mempalace `carplay_receiver`); WWDC transcripts (2016-722/723, 2017-717). Findings below are verified
+against these sources.
 
-> **⚠️ SHIPPED — this began as research and is now largely BUILT**, device-verified through the A3
+> **⚠️ Status: shipped.** Largely built and device-verified through the A3
 > BT→WiFi handoff. The §3 design is what was built and the §4 gap analysis is closed. Full status
 > text: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-20W-1`.
 >
@@ -28,16 +28,17 @@ ground-truth-verified, not assumed.
 
 ### 0. TL;DR
 
-The box carries a **complete but dormant Wireless-CarPlay hardware + firmware + script stack** (NXP
+At survey time (2026-07-13) the box carried a **complete but dormant Wireless-CarPlay hardware + firmware + script stack** (NXP
 IW416 WiFi+BT combo). The radios, drivers, firmware, AP config, BT stack, and on-demand bring-up
-scripts all exist and were deliberately preserved when the stock projection code was stripped. What
-does **not** exist is the **orchestration + protocol glue**: the iAP2 wireless-CarPlay message
-exchange (WiFi-credential handoff), discovery on `wlan0`, and pointing the (transport-transparent)
-`carplayd`/`receiver` stack at the WiFi link instead of `ncm0`.
+scripts all existed and were deliberately preserved when the stock projection code was stripped. What
+did **not** exist then was the **orchestration + protocol glue**: the iAP2 wireless-CarPlay message
+exchange (WiFi-credential handoff), discovery on the AP interface, and pointing the (transport-transparent)
+`carplayd`/`receiver` stack at the WiFi link instead of `ncm0`. That glue has shipped (ledger `R-20W-4`;
+current design in §3-7 below): Rust `btd` (`crates/vendor/wireless/`) owns Bluetooth and the WiFi handoff,
+and `tools/session_supervisor.sh` arbitrates both transports.
 
-Because AirPlay is transport-transparent and the **first-time pairing can bootstrap over the USB link
-we already run**, the cheapest path to a working wireless session reuses almost the entire existing
-wired stack.
+AirPlay is transport-transparent and **first-time pairing can bootstrap over the existing USB link**,
+so the cheapest path to a wireless session reuses almost the entire wired stack.
 
 ---
 
@@ -76,9 +77,9 @@ wired stack.
 > `sh /script/radio_hal.sh {wifi_ap_on,bt_on,...}`. Read this section as the IW416 mapping the seam
 > resolves TO, not as the sequence that runs.
 >
-> This distinction is not academic — it cost a full debugging session on 2026-08-28. Bluetooth was
-> dead, this section was read as current, and `attach_bluetooth.sh` was patched. The patch was
-> correct and changed nothing, because nothing calls it. See ../ops/06_CORRECTIONS_LEDGER.md R-20W-5.
+> Patching these scripts does not change live behaviour: nothing calls them. On 2026-08-28, with
+> Bluetooth dead, `attach_bluetooth.sh` was patched; the patch was correct and had no effect. See
+> ../ops/06_CORRECTIONS_LEDGER.md R-20W-5.
 - **`wlan_on.sh`** → extract `iw416_ko.tar.gz` → `insmod mlan.ko` + `insmod moal.ko
   mod_para=nxp/wifi_mod_para.conf` → `wlan0` → `start_bluetooth_wifi.sh`.
 - **`start_bluetooth_wifi.sh`** → `ifconfig wlan0 192.168.43.1` → `hostapd /etc/hostapd.conf -B` →
@@ -87,8 +88,7 @@ wired stack.
   uartiw416_bt_v0.bin` → `hciattach … 3000000 flow` → `hci0` (BT MAC 38:BA:B0…, HFP SCO, BLE) →
   `bluetoothDaemon -n`.
 - `wlan_off.sh` / `bt_off.sh` release them.
-> These are the *"scripts post old-code-removal that verified WLAN/BT still function"*: after the
-> stock projection stack was removed, the radios were re-validated behind these clean bring-up paths.
+> After the stock projection stack was removed, these scripts re-validated that WLAN/BT still function.
 
 #### 1.5 Config (`/etc`)
 - **`hostapd.conf`** — `wpa=3` (WPA2/WPA3-PSK), `ssid=<box stock SSID>`, `wpa_passphrase=<box default passphrase>`,
@@ -108,12 +108,11 @@ wired stack.
 - Runtime confirms it: only `ocbmd`, `iap2d` (`/dev/android_iap2`, **USB** iAP2), `carplayd` (over
   `ncm0`) run. **No `bluetoothDaemon`, `hostapd`, or `wpa_supplicant`.**
 - `session_supervisor.sh` orchestrated only the wired path at the time of this survey
-  (`host present → projection_up.sh (iAP2 → Identified) → carplayd + rx-connect`; `rx-connect` was merged into `carplayd` on 2026-09-08) with zero wireless
-  references. **It is dual-transport today** — that survey line is the historical starting point, not
-  the current shape.
+  (`host present → projection_up.sh (iAP2 → Identified) → carplayd + rx-connect`; `rx-connect` was merged into `carplayd` on 2026-09-08) with no wireless
+  references. **It is dual-transport today.**
 
-**Bottom line:** the radios are a bring-up script away from alive; the *project* simply never wires
-them into a CarPlay session.
+**Summary (survey):** the radios come up with their bring-up scripts; at survey time the project did not
+wire them into a CarPlay session.
 
 ---
 
@@ -163,7 +162,7 @@ There are **two distinct pairing/initiation methods**. Both converge on the same
 link → *"Enable wireless CarPlay"* prompt → creds/link-key stored → future sessions over WiFi), but
 the bootstrap channel differs.
 
-**Method A — USB out-of-band pairing (the recommended, easiest handover; reuses our USB link):**
+**Method A — USB out-of-band pairing (recommended handover; reuses the USB link):**
 1. iPhone plugged in over USB → USB **role switch** → CarPlay connects **over USB** (NCM), unit
    establishes the **iAP2 link declaring support for all necessary messages**.
 2. *While the USB CarPlay session is already active and streaming*, iPhone prompts the user to
@@ -175,8 +174,8 @@ the bootstrap channel differs.
    during this.*
 5. The device is saved as the **last-connected / preferred** device. **The wireless session then
    starts automatically on the next ignition cycle** (driver returns) — **not** when the driver
-   unplugs USB (she may just be leaving). → For us, this bootstrap **reuses the existing `iap2d` USB
-   link**; we just add the message set + a link-key/peer store.
+   unplugs USB (the driver may be leaving). → For OCBM, this bootstrap **reuses the existing `iap2d` USB
+   link** and adds the message set + a link-key/peer store.
 
 **Method B — BT-first pairing (sole wireless, no cable ever):**
 1. Initiate on the head unit: long-press the Voice-Recognition button *or* native UI (a dedicated
@@ -217,9 +216,9 @@ WWDC 2017-717 prescribes **exactly** the HU-parity behavior in §3:
 #### 2.6 Hardware requirements vs. what the box has
 | Requirement (WWDC 2017-717) | Box status |
 |---|---|
-| Bluetooth: core spec + service discovery + iAP2 + **CarPlay EIR advertisement** | IW416 BT present; EIR advertisement is **to add** |
+| Bluetooth: core spec + service discovery + iAP2 + **CarPlay EIR advertisement** | IW416 BT present; the CarPlay EIR (iAP2 + CarPlay UUIDs) is written by `btd` (`crates/vendor/wireless/src/bt_bringup.rs` `eir_bytes`) |
 | WiFi AP: Wi-Fi-Alliance certified, **802.11ac / 5 GHz recommended**, **Apple Device Information Element + Interworking IE** | IW416 AP present, `hostapd` already **5 GHz ch36**; the Apple IEs are **to verify/add in `hostapd.conf`** |
-| **Bonjour** + comm plugin for discovery (older iOS) | **to add** on `wlan0` (or use the 2023 IP-over-iAP path, §2.3) |
+| **Bonjour** + comm plugin for discovery (older iOS) | `carplayd` advertises `_airplay._tcp` and browses `_carplay-ctrl._tcp` (`box/carplayd/src/discovery.rs`) |
 | Location: GNSS + speed + dead-reckoning | **not present** — acceptable for a dev/bench bring-up; a production HU needs it |
 | **BT/WiFi coexistence:** extra BT profiles only if AP is 5 GHz; if AP is 2.4 GHz, **BT off during an active session** | Our AP is **5 GHz** → BT may coexist; keep the 2.4 GHz rule if we ever drop to `wifi_use_24G` (on-box flag file; the app pushes no channel or band, owner decision 2026-10-07 — see 01_BT_AND_RADIO.md "What the box does with app-pushed config") |
 
@@ -352,8 +351,10 @@ and are owned by carplay/05. What still stands from them:
   generalised to another transport (carplay/05 §6.2).
 - **Tunnel-arm Identify:** `extended` was accepted by the phone; `all` is refuted on that arm
   (carplay/05 §5.3, §6).
-- **`CARPLAY_WIRELESS_METADATA`** is a spawn-scoped gate set only at the wireless carplayd spawn site in
-  `tools/session_supervisor.sh`; the wired launch never carries it. The deploy record that described the
+- **`CARPLAY_WIRELESS_METADATA`** is a spawn-scoped gate. On the box it is set only at the wireless carplayd
+  spawn site, `ensure_av_layer()` in `crates/vendor/wireless/src/av.rs` (its spawn env list, `av.rs:380`);
+  `tools/session_supervisor.sh` is the wired launcher and deliberately does not set it. The `host/gm_ccpa`
+  app sets it in-process (`host/gm_ccpa/native/carplay-jni/src/lib.rs:398`). The deploy record that described the
   box as armed for an experiment is obsolete.
 - Metadata over wireless was verified live on the AirPlayTunnel arm on 2026-10-19 (carplay/05).
 
@@ -380,8 +381,8 @@ at SUBSCRIBE and **SSP Just-Works** pairing (`pairing code: cleared` — the pro
 
 Phases 0–3 completed on hardware with **zero regression** to the wired session (full `STREAMING`, real
 NowPlaying/RouteGuidance via `iap2d`). Phase 4 sent all five metadata subscriptions correctly over the
-wireless tunnel and got **zero replies** despite confirmed media and nav activity on the phone. That
-result was correct and its cause was found later: the inbound carrier is the RCS DataStream (SETUP
+wireless tunnel and got **zero replies** despite confirmed media and nav activity on the phone. The
+observation was accurate. Cause (found later): the inbound carrier is the RCS DataStream (SETUP
 stream type 130), which was never answered — see `../carplay/05_METADATA_AND_CONTROLS.md`.
 
 ### The BT retry / transport-flag incident
@@ -396,11 +397,10 @@ check never matched, `[av] carplayd failed to start — releasing the transport 
 `0x5702 RequestAccessoryWiFiConfig` retry re-entered the same loop.
 
 **Fix:** stop probing for liveness. The spawn call site keeps the child handle it already has instead
-of re-querying `pgrep` for a fresh snapshot, which removes the race class rather than widening the
-1 s window — bring-up genuinely can need more than a second while BT and WiFi are also coming up.
+of re-querying `pgrep` for a fresh snapshot. This removes the race class instead of widening the
+1 s window; bring-up can take more than 1 s while BT and WiFi are also coming up.
 
-
-**The same BusyBox, a second `pgrep` trap (2026-10-30, mainline baseline, BusyBox 1.38):** `pgrep -f` / `pkill -f`
+**Second BusyBox `pgrep` limit (2026-10-30, mainline baseline, BusyBox 1.38):** `pgrep -f` / `pkill -f`
 read only the first 1 KiB of a command line. The supervisor's bring-up wrapper (`wireless_up`, a 4,204-byte
 `sh -c` naming `/usr/sbin/btd` near its end) was invisible to its own `pgrep -f /usr/sbin/btd` idempotence guard for
 its whole radio phase, so a second presence or restart edge in that window started a second `btd` (SDP `Address in

@@ -1,9 +1,8 @@
 # CarPlay A/V + input pipeline
 
 > **STATUS:** CURRENT · single owner for audio, video, cornerMasks and touch/HID. Consolidated
-> 2026-08-31 from docs 12, 15, 16, 23, 24, 27, 52, 62 (pre-consolidation numbering; the originals
-> are in git history and in the 2026-08-31 backup). Correct this file in place — do not add a
-> sibling.
+> 2026-08-31 from docs 12, 15, 16, 23, 24, 27, 52, 62 (pre-consolidation numbering; originals in git
+> history and the 2026-08-31 backup). Correct this file in place; do not add a sibling.
 
 **Contents:** audio capability → audio pipeline → video (resolution, cluster, multi-stream, loss
 recovery) → cornerMasks → touch/HID uplink.
@@ -12,23 +11,21 @@ recovery) → cornerMasks → touch/HID uplink.
 
 <!-- absorbed: ../carplay/06_AV_PIPELINE.md -->
 
-The set of CarPlay audio capabilities the box advertises to iOS is **authored in the VehicleConfig
-YAML** (the same document the macOS app pushes at OCBM SUBSCRIBE). This turns the box into a
-configurable head-unit (HU) test rig: one YAML selects exactly which codecs / rates / stream types the
-box offers, iOS negotiates against that set, and a working session both *tests* the config and
-*documents* that OCBM + App support it end-to-end.
+The CarPlay audio capabilities the box advertises to iOS are **authored in the VehicleConfig YAML**
+(the document the macOS app pushes at OCBM SUBSCRIBE). One YAML selects the codecs / rates / stream
+types the box offers; iOS negotiates against that set. A working session tests the config and shows
+that OCBM + App support it end-to-end, so the box doubles as a configurable head-unit (HU) test rig.
 
-Before this, the advertised audio set was hard-gated behind the `CARPLAY_WIRELESS_AUDIO` env (set by the
-wireless launcher). That env is now the **transport indicator** (it selects which per-transport arm
-of a pushed `audio:` section applies) and the default selector only when the YAML says nothing. (The env selector is interim, box-side — it retires as the app always
-pushes `audio:`, per docs/carplay/04_CAPABILITIES_AND_CONFIG.md.)
+The `CARPLAY_WIRELESS_AUDIO` env (set by the wireless launcher) is the **transport indicator**: it
+selects which per-transport arm of a pushed `audio:` section applies, and selects the default only when
+the YAML says nothing. The env selector is interim and box-side; it retires once the app always pushes
+`audio:` (docs/carplay/04_CAPABILITIES_AND_CONFIG.md).
 
 ### The `audio:` YAML section
 
-Added to `VehicleConfig` (`crates/vendor/receiver/src/vehicle_config.rs`). Absent = keep the
-transport-gated default (PCM over wired, the 8-entry AAC set over wireless — the proven behavior;
-an interim box-side floor per docs/carplay/04_CAPABILITIES_AND_CONFIG.md — the app always pushes the set once config coverage lands,
-and the transport-gated default retires).
+Defined in `VehicleConfig` (`crates/vendor/receiver/src/vehicle_config.rs`). Absent = the
+transport-gated default: PCM over wired, the 8-entry AAC set over wireless. This default is an interim
+box-side floor (docs/carplay/04_CAPABILITIES_AND_CONFIG.md); it retires once the app always pushes the set.
 
 ```yaml
 audio:
@@ -43,37 +40,40 @@ audio:
     preset: wireless_8          # byte-equivalent to the old box default, so auto sessions are unchanged.
 ```
 
-Resolution order (in `AudioConfig::resolve`): the matched per-transport arm (`wired:`/`wireless:`,
-selected by the session transport — the `CARPLAY_WIRELESS_AUDIO` env's role shrinks to transport
-indicator) wins; else the flat keys (an explicit non-empty `formats` list, else a named
-`preset`); else the transport-gated default. An all-invalid `formats` list or unknown `preset` falls to the
-next level (inside an arm: the flat keys, then the default; in the flat form: the default) (the box never advertises an empty `audioFormats`, which would fail iOS activation). One
-unknown codec name skips only that entry, logged — a typo can't invalidate the whole advertised set.
-The transport-gated default at the bottom of this resolution order is the interim safety floor
-(docs/carplay/04_CAPABILITIES_AND_CONFIG.md): the design state is app-always-pushes, with the box default retired.
+Resolution order (`AudioConfig::resolve`):
+
+1. The per-transport arm (`wired:`/`wireless:`) matching the session transport
+   (`CARPLAY_WIRELESS_AUDIO` acts only as transport indicator).
+2. The flat keys: an explicit non-empty `formats` list, else a named `preset`.
+3. The transport-gated default (interim safety floor, docs/carplay/04_CAPABILITIES_AND_CONFIG.md; the
+   design state is app-always-pushes, with the box default retired).
+
+An all-invalid `formats` list or unknown `preset` falls to the next level (inside an arm: the flat keys,
+then the default; in the flat form: the default). The box never advertises an empty `audioFormats`,
+which would fail iOS activation. An unknown codec name skips only that entry (logged), so a typo cannot
+invalidate the whole advertised set.
 
 #### Entry fields
 
 | Field | Meaning |
 |-------|---------|
-| `type` | Stream type: **100** MainAudio (bidirectional — carries the mic uplink), **101** AltAudio, **102** MainHighAudio (high-latency media, AAC-LC; corrected 2026-08-01: was "realtime" — R14G17 `AirPlayCommon.h`/`AudioUtils.h` `kAirPlayStreamType_MainHighAudio`/`kAudioStreamType_MainHighAudio` is documented "RTP payload type for **high-latency** audio output"). |
+| `type` | Stream type: **100** MainAudio (bidirectional — carries the mic uplink), **101** AltAudio, **102** MainHighAudio (high-latency media, AAC-LC; R14G17 `AirPlayCommon.h`/`AudioUtils.h` documents `kAirPlayStreamType_MainHighAudio`/`kAudioStreamType_MainHighAudio` as "RTP payload type for **high-latency** audio output"). |
 | `audioType` | The route iOS selects against: `media`, `default`, `telephony`, `speechRecognition`, `alert`, `compatibility`. Omitted = the wired PCM **catch-all** (no `audioType` key — this is what lets iOS map `audioType:"media"` onto a type-100 PCM entry over USB). |
 | `in` | Input (mic capture) codec name, or omitted/`none` = output-only stream. |
 | `out` | Output (playback) codec name. Multiple names may be OR'd with `\|`. |
 
 ### The complete `kAirPlayAudioFormat_*` enum (authority: R14G17 `AirPlayCommon.h`)
 
-*Added 2026-08-02. Earlier revisions of this doc presented the token table below as "the full matrix,"
-and `receiver::info`'s comment still says the same. **It is not** — it is the subset this project
-implements. Apple's enum is larger, and the bits it omits are not gaps in the protocol.*
+*Added 2026-08-02.* The token table under "Codec vocabulary" is the subset this project implements,
+not the full matrix (`receiver::info`'s comment still calls it the full matrix). Apple's enum is
+larger; the bits the project omits are not gaps in the protocol.
 
 Source: `AppleCarPlay/Sources/AirPlayCommon.h` lines 335–368 in the licensed R14G17 drop —
-**34 defines, top bit 32.** (Path: the copy docs/carplay/02_SESSION_LIFECYCLE.md §1 designates,
-`$OCBM_CARPLAY_SDK/reference/apple_carplay_sdk_R14G17/AppleCarPlay/Sources/AirPlayCommon.h`.
-The originally-cited second copy of `reference/…` is NOT gone — it still exists on the maintainer's machine,
-outside the repo, and is byte-identical over this range; it is simply no longer
-the designated drop. The line range and every row of the table below were re-verified define-for-define
-against the designated copy on the same date.)
+**34 defines, top bit 32.** Path: the copy docs/carplay/02_SESSION_LIFECYCLE.md §1 designates,
+`$OCBM_CARPLAY_SDK/reference/apple_carplay_sdk_R14G17/AppleCarPlay/Sources/AirPlayCommon.h`. A second
+copy of `reference/…` exists on the maintainer's machine, outside the repo, byte-identical over this
+range; it is not the designated drop. The line range and every table row were re-verified
+define-for-define against the designated copy.
 
 | Bits | Formats | In this project? |
 |---|---|---|
@@ -97,42 +97,42 @@ The CarPlay Simulator bundle ships Apple's **current** format-name table
 (`$OCBM_CARPLAY_SIMULATOR/Contents/Frameworks/CarPlaySDK.framework/Versions/A/CarPlaySDK`,
 extractable with `strings`). Diffed against R14G17:
 
-*(Path rooted 2026-08-16 — it was written bundle-relative, and the Additional-Tools-for-Xcode image it was
-originally read from is no longer mounted; the bundle itself was copied to a "Carplay WWDC" download folder (gone as of 2026-10-19; now the copy `$OCBM_CARPLAY_SIMULATOR` names)
-and is indexed in [`../ops/03_REFERENCE_INDEX.md`](../ops/03_REFERENCE_INDEX.md) §D. Xcode's
-`CarPlaySimulator.devicekitplugin` ships its OWN, separate copy of `CarPlaySDK.framework` — per docs/carplay/02_SESSION_LIFECYCLE.md's
-order of authority §1 — so do not treat the two as interchangeable when quoting a `strings` extraction.)*
+*(Path rooted 2026-08-16. The bundle is the copy `$OCBM_CARPLAY_SIMULATOR` names (the original
+Additional-Tools-for-Xcode image is no longer mounted; the "Carplay WWDC" download folder copy is gone
+as of 2026-10-19), indexed in [`../ops/03_REFERENCE_INDEX.md`](../ops/03_REFERENCE_INDEX.md) §C.
+Xcode's `CarPlaySimulator.devicekitplugin` ships a separate copy of `CarPlaySDK.framework`
+(docs/carplay/02_SESSION_LIFECYCLE.md order of authority §1); do not treat the two as interchangeable
+when quoting a `strings` extraction.)*
 
-- **`AAC-ELD/32000/1` was added.** This is the provenance of the otherwise-unexplained **bit 43**
-  (`aac_eld_32k_mono`) in the table below — it is **absent from R14G17 entirely**. Note the index: Apple
-  left a deliberate hole at bits 33–42.
+- **`AAC-ELD/32000/1` was added.** This is the source of **bit 43** (`aac_eld_32k_mono`) in the table
+  below; it is **absent from R14G17**. Bits 33–42 are a deliberate hole.
 - **Every 24-bit PCM entry is absent.** R14G17 defines `PCM/44100/24/{1,2}` and `PCM/48000/24/{1,2}`
   (bits 12, 13, 16, 17) and names them in `AirPlayAudioFormatToString`; the Simulator binary contains no
-  `PCM/*/24/*` string at all. Since 24-bit/48 kHz stereo was the **highest-fidelity format the protocol
-  ever had**, this is worth confirming properly before relying on it — a `strings` diff is strong
-  evidence but not a symbol table. Test by advertising bit 17 and seeing whether iOS negotiates it.
+  `PCM/*/24/*` string. 24-bit/48 kHz stereo is the highest-fidelity format the protocol defined. A
+  `strings` diff is strong evidence but not a symbol table: confirm before relying on it by advertising
+  bit 17 and checking whether iOS negotiates it.
 
 #### The ceiling, stated plainly
 
 The bitmask is flat — codec × rate × channels — with **no channel count above 2 and no entry for ALAC,
-AC-3/E-AC-3, or any object-based format**. There is no way to express Atmos or multichannel audio on this
-wire, in any SDK revision on disk (R11B 27 defines → intermediate 32 → R14G17 34 → current 35). **The
-best media path CarPlay offers is AAC-LC 48 kHz stereo**, and the direction of travel across revisions is
-more mono voice codecs, not higher fidelity.
+AC-3/E-AC-3, or any object-based format**. Atmos and multichannel audio cannot be expressed on this
+wire in any SDK revision on disk (R11B 27 defines → intermediate 32 → R14G17 34 → current 35). **The
+best media path CarPlay offers is AAC-LC 48 kHz stereo.** Revisions add mono voice codecs, not higher
+fidelity.
 
-**Corroborated by Apple's own sessions** (`reference/wwdc_transcripts/`; the old "Carplay WWDC" download folder is gone as of 2026-10-19, indexed at
-[`../ops/03_REFERENCE_INDEX.md`](../ops/03_REFERENCE_INDEX.md) §E). The entire CarPlay audio-format
-story Apple has ever told publicly is three sentences, `wwdc2016-722.txt:80-82`:
+**Apple's sessions agree** (`reference/wwdc_transcripts/`, indexed at
+[`../ops/03_REFERENCE_INDEX.md`](../ops/03_REFERENCE_INDEX.md) §E; the old "Carplay WWDC" download
+folder is gone as of 2026-10-19). Apple's only public statement on CarPlay audio formats is three
+sentences, `wwdc2016-722.txt:80-82`:
 
 > "LPCM is used for wired CarPlay. Wireless CarPlay requires compressed audio. AAC-LC is used for media,
 > and you have a choice between OPUS and AAC-ELD for other audio."
 
-That matches the enum exactly. Note what surrounds it: the immediately preceding paragraph
-(`wwdc2016-722.txt:71-73`) makes hard, numeric demands about *video* — 24-bit colour, 60 Hz, a specific
-H.264 profile, "this is a hard requirement". Apple was precise about video fidelity and silent about
-audio fidelity in the same breath, and has stayed silent since. **Across all five CarPlay sessions
-(2016 ×2, 2017, 2019, 2023) there are zero mentions of Atmos, spatial, surround, multichannel, lossless,
-hi-res, bit depth, or sample rate.**
+That matches the enum exactly. The preceding paragraph (`wwdc2016-722.txt:71-73`) states numeric
+*video* requirements (24-bit colour, 60 Hz, a specific H.264 profile, "this is a hard requirement");
+the sessions state no equivalent audio-fidelity requirement. **Across all five CarPlay sessions (2016 ×2, 2017,
+2019, 2023) there are zero mentions of Atmos, spatial, surround, multichannel, lossless, hi-res, bit
+depth, or sample rate.**
 
 > Do not read the `{codec: PCM|AAC-LC|AAC-ELD|Opus|DDP|QAAC|Atmos, …}` list in
 > [`../ocbm/00_PROTOCOL.md`](../ocbm/00_PROTOCOL.md) §"Self-describing streams" as a CarPlay capability claim.
@@ -141,8 +141,8 @@ hi-res, bit depth, or sample rate.**
 
 ### `mainBuffered` — where Apple's audio effort actually went
 
-Apple's one substantive CarPlay audio improvement is **not** a codec. It is a buffered delivery path,
-introduced in `wwdc2023-10150.txt:136-142`:
+Apple's one substantive CarPlay audio improvement is a buffered delivery path, not a codec
+(`wwdc2023-10150.txt:136-142`):
 
 > "Audio apps are now adopting AirPlay enhanced audio buffering… The audio is provided as an additional
 > stream to the vehicle system, called **main buffered audio**. **The CarPlay communication plugin
@@ -155,10 +155,10 @@ introduced in `wwdc2023-10150.txt:136-142`:
 *accessory-side* component (`wwdc2016-723.txt:9` defines it as such). The phone pushes audio downstream
 ahead of playout; the vehicle accumulates up to two minutes and drains it against its own clock.
 
-Every symbol in the Simulator confirms the direction — all of it receiver-side
-(`$OCBM_CARPLAY_SIMULATOR/Contents/Frameworks/CarPlaySDK.framework/Versions/A/CarPlaySDK`,
-via `strings`; path rooted 2026-08-16 — see the path note under "Two findings from diffing against the
-current SDK" above, and do not substitute Xcode's separate `CarPlaySimulator.devicekitplugin` copy):
+Every related symbol in the Simulator is receiver-side
+(`$OCBM_CARPLAY_SIMULATOR/Contents/Frameworks/CarPlaySDK.framework/Versions/A/CarPlaySDK`, via
+`strings`; see the path note under "Two findings from diffing against the current SDK"; do not
+substitute Xcode's separate `CarPlaySimulator.devicekitplugin` copy):
 
 | Symbol | What it proves |
 |---|---|
@@ -172,15 +172,13 @@ current SDK" above, and do not substitute Xcode's separate `CarPlaySimulator.dev
 
 This is AirPlay 2's long-standing realtime-UDP vs buffered-TCP split arriving in CarPlay.
 
-> **⚠️ CORRECTS docs/carplay/04_CAPABILITIES_AND_CONFIG.md.** `../carplay/04_CAPABILITIES_AND_CONFIG.md` (`enablesMainBufferedAudio`) once called
-> buffered *"better quality than realtime."* It does **not** change the codec — the same `audioFormat`
-> bitmask applies. What improves is delivery integrity: **better delivery of the same stream, not higher
-> fidelity.** (docs/carplay/04_CAPABILITIES_AND_CONFIG.md's entry has since been corrected in place.) Full reasoning:
+> **`enablesMainBufferedAudio`** (`../carplay/04_CAPABILITIES_AND_CONFIG.md`) does **not** change the
+> codec; the same `audioFormat` bitmask applies. It improves delivery integrity: **better delivery of
+> the same stream, not higher fidelity.** Reasoning:
 > [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-27-1`.
 
-Scope limit worth respecting: WWDC says "intermittent disconnection" without defining the boundary, and
-nothing in the strings states what happens on a full session teardown versus a transient link stall.
-Untested.
+Scope limit (untested): WWDC says "intermittent disconnection" without defining the boundary; the
+strings do not state what happens on a full session teardown versus a transient link stall.
 
 ### Codec vocabulary (`in`/`out` tokens)
 
@@ -208,16 +206,15 @@ map to the CarPlay `audioFormat` bitmask (`receiver::info::audio_format_bit`):
 wireless mic). **○ advertisable** = the box advertises it and iOS will negotiate it, but on-box
 decode/forward for that exact variant is not yet device-confirmed. Both the box decoder
 (`receiver::info` / `session::decode_audio_format` — PCM, AAC-LC, AAC-ELD, OPUS arms) and the app's
-`AVAudioConverter` path accept the full set; the ○ marks are honesty about what's been *run*, not a
-parser limitation.
+`AVAudioConverter` path accept the full set; ○ marks what has not been *run*, not a parser limitation.
 
-**Adding a PCM variant is cheap** if one is ever wanted: the 14 unimplemented bits are all PCM, and
-`decode_audio_format` already has a PCM arm — it needs the mask constant, a token in
-`audio_format_bit`, and a `(rate, channels)` mapping. An unrecognised mask is rejected and the stream
-skipped, so a missing bit fails loudly rather than silently mis-decoding. Two source comments overstate
-coverage and should be read against the table above: `info.rs`'s *"The full codec/rate/channel matrix the
-box + app support"* and *"This table is the box's DOCUMENTED audio capability surface — every codec/rate/
-channel it can advertise."* Both describe this project's surface, not CarPlay's.
+**Adding a PCM variant:** the 14 unimplemented bits are all PCM, and `decode_audio_format` already has
+a PCM arm. A new variant needs the mask constant, a token in `audio_format_bit`, and a
+`(rate, channels)` mapping. An unrecognised mask is rejected and the stream skipped, so a missing bit
+fails loudly rather than mis-decoding. Two source comments overstate coverage: `info.rs`'s *"The full
+codec/rate/channel matrix the box + app support"* and *"This table is the box's DOCUMENTED audio
+capability surface — every codec/rate/channel it can advertise."* Both describe this project's surface,
+not CarPlay's.
 
 ### Named presets
 
@@ -246,8 +243,8 @@ macOS Settings ▸ Vehicle ▸ **Audio formats** (`host/MacHost/carlink_macOS/Ap
 
 App authors YAML → OCBM SUBSCRIBE → ocbmd lands `/tmp/carplay_cfg.yaml` → carplayd
 `load_device_config()` → `VehicleConfig::apply()` resolves `audio:` onto `DeviceConfig.audio_formats` →
-`build_info()` emits the `/info` `audioFormats` array. Re-read per control connection, so a config push =
-a fresh session picks it up.
+`build_info()` emits the `/info` `audioFormats` array. The config is re-read per control connection; a
+config push applies from the next session.
 
 ---
 
@@ -284,8 +281,8 @@ All decode, buffering and mixing is host-side.
    `(AudioCodec, sample_rate, channels)`. An unrecognised mask **rejects the stream** and logs —
    it never silently mis-decodes.
 4. **Routing is by `audioType`, not by stream type.** `is_media = audioType == "media"` selects the
-   media sink; everything else goes to the voice sink. This matters because **wired media arrives on
-   stream type 100 as PCM**, not on 102.
+   media sink; everything else goes to the voice sink. **Wired media arrives on stream type 100 as
+   PCM**, not on 102.
 5. **`atype` tagging.** The SETUP's `audioType` is mapped to one byte carried on the seam:
 
    | `atype` | `audioType` |
@@ -327,9 +324,9 @@ Key + format are **re-handed on every seam (re)connect** (`key_sent` is cleared 
 so a mid-stream reconnect never leaves the host keyless or format-blind.
 
 **Two persistent sinks, shared across every SETUP** — `MEDIA_SINK` :9002 and `VOICE_SINK` :9003. They
-are process-lifetime connections on purpose: a fresh `TcpStream::connect` per `spawn_audio` starved
-later, content-bearing connections during Siri turns (iOS re-SETUPs MainAudio ~4×/turn) and produced
-voice silence.
+are process-lifetime connections. A fresh `TcpStream::connect` per `spawn_audio` starved later,
+content-bearing connections during Siri turns (iOS re-SETUPs MainAudio ~4×/turn) and produced voice
+silence.
 
 **Legacy on-box path** (only with `OCBM_FWD_ENC=0`): decrypt, then frame per sink —
 - media :9002 — AAC-LC wrapped in a 7-byte ADTS header (`forward::adts_from_aac_lc`); wired PCM
@@ -382,26 +379,26 @@ rate×channel combo**, attached and connected at engine setup, so a new stream (
 alert 48k stereo) starts with zero graph mutation. Media-role nodes hang off `mediaMixer`, voice-role
 nodes off `navMixer`. Everything that touches the engine runs on the serial `engineQueue`.
 
-Delivery philosophy is **not uniform**, and this is the single most consequential thing in the file:
+Delivery policy differs by stream class:
 
 | Class | Streams | Queue cap | Pre-roll |
 |---|---|---|---|
 | Voice / telephony | MainAudio 100, AltAudio 101 | 250 ms (150 ms until 2026-09-04; raised so Android Auto prompt bursts are not dropped, `AudioPlayer.swift` `voiceMaxQueuedSeconds`) | none for CarPlay voice — arrival-paced is correct |
 | Media | MainHighAudio 102 | 1000 ms | 400 ms |
 
-Media is delivered in **bursts ahead of realtime** (~750 ms fast, then a ~200 ms pause). Under the old
-uniform 150 ms cap the node starved every cycle — 1062 underruns / 10 min on hardware, Apple Music
-chopping while Siri and telephony stayed clean. A deep cap alone does not fix it: an
-`AVAudioPlayerNode` drains as fast as it fills, so media buffers are **held until 400 ms is staged**
-and then released in order. On overflow the packet is **dropped** — there is no rate-matched ring
-buffer for clock drift (§7).
+Media is delivered in **bursts ahead of realtime** (~750 ms fast, then a ~200 ms pause). A uniform
+150 ms cap starved the node every cycle: 1062 underruns / 10 min on hardware, Apple Music chopping
+while Siri and telephony stayed clean. A deep cap alone does not fix this, because an
+`AVAudioPlayerNode` drains as fast as it fills; media buffers are therefore **held until 400 ms is
+staged** and then released in order. On overflow the packet is **dropped**; there is no rate-matched
+ring buffer for clock drift (§7).
 
 **Ducking is host-side and energy-gated.** iOS's `duckAudio`/`unduckAudio`/`flushAudio`/`setVolume`
 arrive as `POST /command` and are only logged/classified (`MetadataWindow.swift` → `.audioControl`;
 `CARPLAY_CMD_DUMP` writes full plists). The actual duck fires on **voice-stream activity**: a voice
 buffer whose int16 peak clears ≈ −32 dBFS drops `mediaMixer.outputVolume` to `0.2`, with a watcher
-restoring it. The energy gate exists because iOS keeps voice streams alive with continuous digital
-silence — packet flow alone ducked media permanently (2026-07-12).
+restoring it. The energy gate is needed because iOS keeps voice streams alive with continuous digital
+silence; gating on packet flow alone ducked media permanently (2026-07-12).
 
 ### 5 · Mic uplink
 
@@ -431,13 +428,13 @@ The SDK evidence distinguishes `audioInputFormats` from the general
 
 The [SDK evidence index](03_SDK_GROUND_TRUTH.md#7-audio--siri-e)
 separates the input fields from the catalog. The Simulator material cited
-above provides format identifiers, and the WWDC material describes input
-and output roles. The [GM reference comparison](#10--per-stream-lifecycle-signals-timing-and-the-stock-gmcinemo-reference-2026-10-07)
-documents observed stream behavior. None is a substitute for an iPhone
+above provides format identifiers; the WWDC material describes input
+and output roles; the [GM reference comparison](#10--per-stream-lifecycle-signals-timing-and-the-stock-gmcinemo-reference-2026-10-07)
+documents observed stream behavior. None substitutes for an iPhone
 `SETUP` trace when adding an input profile.
 
-Host encoder selection should prefer a verified hardware component for
-the exact negotiated profile, then a verified host software component. An
+Host encoder selection: prefer a verified hardware component for the
+exact negotiated profile, then a verified host software component. An
 encoder listing is only a candidate. Confirm the frame size, ASC and actual
 encoding before advertising support. On the tested Mac, AudioToolbox listed
 only the Apple software AAC-ELD component, which passed the synthetic
@@ -465,7 +462,15 @@ with no local encoder cannot use that fallback.
    - **wireless** — AAC-ELD via `crates/vendor/eld-codec` (libfdk-aac shim), feature
      `mic-uplink-eld`. carplayd builds **both legs by default** (`box/carplayd/Cargo.toml`:
      `default = ["mic-uplink-eld"]`, libfdk-aac statically linked; owner decision: stays default-on). The
-     Raspberry Pi (aarch64) build opts out with `--no-default-features` and keeps only the wired PCM leg. 16 kHz
+     Raspberry Pi (aarch64) build (`boards/rpi4-aaos/tools/build_pi_binaries.sh`) builds carplayd with
+     `mic-uplink-eld` (both legs), linking the arm64 libfdk-aac from
+     `boards/rpi4-aaos/tools/build_fdk_aac_arm64.sh` (`scratchpad/fdk/install-android-arm64`); only when that
+     prefix is missing does it fall back to `--no-default-features` and warn that the mic uplink will be
+     silent. The C2Air (riscv32) build always uses `--no-default-features`, since no riscv32 fdk-aac prefix
+     exists (`mic-uplink-eld` is a compile-time feature of the carplayd binary, not an install choice: any
+     install on either board carries carplayd and every other part of the set, and a leg not built reports
+     unsupported at run time; it is never a reason to leave a part out. Pi 4 AAOS and C2Air install paths
+     refuse until a complete set exists for them). 16 kHz
      mono produces ASC `f8f03000`, byte-identical to the iPhone's own `speechRecognition` stream
      (`eld_16k_mono_asc_matches_iphone`).
 6. **One uplink at a time.** iOS re-SETUPs MainAudio each Siri turn; the newest instance's
@@ -476,31 +481,33 @@ with no local encoder cannot use that fallback.
 `host/CarlinkAndroid/` mirrors the same contract: `audio/AudioRingBuffer.kt` (lock-free SPSC,
 monotonic cursors, CAS-advanced read cursor) absorbs USB jitter (P99 ~7 ms, max 30 ms) on playback
 and on mic capture; `audio/MicProfile.kt` derives the capture profile from the box-negotiated
-`(rate, channels)` with a **20 ms tick matching the box's own RTP packetization**, split out as pure
-logic precisely because a mismatch is silent — capture opens at 16 kHz mono while the box believes
-otherwise, and the only symptom is Siri hearing a pitch-shifted stream. `ProjectionService` must hold
+`(rate, channels)` with a **20 ms tick matching the box's own RTP packetization**. It is pure logic
+because a mismatch is silent: capture opens at 16 kHz mono while the box expects another format, and
+the only symptom is Siri hearing a pitch-shifted stream. `ProjectionService` must hold
 `RECORD_AUDIO` **before** iOS arms the uplink or capture returns zeroed buffers, and it declares the
 `microphone` FGS type conditionally to avoid taking video and input down with a `SecurityException`.
 
-**Voice-lane codec is no longer assumed (client capability, 2026-09-18, box unchanged).** Every
-voice-sink stream — CarPlay Siri/telephony `SEAM_PKT` AAC-ELD as well as the Android-Auto-only
-`SEAM_PKT_PLAIN` HFP lane (`../ocbm/00_PROTOCOL.md` §Audio lanes) — used to be fed to a
-hardcoded AAC-ELD decoder in `VoiceRouter`. The Android client now carries the codec through its
-internal voice tag (`ocbm/seam/VoiceTag.kt`) and branches: `CODEC_PCM` goes straight to the
-`AudioTrack` as S16LE (no `MediaCodec`), `CODEC_AAC_ELD` keeps the existing path, and anything else
-is refused — the router drops it and warns once, naming the codec, **before** any audio-focus request
-or sink is touched, so an undecodable stream cannot hold a focus slot open on nothing. For CarPlay
-this is a robustness fix with no behavior change (the box still only ever sends AAC-ELD on that
-lane); for the Android-Auto HFP lane it is what makes `SEAM_PKT_PLAIN` PCM/mSBC audio playable at
-all — see `../ocbm/00_PROTOCOL.md` for the wire shape and why that lane is scoped to Android
-Auto, never CarPlay. Test-green (`AudioSeamPlainTest.kt`), **not hardware-verified** — no phone call
-has exercised either path on a device.
+**Voice-lane codec is carried, not assumed (client capability, 2026-09-18, box unchanged).** Voice-sink
+streams are CarPlay Siri/telephony `SEAM_PKT` AAC-ELD and the Android-Auto-only `SEAM_PKT_PLAIN` HFP
+lane (`../ocbm/00_PROTOCOL.md` §Audio lanes). `VoiceRouter` previously hardcoded an AAC-ELD decoder.
+The Android client now carries the codec through its internal voice tag (`ocbm/seam/VoiceTag.kt`) and
+branches:
+
+- `CODEC_PCM` → straight to the `AudioTrack` as S16LE (no `MediaCodec`).
+- `CODEC_AAC_ELD` → existing path.
+- Anything else → refused: the router drops it and warns once, naming the codec, **before** any
+  audio-focus request or sink is touched, so an undecodable stream cannot hold a focus slot.
+
+CarPlay: robustness fix, no behavior change (the box only sends AAC-ELD on that lane). Android-Auto HFP
+lane: required for `SEAM_PKT_PLAIN` PCM/mSBC audio to play; see `../ocbm/00_PROTOCOL.md` for the wire
+shape and why that lane is Android Auto only, never CarPlay. Test-green (`AudioSeamPlainTest.kt`),
+**not hardware-verified**: no phone call has exercised either path on a device.
 
 ### 7 · Known gaps (open, verified against the tree at this commit)
 
 - **`compatibility` (atype 5) is routed as voice on the host.** `OCBMAudioStreamFormat.isVoice` is
   `audioType != 0`, so a `compatibility` stream — a **media-carrying** PCM fallback by the box's own
-  reasoning in `forward::tag_voice` — lands on `navMixer` with the 150 ms voice cap, no pre-roll, and
+  reasoning in `forward::tag_voice` — lands on `navMixer` with the voice queue cap (250 ms, §4), no pre-roll, and
   counts as a ducking trigger. Wired sessions never hit it (media is atype 0 there); it is reachable
   from the `wireless_8` preset. The box tags it correctly; only the host mapping is wrong.
 - **`mainBufferedAudio` Phase B is unbuilt** — advertise+echo landed, but SETUP phase 2 still omits
@@ -554,7 +561,7 @@ Comment-only fixes, no behaviour change:
 ### 9a · Mic-ingest auth on the `:9112` seam (F136, 2026-10-07) — a behaviour change
 
 Unlike the comment-only fixes in §9, this changes behaviour. (Moved here 2026-10-07 from the §9
-`start_control_listener` bullet, where it had been placed under §9's "no behaviour change" heading.)
+`start_control_listener` bullet.)
 
 `start_control_listener` is now
 `start_control_listener(addr: &str, token: Option<[u8; 16]>) -> io::Result<ControlListener>`. The bind
@@ -592,8 +599,8 @@ Rejections are logged at most once per second, with a count.
 
 ### 10 · Per-stream lifecycle signals, timing, and the stock GM/Cinemo reference (2026-10-07)
 
-Read-only research, no code changed. The question was whether CarPlay tells the receiver when each
-audio stream starts and ends, what timing it carries, and how stock GM CarPlay (Cinemo) acts on it.
+Read-only research, no code changed. Scope: whether CarPlay tells the receiver when each audio stream
+starts and ends, what timing it carries, and how stock GM CarPlay (Cinemo) acts on it.
 Evidence tags: **[J]** decompiled Java, **[N]** native strings or disassembly, **[L]** live bench
 log. **[1-src]** marks a claim with only one line of evidence (not cross-checked); treat it as
 provisional.
@@ -621,10 +628,10 @@ provisional.
 
 | Signal | Marks | Timing vs. audio packets (bench, gm_ccpa receiver) |
 |---|---|---|
-| RTSP **SETUP** (phase 2) carrying a `streams[]` entry with `type` (100 Main / 101 Alt / 102 MainHigh), `audioType`, `audioFormat`, `audioLatencyMs`, `input`, `supportsRTPPacketRedundancy`, `supportsHighAccuracyTimestamps` (102 also carries `controlPort` and `spf`) | **Start** of a stream, plus its purpose. A Siri turn is a fresh SETUP of type 100 with `audioType=speechRecognition`. A call is type 100 with `telephony` and `input=true`. Nav is type 101 with `default`. Media is type 102 with `media` | First RTP packet arrives after SETUP by **40–56 ms** (type 101), **57–132 ms** (type 100), and **49–105 ms** (type 102). Measured over every SETUP in cp8 **[L]**. *Corrected 2026-10-07 (plan v5.8 review round 1, reviewer 1): first RTP is not logged; the proxy, rust's `first AU forwarded`, comes 39–109 ms after SETUP on 101 (103–109 ms at 18:32:12.015, 18:32:45.223 and 18:33:19.683, all during a call), 60–136 ms on 100 and 49–105 ms on 102. These are typical values, not bounds* |
+| RTSP **SETUP** (phase 2) carrying a `streams[]` entry with `type` (100 Main / 101 Alt / 102 MainHigh), `audioType`, `audioFormat`, `audioLatencyMs`, `input`, `supportsRTPPacketRedundancy`, `supportsHighAccuracyTimestamps` (102 also carries `controlPort` and `spf`) | **Start** of a stream, plus its purpose. A Siri turn is a fresh SETUP of type 100 with `audioType=speechRecognition`. A call is type 100 with `telephony` and `input=true`. Nav is type 101 with `default`. Media is type 102 with `media` | First RTP is not logged. The proxy, rust's `first AU forwarded`, comes **39–109 ms** after SETUP on 101 (103–109 ms at 18:32:12.015, 18:32:45.223 and 18:33:19.683, all during a call), **60–136 ms** on 100 and **49–105 ms** on 102, over every SETUP in cp8 **[L]**. Typical values, not bounds. *Corrected 2026-10-07 (plan v5.8 review round 1, reviewer 1); previously given as 40–56 ms (101), 57–132 ms (100), 49–105 ms (102) for the first RTP packet.* |
 | RTSP **TEARDOWN** carrying `streams[{type}]`, i.e. a *partial* teardown | **End** of that stream. The session stays up | Arrives after the stream's last packet. Example: Siri SETUP 100 at 17:04:20.250, TEARDOWN [100] at 17:04:26.754 **[L]** |
 | `POST /command` **`modesChanged`** (`appStates`: `speech` with `speechMode`, `phoneCall`, `turnByTurn`; `resources`: `mainAudio`/`screen`) | Ownership and app state. It does **not** describe any single stream | Comes before the Siri SETUP. modesChanged reporting speech "iOS (Speaking)" was logged at iOS 17:04:20.287. The iPhone switched `media -> speechRecognition` at 17:04:20.301 and raised IsActive at 20.340 (`ios_cp6.txt` around line 3043927). On the receiver, the SETUP followed the last modesChanged by about 67 ms **[L]** |
-| `POST /command` **`duckAudio`** (`durationMs`, `volume`) / **`unduckAudio`** (`durationMs`) | A request to duck or unduck *other* audio, almost always for nav on 101 | `duckAudio` comes **17–126 ms before** the SETUP of 101 in 51 of 57 SETUPs, and `unduckAudio` comes **1.88–1.99 s before** the TEARDOWN of 101 in 51 of 57 (cp8) **[L]**. *Corrected 2026-10-07 (plan v5.8 review round 1, reviewers 1 and 3; counts re-checked by the planner), replacing "17–56 ms" and "about 1.96–1.99 s (n≈30)". Counts cover cp8 up to 20:10; the log grew afterwards (round-2 reviewer: 60 SETUP-101s to 20:19, 54 with duck). Exceptions: (1) 6 SETUP-101s had no duckAudio, all 6 between 18:31:20 and 18:33:20 (18:31:20.349, 18:31:42.327, 18:32:12.015, 18:32:42.836, 18:32:45.223, 18:33:19.683). Round-3 correction (2026-10-07, reviewer 2, confirmed by the planner from the type-100 SETUP/TEARDOWN and phone edges; this replaces the round-2 "4 inside / 2 between"): at SETUP time, 2 fall inside a live CALL or ASSISTANT stream (18:31:42.327, 18:32:42.836) and 4 fall between streams. Of those 4, two later overlap a CALL/Siri stream (18:31:20.349 → phone=1 18:31:22.292, telephony SETUP 18:31:23.059; 18:32:12.015 → Siri SETUP 18:32:17.144), 18:32:45.223 receives a duck later (18:32:49.731), and 18:33:19.683 stays between. (2) One unduck→TEARDOWN took 27.0 s (TEARDOWN 18:33:19.640; 101 kept delivering, 3432 frames). (3) 5 TEARDOWNs had no unduck; those are the TEARDOWNs of the duck-less streams, so no duck was ever left without an unduck; (4) back-to-back prompts reuse one 101 stream, with a duckAudio and no new SETUP (e.g. 18:20:33.807)*. Key names come from `libNmeCarPlay` strings near 0x2c61c **[N]**. Values on the bench are not logged and remain **unknown** |
+| `POST /command` **`duckAudio`** (`durationMs`, `volume`) / **`unduckAudio`** (`durationMs`) | A request to duck or unduck *other* audio, almost always for nav on 101 | `duckAudio` comes **17–126 ms before** the SETUP of 101 in 51 of 57 SETUPs, and `unduckAudio` comes **1.88–1.99 s before** the TEARDOWN of 101 in 51 of 57 (cp8) **[L]**. Counts cover cp8 up to 20:10; the log grew afterwards (60 SETUP-101s to 20:19, 54 with duck). Exceptions: (1) 6 SETUP-101s had no duckAudio, all 6 between 18:31:20 and 18:33:20 (18:31:20.349, 18:31:42.327, 18:32:12.015, 18:32:42.836, 18:32:45.223, 18:33:19.683). At SETUP time, 2 fall inside a live CALL or ASSISTANT stream (18:31:42.327, 18:32:42.836) and 4 fall between streams (derived from the type-100 SETUP/TEARDOWN and phone edges). Of those 4, two later overlap a CALL/Siri stream (18:31:20.349 → phone=1 18:31:22.292, telephony SETUP 18:31:23.059; 18:32:12.015 → Siri SETUP 18:32:17.144), 18:32:45.223 receives a duck later (18:32:49.731), and 18:33:19.683 stays between. (2) One unduck→TEARDOWN took 27.0 s (TEARDOWN 18:33:19.640; 101 kept delivering, 3432 frames). (3) 5 TEARDOWNs had no unduck; those are the TEARDOWNs of the duck-less streams, so no duck was ever left without an unduck; (4) back-to-back prompts reuse one 101 stream, with a duckAudio and no new SETUP (e.g. 18:20:33.807). Key names come from `libNmeCarPlay` strings near 0x2c61c **[N]**. Values on the bench are not logged and remain **unknown**. *Corrected 2026-10-07 (plan v5.8 review rounds 1–3, reviewers 1–3; counts re-checked by the planner): replaced "17–56 ms", "about 1.96–1.99 s (n≈30)" and the round-2 "4 inside / 2 between".* |
 | `audioType` change on a live stream | No separate wire signal was observed. The log line "HALCarAudioDevice-AudioMain Changing Audio Type: media -> speechRecognition" (`ios_cp6`) is internal to the **sender**. On the receiver, the change appears as a new SETUP whose `audioType` differs | — |
 
 Stream classes seen in cp8, counted once per SETUP dict **[L]**:
@@ -841,9 +848,8 @@ Paths are under `host/gm_ccpa/app/src/main/java/zeno/gmccpa/av/`.
 
 <!-- absorbed: ../carplay/06_AV_PIPELINE.md -->
 
-Definitive diagnosis of why every CarPlay session negotiated **800×480 H.264** despite `info.rs` defaulting
-to 1920×720, the fix, and the on-hardware proof. From a 6-agent parse of the Rust stack (unanimous) plus a
-live validation.
+Why every CarPlay session negotiated **800×480 H.264** although `info.rs` defaults to 1920×720, the fix,
+and the on-hardware proof. Source: a 6-agent parse of the Rust stack (unanimous) plus live validation.
 
 ### Root cause — a hardcoded override (EVIDENCED, 5 of 6 agents)
 `ocbm/box/carplayd/src/main.rs` (the daemon the box actually runs)
@@ -854,27 +860,27 @@ dev.display_width  = 800;                // ← the override
 dev.display_height = 480;                // ←
 let info = build_info(&dev);
 ```
-`build_info` (then `ncm_carplayd/receiver_core/crates/receiver/src/info.rs` — that tree is archived outside the repo; the LIVE copy is vendored in-repo at
-`crates/vendor/receiver/src/info.rs`) bakes those into three iPhone-facing `/info` fields simultaneously
-(anchors converted to symbols 2026-10-28; the 2026-07-10 line numbers were the old tree's):
+`build_info` (live copy: `crates/vendor/receiver/src/info.rs`; at the time
+`ncm_carplayd/receiver_core/crates/receiver/src/info.rs`, now archived outside the repo) writes those into
+three iPhone-facing `/info` fields (anchors are symbols since 2026-10-28; the 2026-07-10 line numbers were
+the old tree's):
 - `displays[0].widthPixels`/`heightPixels` — **`build_info`, the main `displays[]` block in `info.rs`** (the field the iPhone reads
   to choose the H.264 coded resolution)
 - the `viewAreas`/`safeArea` rect — `info.rs::view_areas()` (defined in `info.rs`, inserted by `build_info`)
 - the HID touchscreen descriptor X/Y logical maxima — `info.rs::touchscreen_descriptor()` /
   `touchscreen_multi_descriptor()` (`info.rs`), fed `cfg.display_width/height` in `build_info`'s `hids` vec
 
-The iPhone encodes exactly what `/info` advertises — **proven by the 1:1 match**: advertised 800×480 =
-observed SPS 800×480.
+The iPhone encodes exactly what `/info` advertises: advertised 800×480 = observed SPS 800×480.
 
 ### Ruled out (EVIDENCED)
 - **iAP2** carries no display geometry (identification 0x1D01, CarPlayStartSession — none). `box/iap2d`.
 - **AirPlay SETUP/RTSP** carries no dimensions — the box does not generate SPS/PPS; it receives the avcC
   (VideoConfig) from the iPhone's encoder and forwards it. `receiver/src/session.rs setup_phase2` (screen
   110 response = only `type` + `dataPort`).
-- **The docs/carplay/02_SESSION_LIFECYCLE.md "iOS cache pin / requires forget" theory is DISPROVEN.** The box was literally advertising
-  800×480 from `carplayd`; it was never an iOS cache artifact. (docs/carplay/02_SESSION_LIFECYCLE.md §"Video resolution" reasoned from
-  the 1920×720 *struct default*, not the carplayd override it couldn't see.) The "forget" done on
-  2026-07-09 was chasing a wrong hypothesis.
+- **The docs/carplay/02_SESSION_LIFECYCLE.md "iOS cache pin / requires forget" theory is DISPROVEN.** The box
+  advertised 800×480 from `carplayd`; it was not an iOS cache artifact. (docs/carplay/02_SESSION_LIFECYCLE.md
+  §"Video resolution" reasoned from the 1920×720 *struct default*, not the carplayd override.) The
+  "forget" done on 2026-07-09 was unnecessary.
 - No competing 800×480 literal existed anywhere else at the time of this sweep (2026-07-10, exhaustive):
   the only `800`/`480` / `0x320`/`0x1E0` were the `carplayd` display override (since removed) and a
   `hid.rs` unit-test constant (now in `touch_is_little_endian_xy` and `multi_report_matches_apple_fill_order` in
@@ -887,15 +893,18 @@ observed SPS 800×480.
 
 ### The fix (deployed + validated)
 Changed the `carplayd/src/main.rs` override to **1920×720**, cross-compiled (armv7-musl), deployed to
-`/usr/sbin/carplayd` (old binary backed up `/usr/sbin/carplayd.res800bak`).
+`/usr/sbin/carplayd` (old binary backed up `/usr/sbin/carplayd.res800bak`). *(That deploy was a manual
+single-binary copy on the owner's bench unit: an incomplete install that predates Rule #1 and is not a
+supported configuration. OCBM is installed or updated only as the whole set by the one installer; a unit
+with hand-copied parts is INCOMPLETE and must not be distributed.)*
 
-**On-hardware proof (2026-07-10):** a fresh session — *no iPhone "forget"* — produced:
+**On-hardware proof (2026-07-10):** a fresh session, *no iPhone "forget"*, produced:
 ```
 [com.carlink.video:H264] Format updated from SPS/PPS — 1920×720
 ```
-`session_healthy=1, phase=STREAMING`. The same iPhone that was streaming 800×480 minutes earlier honored
-1920×720 on the very next connection, purely from the changed `/info`. This is the original-firmware
-behavior: change the advertised resolution → honored on the next connect, no re-pairing.
+`session_healthy=1, phase=STREAMING`. The same iPhone that streamed 800×480 minutes earlier used
+1920×720 on the next connection, from the changed `/info` alone. This matches the original-firmware
+behavior: a changed advertised resolution is honored on the next connect, with no re-pairing.
 
 ### Why no forget is needed — the protocol model (see docs/carplay/03_SDK_GROUND_TRUTH.md)
 `/info` is re-served on every control connection; a config pushed at SUBSCRIBE = a fresh session = `/info`
@@ -938,7 +947,7 @@ Three things must not be conflated:
 | **Alt / cluster video** | Second screen = the Maps cluster map | `VideoStream.Alt1`, `DisplayPanel.Alt1 {showsInstruments}`, screen stream **type 111** | `altVideoStreams`/`altDisplayPanels` in cluster+nav YAMLs; SDK `getClusterLayer:` @type 0x6f **[E]** |
 | **VDC nav telemetry** | Turn/route data over the Vehicle Data / CARP channel — *not video* | `carpConfig.carpIdentifier: Navigation`, `Navigation.vdc.json` (RouteStatus, Legs, Destination…) | `Navigation.yaml` `carpConfig`; `Navigation.vdc.json` **[E]** |
 
-Note the template split: **Instrument Cluster** configs give you the alt video **without** the CARP nav channel; **Navigation** configs add `carpConfig` (the VDC nav-telemetry accessory) **on top of** the same alt video panel. So "cluster video" and "nav telemetry" are orthogonal — a car can have either or both. **[E]**
+Template split: **Instrument Cluster** configs provide the alt video **without** the CARP nav channel; **Navigation** configs add `carpConfig` (the VDC nav-telemetry accessory) **on top of** the same alt video panel. "Cluster video" and "nav telemetry" are orthogonal; a car can have either or both. **[E]**
 
 `ClusterDP.*` (speed/range/battery, `CommonStates.lua`) and TBT audio (the `turns` AirPlay mode) are *separate again* from the video — see docs/carplay/03_SDK_GROUND_TRUTH.md §6. **[E]**
 
@@ -998,13 +1007,13 @@ The accessory must expose the superset:
 
 ### 3. (b) LIVE ENABLE / DISABLE — exact values
 
-**The cluster is NOT toggled by a take/untake of a dedicated modes resource** — there is no alt-screen `resourceID` (see §1). resourceID 1 (MainScreen) take/untake controls **main-app foregrounding**, not the cluster. Two mechanisms actually gate the cluster at runtime, no reconnect:
+**The cluster is NOT toggled by a take/untake of a dedicated modes resource**; there is no alt-screen `resourceID` (see §1). resourceID 1 (MainScreen) take/untake controls **main-app foregrounding**, not the cluster. Two mechanisms gate the cluster at runtime, with no reconnect:
 
 #### Mechanism 1 — present / dismiss the cluster content (primary)  [E]
-**CORRECTED 2026-08-01: was described as `requestUI`/`stopUI`.** Verified against the authoritative
-CarPlay Simulator's own content picker (`events.rs` `send_show_ui`/`send_stop_ui`, ~line 784-827,
-confirmed 2026-07-30 by disassembling `_AirPlayReceiverSessionShowUI`/`_AirPlayReceiverSessionStopUI`):
-the picker uses **`showUI`/`stopUI`, keyed by `params["uuid"]`** — not `requestUI`, and not `streamID`.
+The CarPlay Simulator's content picker uses **`showUI`/`stopUI`, keyed by `params["uuid"]`**, not
+`requestUI` and not `streamID` (`events.rs` `send_show_ui`/`send_stop_ui`; confirmed
+2026-07-30 by disassembling `_AirPlayReceiverSessionShowUI`/`_AirPlayReceiverSessionStopUI`; corrected
+2026-08-01 from `requestUI`/`stopUI`).
 - **Show:** `showUI` with the cluster stream's uuid (+ optional url) → `AirPlayReceiverSessionShowUI`. Wire: `{ type: "showUI", params: { uuid: <cluster stream uuid>, url: "maps:/car/instrumentcluster/map" } }`. `uuid` is REQUIRED; `url` optional. The URL must be in the advertised `altScreenURLs`/`approvedClusterURLs` allowlist or it is rejected. **[E]**
 - **Hide:** `stopUI` → `AirPlayReceiverSessionStopUI` → `{ type: "stopUI", params: { uuid: <cluster stream uuid> } }` (no url — a url here is ignored). **[E]**
 - `suggestUI` is the softer variant (`altScreenSuggestUIURLs`).
@@ -1023,13 +1032,13 @@ the picker uses **`showUI`/`stopUI`, keyed by `params["uuid"]`** — not `reques
 
 ### 4. (c) What the box (`receiver_core`) must ADD to negotiate + forward a 2nd screen
 
-> **⚠️ SHIPPED — this supersedes the "must ADD" framing of this section.** The type-111 cluster path is
-> BUILT and validated: the SETUP arm, the second screen socket, the `displays[]` cluster entry with
-> `altScreenURLs`, and the host-side per-lane decode all exist; the box forward is gated behind
-> `events::nav_forward()` (default-OFF). The `ncm_carplayd` line numbers in §4 below are historical.
+> **STATUS: SHIPPED.** The list below is the original build plan, kept as the record. The type-111
+> cluster path is built and validated: the SETUP arm, the second screen socket, the `displays[]` cluster
+> entry with `altScreenURLs`, and the host-side per-lane decode all exist; the box forward is gated
+> behind `events::nav_forward()` (default-OFF). The `ncm_carplayd` line numbers in §4 are historical.
 > Full account: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-23-2`.
 
-Today the receiver is a **single flat main display** (`info.rs` had one `displays[]` type-110 entry; `session.rs` `setup_phase2` handled screen type **110** + audio 100/101/102 only; type-111 hit the `_ => … not yet handled` arm). To carry the cluster:
+Before this work the receiver was a **single flat main display** (`info.rs` had one `displays[]` type-110 entry; `session.rs` `setup_phase2` handled screen type **110** + audio 100/101/102 only; type-111 hit the `_ => … not yet handled` arm). To carry the cluster:
 
 1. **`/info` (info.rs):**
    - Add a **second `displays[]` entry** with a cluster role and a distinct `uuid` (+ matching HID `displayUUID`), its own `viewAreas`/`safeArea` (inset), and appropriate feature bits (display-only, no touch needed).
@@ -1055,7 +1064,7 @@ Today the receiver is a **single flat main display** (`info.rs` had one `display
 - **Main-screen focus held.** The cluster is secondary to the CarPlay session; the accessory must hold the **MainScreen resource** (changeModes Take resourceID 1) so iOS keeps an app/Maps foregrounded and producing cluster content. If the receiver *untakes* the screen, iOS stops encoding (this exact regression is documented in `events.rs::send_take_screen`'s doc comment, for the main stream). **[E]**
 - **URL presented.** The type-111 stream only carries frames while a cluster URL from the `altScreenURLs`/`approvedClusterURLs` allowlist is presented (`initialURL`/`requestUI`); `stopUI` blanks it. **[E/I]**
 - **AirPlay keep-alive.** Same session keep-alive as the main stream (`keepAlive{SendStatsAsBody,LowPower}` `/info` keys, event-channel liveness). `forceKeyFrame` is available per-stream to recover a decoder. **[E]** (docs/carplay/03_SDK_GROUND_TRUTH.md §3; events.rs ForceKeyFrame.)
-- **Data staleness.** Receiver stamps last-A/V activity into ONE session-wide `activity: Arc<AtomicU64>` (the `activity` field of the session struct in `crates/vendor/receiver/src/session.rs`) that is cloned into every stream thread, the alt loop included (`spawn_screen(… 9005 …, self.activity.clone())`, `session.rs` `setup_phase2`), while per-stream liveness rides its own `stream_flag`. **UPDATED 2026-08-16:** the stamp is session-wide, not per-stream, and the "the alt loop must feed the same liveness" requirement is now MET — the idle watchdog already sees cluster traffic.
+- **Data staleness.** Receiver stamps last-A/V activity into ONE session-wide `activity: Arc<AtomicU64>` (the `activity` field of the session struct in `crates/vendor/receiver/src/session.rs`) that is cloned into every stream thread, the alt loop included (`spawn_screen(… 9005 …, self.activity.clone())`, `session.rs` `setup_phase2`), while per-stream liveness rides its own `stream_flag`. The stamp is session-wide, not per-stream, so the requirement that the alt loop feed the same liveness is met: the idle watchdog sees cluster traffic (verified 2026-08-16).
 
 ---
 
@@ -1077,9 +1086,10 @@ Today the receiver is a **single flat main display** (`info.rs` had one `display
 
 ### ADDENDUM 2026-07-12 — VERIFIED trigger (corrects the [I] inference above)
 
-The earlier body inferred the cluster trigger was `requestUI{url:"maps:/car/instrumentcluster/map"}`
-and concluded there is no dedicated altScreen focus. A cross-source trace (old Carlinkit firmware +
-live wired [CAP], see `ncm_carplayd/docs/14_WIRED_CARPLAY_PROTOCOL.md` §4.3 & §8.1 — that tree is archived outside the repo) corrects this:
+The body above inferred the cluster trigger was `requestUI{url:"maps:/car/instrumentcluster/map"}`
+and that there is no dedicated altScreen focus. A cross-source trace (old Carlinkit firmware + live
+wired [CAP], `ncm_carplayd/docs/14_WIRED_CARPLAY_PROTOCOL.md` §4.3 & §8.1, archived outside the repo)
+corrects this:
 
 - **The old firmware's "two nav commands"** = adapter Command `0x08` opcodes **508
   `RequestNaviScreenFocus`** (START) / **509 `ReleaseNaviScreenFocus`** (STOP). Live-verified
@@ -1089,10 +1099,10 @@ live wired [CAP], see `ncm_carplayd/docs/14_WIRED_CARPLAY_PROTOCOL.md` §4.3 & �
   it emits the AirPlay operations 508 maps to. VERIFIED wired handshake order (docs/carplay/04_CAPABILITIES_AND_CONFIG.md [CAP]):
   `SETUP type:111 → Modes: screen accessory → RequestNaviScreenFocus → SETUP type:110 → RequestVideoFocus
   → Modes: screen controller, mainAudio accessory`.
-- **What this means for us:**
-  1. **Advertising `altScreen`** (2nd `displays[]` type-111 entry + `enabledFeatures:[altScreen]`) is
-     what makes iOS AUTO-SETUP the type-111 stream. The offer is the trigger — there is no separate
-     "create the stream" command. (Genuine CCPA also echoes `viewAreas`; we hold that until /info
+- **Implications for OCBM:**
+  1. **Advertising `altScreen`** (2nd `displays[]` type-111 entry + `enabledFeatures:[altScreen]`)
+     makes iOS AUTO-SETUP the type-111 stream. The offer is the trigger; there is no separate
+     "create the stream" command. (Genuine CCPA also echoes `viewAreas`; OCBM holds that until /info
      carries the backing viewArea structures.)
   2. The screen **focus** is a `changeModes` screen **Take** — exactly `events::send_take_screen()`
      (resourceID 1), already issued after RECORD.
@@ -1110,7 +1120,10 @@ live wired [CAP], see `ncm_carplayd/docs/14_WIRED_CARPLAY_PROTOCOL.md` §4.3 & �
   `ncm_carplayd/docs/14` §4.3, §8.1.
 
 #### VALIDATED 2026-07-12 — end-to-end, live session
-Deployed (carplayd `180e796d`) + fixed host YAML generator + session reset. Live box log:
+Deployed (carplayd `180e796d`) + fixed host YAML generator + session reset. *(The carplayd deploy was a
+manual single-binary copy on the owner's bench unit: an incomplete install that predates Rule #1 and is
+not a supported configuration; a unit with hand-copied parts is INCOMPLETE and must not be distributed.)*
+Live box log:
 ```
 [carplayd] cfg: /tmp/carplay_cfg.yaml (1711 B) → 1280×720@30 hevc=true dpad=true
 [session] SETUP phase2 ALT screen(111) scid=… → dataPort 49454 (→ :9005)
@@ -1119,9 +1132,9 @@ Deployed (carplayd `180e796d`) + fixed host YAML generator + session reset. Live
 ```
 Host log: `[alt] hvcC parsed: VPS 24B, SPS 42B, PPS 7B` (cluster stream is **HEVC**); `A/V decrypt —
 video fail=0` throughout (main session NOT torn down); floating "Nav / Alt Video" window opened and
-stayed up (sustained alt frames). **Conclusion CONFIRMED: advertising `altScreen` alone makes iOS
-auto-SETUP the type-111 stream (111 before 110, matching the [CAP] capture) — no explicit start
-command needed.** The dedicated alt decoder + isolated floating window behave exactly per directive.
+stayed up (sustained alt frames). **Confirmed: advertising `altScreen` alone makes iOS auto-SETUP the
+type-111 stream (111 before 110, matching the [CAP] capture); no explicit start command is needed.** The
+dedicated alt decoder and isolated floating window behave as specified.
 
 ---
 
@@ -1134,19 +1147,20 @@ Simulator (`CarPlaySimulator.devicekitplugin`, BuildVersion 456) + the CarPlaySD
 CPC200-CCPA session capture (`ncm_carplayd/research/**`, that tree archived outside the repo). Labels: [CAP] wire-verified · [SIM] in the local
 Simulator · [SDK] SDK-symbol reference · [I] inferred.
 
-Runtime view-area switching is implemented on the box (`events::switch_view_area`, which answers an inbound
-`requestViewArea` with `updateViewArea`) and armed from the macOS Settings arm (`ViewArea2Rule`, ControlServer
-`viewarea`); the Dock-button resize is device-proven (see "Bench lever" below). What the macOS host does with the
-in-band view-area rect is limited: it parses and logs it and exposes it through ControlServer `get viewarea`
-(`OCBMAVDecrypt.swift` `ScreenGeometry`); no code was found that applies it to rendering (**UNVERIFIED** beyond that
-search). The Android host is the other consumer to design for. The 3rd stream (type 112) is documented with its
-implementation cost + teardown risk.
+- **Box:** runtime view-area switching is implemented (`events::switch_view_area` answers an inbound
+  `requestViewArea` with `updateViewArea`), armed from the macOS Settings arm (`ViewArea2Rule`,
+  ControlServer `viewarea`). The Dock-button resize is device-proven (see "Bench lever" below).
+- **macOS host:** parses and logs the in-band view-area rect and exposes it through ControlServer
+  `get viewarea` (`OCBMAVDecrypt.swift` `ScreenGeometry`). No code was found that applies it to rendering
+  (**UNVERIFIED** beyond that search).
+- **Android host:** the other consumer to design for.
+- **3rd stream (type 112):** documented with its implementation cost + teardown risk.
 
 ### 1. How many video streams (the "three streams" clarified)
 - Stream/display discriminator on the wire = the integer **`type`** on both the `/info` `displays[]`
   entry and the RTSP SETUP: **110 = main console**, **111 = instrument cluster #1** (`showsInstruments`),
   **112 = instrument cluster #2** (`DisplayPanel.Alt2`/`VideoStream.Alt2`). [SDK]/[SIM]
-- The Simulator states literally: **"CarPlay supports up to two Instrument Clusters."** So the max is
+- The Simulator states: **"CarPlay supports up to two Instrument Clusters."** The max is
   **3 video streams = main + 2 clusters.** [SIM]
 - **The "instruction card" is NOT a third stream** — it is a **content type** a cluster can display:
   `maps:/car/instrumentcluster/instructioncard` vs `maps:/car/instrumentcluster/map` (Simulator content
@@ -1160,10 +1174,10 @@ implementation cost + teardown risk.
 
 ### 2. Static multiple view areas per stream
 
-> **`viewArea` and `safeArea` are two different things and solve two different problems. Do not
-> conflate them** (owner directive, 2026-09-05 — they are nested keys with adjacent names and the
-> distinction is easy to lose). **Apple defines both in WWDC 2019-252**, in this order, before it
-> introduces resizing (`reference/wwdc_transcripts/wwdc2019-252.txt`):
+> **`viewArea` and `safeArea` are different keys that solve different problems. Do not conflate them**
+> (owner directive, 2026-09-05; they are nested keys with adjacent names). **Apple defines both in
+> WWDC 2019-252**, in this order, before it introduces resizing
+> (`reference/wwdc_transcripts/wwdc2019-252.txt`):
 >
 > > "some car displays are fitted with pieces of trim that may obscure parts of the CarPlay user
 > > interface" (:11) — "First, your system defines a view area." (:13) — "A view area can also contain
@@ -1192,9 +1206,9 @@ implementation cost + teardown risk.
 > | Runtime | switchable mid-session (§3) — this is the resize feature | static for a given view area |
 > | Cardinality | a LIST; each entry is a selectable layout | exactly one, NESTED INSIDE each view area |
 >
-> So every view area carries its own safe area: change the view area and the safe area changes with
-> it, because a smaller region of the same physical panel has different occluded edges. Video always
-> fills the whole view area — the safe area constrains UI placement only, never the picture.
+> Every view area carries its own safe area: changing the view area changes the safe area, because a
+> smaller region of the same physical panel has different occluded edges. Video always fills the whole
+> view area; the safe area constrains UI placement only, never the picture.
 >
 > The safe area is ONE of two mechanisms for non-rectangular panels, and they are **mutually
 > exclusive per display**: `cornerMasks` (per-corner opaque bitmaps) is the other, and declaring both
@@ -1209,8 +1223,8 @@ implementation cost + teardown risk.
   `initialViewArea:0`, `adjacentViewAreas:[]`. [CAP]
 - **The three per-area flags and `drawUIOutsideSafeArea` are emitted ONLY for a type-110 (main)
   screen dict** — `_AirPlayScreenDictSetViewAreas` gates them on `cmp x8, 0x6e` (@0x273cc0/0x273da8),
-  so Apple's own SDK never sends them for a cluster display. Settled 2026-09-05 [SDK]; it retires the
-  question of cluster multi-area declaration, which is not a thing Apple expresses.
+  so Apple's own SDK never sends them for a cluster display. Settled 2026-09-05 [SDK]: Apple does not
+  express cluster multi-area declaration.
 - Per-view-area keys: `originXPixels/originYPixels/widthPixels/heightPixels`, **`viewAreaTransitionControl`**
   (bool — participates in animated resize), **`viewAreaStatusBarEdge`** (int; **0 = Auto, 1 = Bottom,
   2 = Driver**, settled 2026-09-05 from the Simulator's `CarPlayConfigs.StatusBarEdge` rawValue
@@ -1225,10 +1239,9 @@ implementation cost + teardown risk.
   the panel (see the bench-lever record below).
 
 ### 3. Dynamic resizing / runtime view-area switching (DOCUMENT-ONLY here; for the Android port)
-> **DIRECTION CORRECTED 2026-09-05.** This section previously said
-> `AirPlayReceiverSessionViewAreaUpdate` emits `kAirPlayCommand_RequestViewArea` and carries a rect —
-> i.e. it had the two messages pointing the same way and the payload wrong. They are OPPOSITE
-> directions and they are different messages. `05_METADATA_AND_CONTROLS.md` §1.1 had it right.
+> **Direction (corrected 2026-09-05):** `requestViewArea` and `updateViewArea` are different messages
+> travelling in OPPOSITE directions; `AirPlayReceiverSessionViewAreaUpdate` does not emit
+> `kAirPlayCommand_RequestViewArea` and does not carry a rect. `05_METADATA_AND_CONTROLS.md` §1.1 agrees.
 
 - **Request (iPhone → accessory):** `/command` **`requestViewArea`** — "the user asked to switch
   display X to view area N". iPhone side: `carEndpoint_RequestViewArea(FigEndpointExtendedRef,
@@ -1239,8 +1252,8 @@ implementation cost + teardown risk.
 - **Update (accessory → iPhone):** `OSStatus AirPlayReceiverSessionViewAreaUpdate(session,
   CFStringRef displayUUID, uint32, uint32, uint32, const uint32 *, completion, ctx)` emits the
   `/command` **`updateViewArea`**, whose keys are `viewAreaIndex`, `animationDurationMillis` and
-  `adjacentViewAreas` — an INDEX and a duration, **not** a rect. **Argument order SETTLED
-  2026-09-05** from the unstripped `CarPlaySDK.framework` (@0x273258-0x2732d4), superseding the
+  `adjacentViewAreas` — an INDEX and a duration, **not** a rect. **Argument order settled
+  2026-09-05** from the unstripped `CarPlaySDK.framework` (@0x273258-0x2732d4), replacing the
   earlier `[I]`: `AirPlayReceiverSessionViewAreaUpdate(session, uuid, animationDurationMillis,
   viewAreaIndex, adjacentCount, adjacentArray, completion, ctx)` — arg3 → `animationDurationMillis`,
   arg4 → `viewAreaIndex`, arg5 is the loop count over arg6, appended as `adjacentViewAreas`.
@@ -1249,32 +1262,29 @@ implementation cost + teardown risk.
   the HID dictionary). Inbound `requestViewArea` carries `uuid` + `viewAreaIndex` likewise.
   Corroborated by CINEMO's own log line `UpdateViewArea(uuid: %s, duration: %ums, area id %u)`.
 
-  **`animationDurationMillis` DEVICE-PROVEN 2026-09-09, wired CarPlay, 1920x1080 panel with a second
-  view area.** Until tonight the field was only ever sent at a hardcoded 3000 ms (measured at
-  2.978/2.988 s, so it was known to be honoured LITERALLY) — nobody had varied it. Swept from the
-  app via the new `view_area_anim_ms` config key:
+  **`animationDurationMillis` DEVICE-PROVEN 2026-09-09** (wired CarPlay, 1920x1080 panel with a
+  second view area). Before this the field was only sent at a hardcoded 3000 ms (measured
+  2.978/2.988 s, honoured literally). Swept from the app via the `view_area_anim_ms` config key:
   - **10 ms — instant.** The switch between the two view areas is a flicker; no perceptible
     animation.
   - **10000 ms — takes the full 10 s.** iOS honours it end to end.
-  - **No floor and no cap anywhere in 10 ms – 10 s.** The value is used literally at both extremes,
-    which settles the open question of whether iOS clamps a short duration to a minimum. It does not.
+  - **No floor and no cap in 10 ms – 10 s.** The value is used literally at both extremes; iOS does
+    not clamp a short duration to a minimum.
   - **The duration is the ANIMATION ENVELOPE, not the geometry change.** At 10000 ms the UI reaches
-    the target resolution at roughly the 5 s mark, then idles at that geometry showing CarPlay's own
-    transition blur until the declared duration expires. So the accessory does not get a
-    "geometry settled" moment at `animationDurationMillis`; it gets one earlier, and the remainder is
-    presentation. Normal behaviour, not a stall.
-  - INFERRED, not tested: with a LARGER delta between the two areas the stretch would plausibly
-    occupy more of the envelope rather than finishing early. Only a near-square pair of rects was
-    swept; a dramatic aspect/size change has not been.
+    the target resolution at roughly the 5 s mark, then holds that geometry showing CarPlay's own
+    transition blur until the declared duration expires. The geometry settles before
+    `animationDurationMillis` elapses; the remainder is presentation. Normal behaviour, not a stall.
+  - INFERRED, not tested: with a LARGER delta between the two areas the stretch would likely
+    occupy more of the envelope. Only a near-square pair of rects was swept; a large aspect/size
+    change has not been.
 
-  Practical consequence: the accessory owns the pacing of a Dock resize completely, and can make it
-  instant. There is no reason to keep 3000 ms other than matching Apple's Simulator.
+  The accessory fully controls the pacing of a Dock resize and can make it instant; 3000 ms only
+  matches Apple's Simulator.
 
   **Shipped range is 1000–10000 ms (owner, 2026-09-09) — a PRODUCT limit, not a protocol one.** iOS
-  has no floor; 10 ms was proven to work. The app deliberately does not offer sub-second because it
-  reads as abrupt in a vehicle. Anyone reading this later and wondering whether 10 ms is unreachable
-  because iOS rejects it: it is not, the clamp is ours, in `levers::VIEW_AREA_ANIM_MS_RANGE` and in
-  the app's emitter + `clampInPlace`. The DEFAULT remains 3000 (absent key).
+  has no floor; 10 ms works. The app omits sub-second values because they read as abrupt in a vehicle.
+  The clamp is OCBM's, in `levers::VIEW_AREA_ANIM_MS_RANGE` and in the app's emitter + `clampInPlace`.
+  The DEFAULT remains 3000 (absent key).
   iPhone handler:
   `carEndpoint_updateViewArea` logging `viewAreaUpdate for display %@: viewArea %d adjacentViewAreas
   %@ animationDurationMillis %d` (AirPlaySender 10767-10772); CarKit `CARSession
@@ -1283,10 +1293,9 @@ implementation cost + teardown risk.
   the symbol is stripped.)
 - **During the animation (iPhone → accessory): the rect rides IN-BAND on the screen stream, in the
   128-byte `AirPlayScreenHeader` of every opcode-1 (VideoConfig) record.** Not a `/command`, not
-  RTSP, not RCS. SETTLED 2026-09-05 by disassembling `CarPlaySDK.framework` — the binary is **not**
+  RTSP, not RCS. Settled 2026-09-05 by disassembling `CarPlaySDK.framework`; the binary is **not**
   stripped (`nm` lists `_ScreenStreamSetViewArea` @0x1ca30, `_AirPlayReceiverSessionViewAreaUpdate`
-  @0x2731fc), so this is read out of the code rather than inferred. An earlier revision of this
-  section said the transport was "silent in every string table"; it is not silent, it was unlooked.
+  @0x2731fc), so this is read from the code, not inferred.
 
   `_AirPlayReceiverSessionScreen_ProcessFrames` @0x1300c-0x13070 branches on `hdr[4] == 1`, builds a
   0x38-byte record from the header floats and hands it to `__…ConfigStreamQueue` @0x27b370, which
@@ -1298,29 +1307,26 @@ implementation cost + teardown risk.
   | `+0x20` / `+0x24` | f32, f32 | view-area **originX, originY** |
   | `+0x28` / `+0x2c` | f32, f32 | view-area **width, height** |
 
-  **Signature corrected:** `void ScreenStreamSetViewArea(ScreenStreamRef, width, height, originX,
+  **Signature:** `void ScreenStreamSetViewArea(ScreenStreamRef, width, height, originX,
   originY)` — @0x1ca90-0x1cae8 boxes arg2→`width`, arg3→`height`, arg4→`originX`, arg5→`originY`
-  before invoking the delegate `handleViewAreaDimensionsChanged:toRect:`. This section previously
-  documented it as `(x, y, w, h)`, which is both the wrong order and the wrong first pair. WWDC
-  2019-252 :76-77 agrees on intent: "CarPlay is telling the native system the size of the encoded
-  image in the H.264 frame".
+  before invoking the delegate `handleViewAreaDimensionsChanged:toRect:`. It is not `(x, y, w, h)`
+  (an earlier revision had both the order and the first pair wrong). WWDC 2019-252 :76-77 agrees on
+  intent: "CarPlay is telling the native system the size of the encoded image in the H.264 frame".
 
-  **This matters for us more than it looks.** The box already forwards the WHOLE 128-byte header —
-  the SEAV frame is `[hdr 128B][body]` (`docs/ocbm/00_PROTOCOL.md`), and the header is also the AEAD AAD
-  (`OCBM/OCBMAVDecrypt.swift`), so the host cannot avoid having it. `session.rs` `forward_screen` reads
-  only `body_size` and `opcode` and forwards the rest verbatim. **The view-area rect is already on
-  the wire and already reaching the app.** The macOS host now reads it (`OCBMAVDecrypt.swift`
-  `ScreenGeometry`, logged and exposed via ControlServer `get viewarea`); whether it is applied to rendering is
-  **UNVERIFIED** (no consumer found). Consuming it needs no new OCBM
-  opcode, no relay route and no box-side change — four `f32` reads in the host's existing header
-  parse. Any plan that adds a box→host event to carry this rect is solving a problem that does not
-  exist.
+  **Consequence for OCBM.** The box already forwards the WHOLE 128-byte header: the SEAV frame is
+  `[hdr 128B][body]` (`docs/ocbm/00_PROTOCOL.md`), and the header is also the AEAD AAD
+  (`OCBM/OCBMAVDecrypt.swift`), so the host always has it. `session.rs` `forward_screen` reads
+  only `body_size` and `opcode` and forwards the rest verbatim. **The view-area rect already reaches
+  the app.** The macOS host reads it (`OCBMAVDecrypt.swift` `ScreenGeometry`, logged and exposed via
+  ControlServer `get viewarea`); whether it is applied to rendering is **UNVERIFIED** (no consumer
+  found). Consuming it needs no new OCBM opcode, no relay route and no box-side change: four `f32`
+  reads in the host's existing header parse. A box→host event to carry this rect is not needed.
 
-  Apple's receiver tolerates BOTH candidate iOS behaviours, so we should too:
+  Apple's receiver tolerates BOTH candidate iOS behaviours; OCBM hosts must too:
   `_ScreenStreamSetSampleEntryAtom` @0x282098 `memcmp`s a new avcC/hvc1 against the stored one —
   identical ⇒ no-op (constant coded size, moving crop); different ⇒ `_ScreenStreamProcessData`
   @0x282314 runs `VTDecompressionSessionCanAcceptFormatDescription`, else Invalidate + Create, all
-  in line with **no TEARDOWN**. That is the mechanism behind the session surviving a resize.
+  in line with **no TEARDOWN**. This is why the session survives a resize.
   **STILL OPEN:** which one iOS actually does. CINEMO's `InsertViewArea crop:%u,%u,%u,%u
   aspect:%u,%u` favours constant-size-with-crop, but that is CINEMO's CHOICE of downstream
   representation, not an observation of iOS. The first capture answers it: log `hdr[0x10..0x30]`
@@ -1334,38 +1340,36 @@ implementation cost + teardown risk.
   (`vehicle_config.rs::second_main_view_area` → `DeviceConfig::main_view_area_2`); the lever is
   consulted ONLY when NO host config is in force (`DeviceConfig::host_configured` false — absent or
   rejected config), and a config rect that fails containment declares one area rather than falling
-  through to the lever. *(Corrected 2026-10-19, owner decision D3: until then the lever was read
-  whenever the pushed config carried no second area, i.e. with the app connected; it is now
-  ignored there and carplayd logs `CARPLAY_VIEWAREA2 bench lever … IGNORED`. With the app
-  connected arm a rect with the ControlServer's `viewarea arm` + `save`; `:initial` has no app
-  equivalent and is app-less only.)* Host: `VehicleConfigModel.viewArea2*`
-  + `ViewArea2Rule` (App/VehicleConfig.swift). Every rule below holds for both sources.
-  - **What `ViewArea2Rule` enforces, in severity order** (CORRECTED 2026-09-05, same day — an
-    earlier revision of this bullet stated the `385 * 0.65 * scale` formula as the floor; that
-    formula is refuted below and is no longer in the code): (1) containment, (2) ALL FOUR values
+  through to the lever. With a host config in force the lever is ignored and carplayd logs
+  `CARPLAY_VIEWAREA2 bench lever … IGNORED` (owner decision D3, 2026-10-19; before that the lever was
+  read whenever the pushed config carried no second area). With the app connected, arm a rect with the
+  ControlServer's `viewarea arm` + `save`; `:initial` has no app equivalent and is app-less only. Host: `VehicleConfigModel.viewArea2*`
+  (App/SettingsWindow.swift) + `ViewArea2Rule` (App/VehicleConfig.swift). Every rule below holds for both sources.
+  - **What `ViewArea2Rule` enforces, in severity order** (the `385 * 0.65 * scale` formula is not
+    the floor: it is refuted below and is not in the code): (1) containment, (2) ALL FOUR values
     EVEN, (3) positive dimensions — each a session TEARDOWN — then (4) the PRODUCT FLOOR
     (800x480 landscape / 480x800 portrait, owner decision, see the bullets below), a lockout the
     session survives. The verdict names the failing value and quotes the bound for the typed
-    orientation. iOS reports none of the four at declaration time, which is why the app validates
-    up front; the box re-checks containment only.
+    orientation. iOS reports none of the four at declaration time, so the app validates up front;
+    the box re-checks containment only.
   - GOOD (`box-20260905-033634.log`, 2400x960, wireless): `1600x960@800,0` — iOS negotiated
     `viewAreas`, rendered the Dock button, sent `requestViewArea` per press, and the box's
     `updateViewArea` answer moved the picture (255 in-band rect updates, coded size constant, animated
     crop — strong evidence for constant-size-with-crop, but NOT settled: that is ONE wireless run on ONE 2400x960 panel with one area pair. A different panel, a coded size that is not the panel size, or the re-encode path Apple's own receiver also supports (`_ScreenStreamSetSampleEntryAtom` @0x282098 memcmps the new avcC and rebuilds the decoder when it differs) could still show the other behaviour — build for both).
-  - BAD, same night (`-034729.log` wireless on a 1416x842 panel, `-035236.log` wired on 2400x960):
+  - BAD, same date (`-034729.log` wireless on a 1416x842 panel, `-035236.log` wired on 2400x960):
     `1416x842@492,59:initial`. iOS issued TEARDOWN in the same millisecond as RECORD's session-focus
     handshake, before its own screen SETUP (wired: nothing after RECORD; wireless: only the
     DataStream-130 SETUP). The `RTSP/1.0 400` on the event channel is one of `requestUI`/`changeModes`
-    being answered by an endpoint already tearing down — the same two commands succeeded in the good
-    run — so it is the SYMPTOM of a refused declaration, not a command fault. The wired run's config
+    being answered by an endpoint already tearing down (the same two commands succeeded in the good
+    run): a SYMPTOM of a refused declaration, not a command fault. The wired run's config
     CRC equalled the good run's, isolating the lever spec.
   - PORTRAIT + cornerMasks A/B, 2026-09-05 (`box-20260905-051923.log`, 1080x1920 wireless):
     `1080x1600@0,160` ACCEPTED with `cornerMasks` **off** — declared, projected, Dock button pressed,
-    picture resized. This matters for two reasons. (a) Every earlier bench row ran cornerMasks ON,
-    where `view_areas()` SUPPRESSES `safeArea` in every entry, so the second area's own nested
-    panel-coordinate `safeArea` had NEVER executed on hardware; it does, and iOS accepts it.
-    (b) cornerMasks is therefore ORTHOGONAL to view-area acceptance — the same rect passes in both
-    mask states. Note the arm requires `enablesViewAreas: true` explicitly: the `viewAreas` token is
+    picture resized. Findings: (a) every earlier bench row ran cornerMasks ON, where `view_areas()`
+    SUPPRESSES `safeArea` in every entry; this run is the first hardware execution of the second
+    area's nested panel-coordinate `safeArea`, and iOS accepts it. (b) cornerMasks is ORTHOGONAL to
+    view-area acceptance: the same rect passes in both mask states. The arm requires
+    `enablesViewAreas: true` explicitly: the `viewAreas` token is
     `enablesViewAreas || enablesCornerMasks || safeAreaInsetPresent`, so clearing cornerMasks alone
     drops the feature and tests nothing. Portrait `1080x1600@0,160` (floating — touching NO panel
     edge) also refutes the "an area must touch a vertical edge" rule inferred from three landscape
@@ -1378,9 +1382,9 @@ implementation cost + teardown risk.
   - **SOLVED 2026-09-05 — every `-16720` in this project was an ODD PIXEL VALUE.** The error
     originates in **`carEndpoint_copyScreenInfo:7001`** and propagates up through
     `setupScreenStreams:8536` -> `setupStreams:8957` -> `activateInternal:9987` ->
-    `Activate_block_invoke_2:10117`. Only the TOP frame (`:10117`) had ever been captured before, which
-    is why a binary search of `carEndpoint_Activate` correctly found no geometry check — the check is
-    not there. Device-proven, one-pixel isolation on a 1080x1920 panel:
+    `Activate_block_invoke_2:10117`. Earlier captures held only the TOP frame (`:10117`);
+    `carEndpoint_Activate` itself contains no geometry check. Device-proven, one-pixel isolation on a
+    1080x1920 panel:
     `356x400@240,760` renders; `357x400@240,760` tears down with the chain above; `601x400@240,760`
     (odd width, 245 px ABOVE the size floor, so size cannot be the cause) tears down identically.
     Retrospective fit: `1600x960@800,0` passed (all even), while `1416x842@492,59` and
@@ -1393,8 +1397,8 @@ implementation cost + teardown risk.
     everything measured below. iOS tolerates far smaller areas (measured: 350x304 on a 1080x1920
     panel), but tolerance is not support: 800x480 is the documented CarPlay/AA minimum display
     resolution and a resizable second area must never take the projected surface below it. The
-    Settings validator REFUSES anything smaller — this is a product rule, not a device limit, so do
-    not "correct" it against the measured numbers below. Orientation is chosen by the area's own
+    Settings validator REFUSES anything smaller. This is a product rule, not a device limit; do not
+    "correct" it against the measured numbers below. Orientation is chosen by the area's own
     aspect: w >= h uses 800x480, w < h uses 480x800. [OWNER]
   - **iOS's OWN tolerance, measured — RECORDED FOR PROTOCOL UNDERSTANDING ONLY, not the
     shipping rule (see the product floor above).** iOS locks the display out
@@ -1407,35 +1411,34 @@ implementation cost + teardown risk.
     **REFUTED as the gate**: it predicts 400x400 and 480x400 would fail, and both render. Its 385 term
     is above the measured width floor. Treat these as MEASURED BOUNDS FOR THIS PANEL, not a formula to
     extrapolate — no single scale reconciles a width floor near 350 with a height floor near 312. [DEV]
-  - **"FOR THIS PANEL" is now proven literally, not just cautioned (2026-09-07, wired).** On a
+  - **The floor is panel-dependent (2026-09-07, wired).** On a
     **2160x3840** panel — exactly twice the 1080x1920 above in each dimension — `480x800` LOCKS OUT,
     while `720x1280` renders (mean luma 76.6). On the 1080x1920 panel a 480x800 area sits far above
     both measured floors and would render. **So the same rect renders on one panel and locks out on a
     larger one: the floor scales with the panel.** Consequence for the product: the owner floor of
     800x480 landscape / 480x800 portrait is NOT panel-independent, and on a 4K portrait panel the
     portrait value is below iOS's lockout floor. The 2160x3840 floor lies in (480x800, 720x1280] and
-    is unbisected. This does NOT revive the `385 * 0.65 * scale` formula — that stays refuted on its
-    own mispredictions — it only says a floor quoted without its panel is meaningless. [DEV]
-  - **History of this bullet, kept as a warning about method.** It has said, in order: (a) the
-    `1416x842` failure was a SIZE FLOOR — refuted, every bench rect clears the real floor; (b) an
-    area must TOUCH A VERTICAL EDGE — refuted by a floating portrait area; (c) the cause was a
-    feature/structure check (`focusTransfer` / `cornerMasks`+`safeArea` / `adjacentViewAreas`) and
-    was "STILL OPEN" — refuted, both levers are orthogonal and accept. The actual cause was an ODD
-    ORIGIN Y, recorded in the SOLVED bullet above. Three hypotheses were built by inference from a
-    handful of points that happened to share a property; each survived until a point was tested that
-    varied ONE thing. When a rect is rejected, capture the phone's own log (`tools/va_limit_probe.sh`,
-    wireless only) and read the reason — do not infer a rule from which rects happened to pass. Over
-    WIRED CarPlay there is no phone log on the Mac; the ControlServer's `shot` dumps the decoded frame
-    and a LOCKOUT is read from the pixels (docs/host/00_MACOS_HOST_APP.md, 2026-09-07). [DEV]
+    is unbisected. The `385 * 0.65 * scale` formula stays refuted on its own mispredictions; a floor
+    quoted without its panel is meaningless. [DEV]
+  - **Method note.** Three earlier hypotheses for the `1416x842` failure were refuted: (a) a SIZE
+    FLOOR (every bench rect clears the real floor); (b) an area must TOUCH A VERTICAL EDGE (refuted by
+    a floating portrait area); (c) a feature/structure check (`focusTransfer` /
+    `cornerMasks`+`safeArea` / `adjacentViewAreas`) (both levers are orthogonal and accept). The cause
+    was an ODD ORIGIN Y (SOLVED bullet above). Each hypothesis was inferred from a few points sharing an
+    incidental property and fell once a test varied ONE thing. When a rect is rejected, capture the
+    phone's own log (`tools/va_limit_probe.sh`, wireless only) and read the reason; do not infer a rule
+    from which rects passed. Over WIRED CarPlay there is no phone log on the Mac; the ControlServer's
+    `shot` dumps the decoded frame and a LOCKOUT is read from the pixels
+    (docs/host/00_MACOS_HOST_APP.md, 2026-09-07). [DEV]
 - **Out-of-range indices are CLAMPED by iOS, not rejected** — CarKit logs `Resetting to first view
   area … out of range` and `Request for view area index … out of range` (`CarKit.strings.txt:605-606`).
-  So a bad index is a silent snap to area 0, not a teardown; do not rely on a rejection to catch it.
+  A bad index is a silent snap to area 0, not a teardown; do not rely on a rejection to catch it.
   Size floors exist (`minAcceptableViewAreaSizeLandscape/Portrait`, `minViewAreaPixelSize`) but their
   VALUES are silent in the strings. [iOS]
 - **Validator strings — our error oracles.** `viewAreas or initialViewArea or adjacentViewAreas
   structures not found` (**fail**), `… structures found but feature not declared in setup response`
-  (**warning only — the session comes up healthy and the feature is silently dead**, which is the
-  failure shape to grep for rather than trust a green session), `cornerMasks flag set but a safeArea
+  (**warning only — the session comes up healthy and the feature is silently dead**; grep for this
+  rather than trusting a green session), `cornerMasks flag set but a safeArea
   defined in viewAreas` (fail), plus the parallel `focusTransfer` pair
   (`AirPlaySender.strings.txt:10905-10914`). The Simulator's own `Invalid View Area` /
   `not a valid power of 2` / `Safe Area rectangle exceeds View Area` checks are the SIMULATOR'S
@@ -1447,15 +1450,15 @@ implementation cost + teardown risk.
   ENABLES it per area with **`viewAreaTransitionControl: true`** (iOS: `CARScreenViewArea
   .displaysTransitionControl`, `CARScreenInfo.currentViewAreaTransitionControlType`). The Simulator's
   `__selectedViewAreaPicker` is the SIMULATOR'S OWN accessory-side control for driving an update
-  natively — it is not the CarPlay Dock button, and the earlier text conflated the two. A vehicle may
+  natively; it is not the CarPlay Dock button. A vehicle may
   also switch natively with no button at all: GM's CT5 sets `transitionControl=false` and calls
   `UpdateViewArea` itself. Only areas listed in `adjacentViewAreas` may be requested. [SIM]/[WWDC]/[CT5]
 - **Android Auto has NO equivalent** (verified 2026-09-05 against the DHU binary — see
   `../androidauto/01_SESSION_AND_AV.md`, "AA HAS NO RUNTIME GEOMETRY CHANGE"). AA fixes its geometry
   at negotiation: margins, content insets, and a `video_configs` priority list gearhead resolves once.
-  So this feature is CarPlay-exclusive, and the app-side design must not assume the two projections
-  are symmetric here — `AACapability` computes its geometry once and hands over an immutable value,
-  whereas CarPlay needs a rect that changes mid-stream.
+  This feature is CarPlay-exclusive; the app-side design must not assume the two projections are
+  symmetric here. `AACapability` computes its geometry once and hands over an immutable value;
+  CarPlay needs a rect that changes mid-stream.
 - Distinct nearby feature (do NOT couple): **Focus Transfer** (`viewAreaSupportsFocusTransfer` /
   `enablesFocusTransfer`) — knob focus moving between CarPlay and native UI; not required for resize.
 - **Local Simulator coverage:** all three (2nd cluster/112, static multi-area, runtime ViewAreaUpdate)
@@ -1497,7 +1500,7 @@ unrecoverable, drop that frame and `forceKeyFrame` to repaint.**
 ### Our mapping (adhere / deviate + justification)
 | Apple mechanism | Our implementation | Adheres / Deviates |
 |---|---|---|
-| Per-packet RTP **sequence number** | Per-**frame** `seq` (u64) in the box's forward wrapper | **Deviates (granularity), justified:** our decode + decrypt unit is the whole frame, and OCBM reassembles each frame reliably. The box no longer drops as policy — task #33 landed and it gates the seam read instead — so `seq` is not a drop-tracker: it is the **decrypt-counter resync** and the recovery marker after a seam teardown. That matters because the live loss mode is the 2 s `SO_SNDTIMEO` on the box→app seam write, which can tear a message mid-write — exactly why each forwarded message carries `SEAM_MAGIC` for the host to re-align on. Frame-level `seq` + `SEAM_MAGIC` detect the loss that remains; packet-level would be finer than our architecture needs. |
+| Per-packet RTP **sequence number** | Per-**frame** `seq` (u64) in the box's forward wrapper | **Deviates (granularity), justified:** our decode + decrypt unit is the whole frame, and OCBM reassembles each frame reliably. The box does not drop as policy (task #33: it gates the seam read instead), so `seq` is not a drop-tracker: it is the **decrypt-counter resync** and the recovery marker after a seam teardown. The live loss mode is the 2 s `SO_SNDTIMEO` on the box→app seam write, which can tear a message mid-write; each forwarded message therefore carries `SEAM_MAGIC` for the host to re-align on. Frame-level `seq` + `SEAM_MAGIC` detect the loss that remains; packet-level would be finer than our architecture needs. |
 | **Flow control** (limit outstanding) | Reliable forward + backpressure to the iPhone | **Adheres — LANDED** (task #33; the per-seam `gated` test in ocbmd's poll-build loop, `box/ocbmd/src/main.rs`, `for (idx, (s, ch)) in d.av_conns.iter().enumerate()` → `let gated = match *ch`). Each video lane is limited to one outstanding frame: ocbmd stops reading that seam until its queue drains, blocking carplayd's screen thread, which stops it reading the iPhone's screen socket and closes the phone's TCP window. Two caveats: **video only** (audio is UDP-sourced and ungated, so no backpressure can reach its sender), and **bounded at ~2 s** by the seam's `SO_SNDTIMEO`, past which carplayd tears the seam down and requests a keyframe. That iOS responds by lowering its encode rate is the design expectation and is **not yet measured**. Apple flow-controls; the stock firmware sustained 4K@60 this way. |
 | **NACK retransmit** (recover the packet) | Deferred | **Deviates, justified:** retransmit needs a bidirectional low-latency NACK channel + a sender retransmit buffer — a large transport addition. Apple's own fallback for *unrecovered* loss is `forceKeyFrame`, which we implement. seq + keyframe = Apple's unrecovered-loss path. Retransmit is a documented follow-on. |
 | **forceKeyFrame** on unrecovered loss | Box relays a keyframe request when the host detects a gap (reuses `events::send_force_key_frame`) | **Adheres.** |
@@ -1507,40 +1510,36 @@ unrecoverable, drop that frame and `forceKeyFrame` to repaint.**
 - **Box (carplayd):** stamps a per-frame `seq` in the forward wrapper (the RTP-seq equivalent; the box
   already tracks this counter). Relays a `forceKeyFrame` to the iPhone when signaled (only the box holds
   the encrypted event channel + keys). The box never decodes/buffers/caches — it sequences what it forwards.
-- **Box (ocbmd):** ~~forwards/drops at **whole-frame** boundaries… (parse the seam length prefix;
-  commit-or-drop a whole frame, never mid-frame fragments)~~ — **NOT IMPLEMENTED, and superseded.** ocbmd
-  never parses a seam length prefix: its `Kind::AvConn` poll arm (`box/ocbmd/src/main.rs`) reads raw
-  bytes into `avbuf` (a `MAX_PAYLOAD` = 64 KiB buffer) and emits each chunk as its own `F_SOM|F_EOM` OCBM
-  frame, so it stays a dumb byte-forwarder. The torn-frame case is handled host-side by `SEAM_MAGIC`
-  re-alignment instead (see item 3 below), which also survives a USB hiccup rather than only a
-  backpressure drop.
+- **Box (ocbmd):** a dumb byte-forwarder. It never parses a seam length prefix and does not
+  forward/drop at whole-frame boundaries (that design was superseded and never implemented). Its
+  `Kind::AvConn` poll arm (`box/ocbmd/src/main.rs`) reads raw bytes into `avbuf` (a `MAX_PAYLOAD` =
+  64 KiB buffer) and emits each chunk as its own `F_SOM|F_EOM` OCBM frame. The torn-frame case is
+  handled host-side by `SEAM_MAGIC` re-alignment (see "Phased implementation" item 1 below), which also
+  survives a USB hiccup, not only a backpressure drop.
 - **Host (OCBMAVDecrypt):** reads `seq`; a gap ⇒ a frame was lost ⇒ (1) resync the decrypt counter to
   `seq` (no more permanent desync), (2) discard any partial frame, (3) signal the box to `forceKeyFrame`.
   The decoder repaints on the next IDR. All detection/resync/refresh logic is host-side.
 
 ### Wire format
 - Fwd-enc key message: `[len u32 BE][SEAM_MAGIC "SEAV" 4B][0x00][key.output 32B][scid 8B LE]`
-  (corrected 2026-08-01: was missing the `SEAM_MAGIC` field between the length prefix and the marker
-  byte — session.rs `SEAM_MAGIC`/`km`).
-- Fwd-enc **frame** message: `[len u32 BE][SEAM_MAGIC "SEAV" 4B][0x01][seq u64 LE][hdr 128B][body]`
-  (corrected 2026-08-01: same missing `SEAM_MAGIC` field) ← `seq` added; hdr+body
-  (the iPhone's frame, encrypted) pass through byte-for-byte, untouched.
+  (session.rs `SEAM_MAGIC`/`km`).
+- Fwd-enc **frame** message: `[len u32 BE][SEAM_MAGIC "SEAV" 4B][0x01][seq u64 LE][hdr 128B][body]`.
+  `seq` is added by the box; hdr+body (the iPhone's frame, encrypted) pass through byte-for-byte.
 - Host→box keyframe request: an OCBM control sub-frame the box relays to `events::send_force_key_frame`.
 
 ### Phased implementation
-1. **Core — IMPLEMENTED + hardware-validated at 4K@60 (2026-07-10; the header STATUS banner is
-   authoritative — this line previously read "builds; pending 4K hardware test", corrected 2026-08-16).**
-   Box stamps `SEAM_MAGIC` + per-frame `seq`
-   in the fwd-enc wrapper (`session.rs`); host re-aligns on the magic after a torn packet and sets its
-   decrypt counter from `seq` (`OCBMAVDecrypt` — `nextVideoMessage`/`resyncVideoToMagic`/`drainVideo`).
-   Eliminates both failure modes (torn framing + counter desync). Chose a **self-delimiting magic frame**
-   over ocbmd whole-frame drops so it also survives a torn packet from a USB hiccup, not just a
-   backpressure drop — verified/justified deviation from the docs/carplay/06_AV_PIPELINE.md draft (host re-aligns, ocbmd
-   unchanged and stays a dumb byte-forwarder).
+1. **Core — IMPLEMENTED + hardware-validated at 4K@60 (2026-07-10).** Box stamps `SEAM_MAGIC` +
+   per-frame `seq` in the fwd-enc wrapper (`session.rs`); host re-aligns on the magic after a torn
+   packet and sets its decrypt counter from `seq` (`OCBMAVDecrypt` —
+   `nextVideoMessage`/`resyncVideoToMagic`/`drainVideo`). Eliminates both failure modes (torn framing +
+   counter desync). Decision: a **self-delimiting magic frame** instead of ocbmd whole-frame drops, so
+   it also survives a torn packet from a USB hiccup, not only a backpressure drop (verified, justified
+   deviation from the docs/carplay/06_AV_PIPELINE.md draft: host re-aligns, ocbmd stays a dumb
+   byte-forwarder).
 2. **Keyframe relay — IMPLEMENTED.** Host gap → `OCBMClient.requestKeyframe` (throttled ≤1/500 ms) →
    `CH_INPUT[INPUT_KEYFRAME]` → ocbmd relay → carplayd `events::send_force_key_frame` → iOS. Prompt repaint.
 3. **Efficiency (separate track):** reliable forward + backpressure so genuine drops are rare (stock
-   firmware ran 4K@60 with no drops on this hardware; 72% CPU idle / load 0.90 when we were dropping).
+   firmware ran 4K@60 with no drops on this hardware; 72% CPU idle / load 0.90 while the box was dropping).
 4. **Follow-on (fuller SDK parity):** NACK retransmit to recover the lost frame before falling back to keyframe.
 
 ---
@@ -1573,7 +1572,7 @@ here is the iOS 27 image + `CarPlaySDK.framework` disassembly + the live wire.
   — the per-pixel corner shape the accessory may optionally apply to mask/curve the decoded frame to a
   physically rounded/curved panel (or leave full-bleed).
 
-So `cornerMasks` does NOT add a curve to the received video — it *removes* iOS's own curve+black-fill and
+`cornerMasks` does NOT add a curve to the received video. It *removes* iOS's own curve+black-fill and
 gives the accessory the shape to do its own masking.
 
 The phone always offers it: the SETUP-request `features` array includes `cornerMasks` (sibling of
@@ -1601,14 +1600,14 @@ The phone always offers it: the SETUP-request `features` array includes `cornerM
 
 #### Mutual exclusion — REAL and per-display
 A display that declares `cornerMasks` must **not** carry a `safeArea` in its viewArea, or the validator
-hard-fails `"cornerMasks flag set but a safeArea defined in viewAreas."` (`@0x2516d0030`). So on the
-cornerMasks display we **omit** `safeArea` (`info.rs::view_areas`, `masks` branch). The exclusion is
-scoped to the display carrying the flag — the alt (type-111) display keeps its `safeArea` and no
-`cornerMasks` key, which is fine.
+hard-fails `"cornerMasks flag set but a safeArea defined in viewAreas."` (`@0x2516d0030`). On the
+cornerMasks display OCBM **omits** `safeArea` (`info.rs::view_areas`, `masks` branch). The exclusion is
+scoped to the display carrying the flag: the alt (type-111) display keeps its `safeArea` and has no
+`cornerMasks` key.
 
-An earlier receiver-side note claimed `safeArea` is always emitted and there is no exclusion. The
-sender-side validator disassembly and live hardware both say otherwise — dropping `safeArea` is what
-makes it pass. Trust the validator.
+The sender-side validator disassembly and live hardware both confirm the exclusion: dropping
+`safeArea` is what makes it pass. An earlier receiver-side note claiming no exclusion is wrong; trust
+the validator.
 
 #### Why they're exclusive — two strategies for one problem
 `safeArea` and `cornerMasks` are two **opposite** solutions to the *same* problem: the physical panel is
@@ -1617,24 +1616,23 @@ frame). Per display you pick one:
 - **`safeArea` = avoidance.** "Part of this rectangle will be physically obscured — keep *interactive* UI
   inside this smaller safe rectangle." iOS **insets** its tappable layout (the WALLPAPER still bleeds out
   via `drawUIOutsideSafeArea`, but nothing touchable lands in the bad region).
-  **CONFIRMED ON HARDWARE 2026-09-09** — this read "wallpaper *may* still bleed out", which understated a
-  flag whose effect is directly visible. `drawUIOutsideSafeArea` is specifically what lets CarPlay RENDER
-  THE WALLPAPER into the inset band. With it OFF (the default) that band renders **BLACK**; with it ON the
-  wallpaper extends to fill it. Interactive UI stays inside the safe rectangle either way — the flag moves
-  only the backdrop, which is why it is safe to enable on a panel whose inset exists for a curve or notch
+  **CONFIRMED ON HARDWARE 2026-09-09:** `drawUIOutsideSafeArea` is what lets CarPlay RENDER THE
+  WALLPAPER into the inset band. With it OFF (the default) that band renders **BLACK**; with it ON the
+  wallpaper extends to fill it. Interactive UI stays inside the safe rectangle either way; the flag
+  moves only the backdrop, so it is safe to enable on a panel whose inset exists for a curve or notch
   rather than for an obstruction. Observed wired, 1920x1080, insets 100/100/100/100.
 - **`cornerMasks` = masking/delegation.** "Render the whole rectangle full-bleed; *I* (the accessory)
   will cut it to the panel's real shape using the bitmap you give me." iOS renders full and hands off.
 
-They give contradictory instructions for the same corner region (inset-and-leave vs render-and-trim), so
-declaring both on one display is nonsense — hence the hard-fail. Different displays can each choose (our
-alt/cluster keeps `safeArea`; the main takes `cornerMasks`).
+They give contradictory instructions for the same corner region (inset-and-leave vs render-and-trim);
+declaring both on one display hard-fails. Different displays can each choose (OCBM's alt/cluster keeps
+`safeArea`; the main takes `cornerMasks`).
 
 #### Real-world reference: Ford Sync 4+
 Ford Sync 4+ ships `cornerMasks` for **windowed** (non-fullscreen) CarPlay: it declares the feature, iOS
 renders full-bleed, Sync applies the corner cutout, and CarPlay appears as a **rounded card floating**
-over Ford's card-style OS UI — no black-fill-to-sharp-corner. This is the canonical shipping-OEM example
-of exactly the pipeline implemented here, and the model for our host-side Phase 3 (§6).
+over Ford's card-style OS UI, with no black-fill-to-sharp-corner. It is a shipping-OEM example of the
+pipeline implemented here and the model for the host-side Phase 3 (§6).
 
 ### 3. The mask — wire format (captured off the live wire)
 
@@ -1652,15 +1650,15 @@ Size scales with resolution (proportional to display **width**, ≈ **5.31%**):
 
 (102/1920 = 68/1280 = 0.05313.) A resolution change does **not** break the feature — iOS recomputes the
 mask for the new radius. The accessory-side `CarPlaySDK` never decodes the buffer (it `memcpy`s the
-opaque `CFData` to the app delegate `handleCornerMaskDataReceived:maskBuffer:length:`), which is why the
-byte format is defined solely by the sender and had to be captured, not read from any SDK.
+opaque `CFData` to the app delegate `handleCornerMaskDataReceived:maskBuffer:length:`), so the byte
+format is defined only by the sender; it was captured from the wire, not read from any SDK.
 
 ### 4. Arming (config-driven toggle — device-verified)
 
 **Primary: the macOS Settings switch "Corner masks (cutout)"** (Settings ▸ Vehicle). It writes
 `accessoryConfig.enablesCornerMasks: true` into the pushed YAML; `carplayd` reads it via
-`VehicleConfig::corner_masks_enabled()` and calls `levers::set_cornermasks(...)` (same pattern as
-`set_viewareas`). **Persistent** — the app re-pushes config on every connect, so it survives box reboots
+`VehicleConfig::corner_masks_enabled()` (`levers::SubordinateLevers::from_config`) and arms it through
+`SubordinateLevers::to_arm(...).arm()`, which calls `levers::set_cornermasks`. **Persistent** — the app re-pushes config on every connect, so it survives box reboots
 (unlike `/tmp`). Verified end-to-end 2026-08-02: toggle ON → wallpaper extends to full frame + iOS
 streams `topLeftCornerMask`; toggle OFF → Apple radius + black corner fill.
 
@@ -1670,11 +1668,11 @@ sites (`tools/session_supervisor.sh`, `crates/vendor/wireless/src/av.rs`) when t
 is in force (no / empty / oversized / unreadable / rejected config — carplayd's `clear_levers`). Any
 parsed pushed config sets it from `enablesCornerMasks` alone, in both directions
 (`levers::SubordinateLevers::resolve`), and an armed flag that loses is logged as
-`[carplayd] bench lever(s) CARPLAY_CORNERMASKS IGNORED`. *(Corrected 2026-10-19, owner decision D2:
-this was a force-arm, `set_cornermasks(vc.corner_masks_enabled() || env)`. Because a cornerMasks
-display must OMIT the main view's `safeArea` (above), a stale `/tmp/cornermask_test` silently
-stripped the app's pushed curved-panel inset.)* `CARPLAY_CORNERMASK_CAPTURE` still rides the same
-flag and is independent of arming.
+`[carplayd] bench lever(s) CARPLAY_CORNERMASKS IGNORED`. The env does not force-arm (owner decision
+D2, 2026-10-19; previously `set_cornermasks(vc.corner_masks_enabled() || env)`): a cornerMasks display
+must OMIT the main view's `safeArea` (§2), so a stale `/tmp/cornermask_test` silently stripped the
+app's pushed curved-panel inset. `CARPLAY_CORNERMASK_CAPTURE` still rides the same flag and is
+independent of arming.
 
 - `CARPLAY_CORNERMASK_CAPTURE=<dir>` — debug only: dumps `topLeftCornerMask` to
   `<dir>/cornermask_<route>.bin` + logs `len`/magic; also dumps the served `/info`
@@ -1684,43 +1682,44 @@ flag and is independent of arming.
 
 The AirPlay/CarPlay negotiation logs are os_log `<private>` and **not** in the legacy syslog relay, so
 `idevicesyslog` shows nothing useful. What worked:
-1. ~~Install Apple's **CarPlay/AirPlay logging profile** on the iPhone to unredact + raise the
-   level.~~ **CORRECTED 2026-09-05 — skip this step.** No Apple profile unredacts `com.apple.car*`,
-   and on iOS 27 a hand-rolled logging payload is rejected unless Apple-signed (`../ops/02_TESTING.md`
-   gate 4). The step that mattered here was 2, the `pymobiledevice3` unified-log capture, not the
-   profile; the rejection string below was recoverable without one. Keep the Bluetooth profile if you
-   need `com.apple.bluetooth`.
+1. **Skip the CarPlay/AirPlay logging profile** (corrected 2026-09-05). No Apple profile unredacts
+   `com.apple.car*`, and on iOS 27 a hand-rolled logging payload is rejected unless Apple-signed
+   (`../ops/02_TESTING.md` gate 4). The rejection string below came from step 2 without a profile.
+   Keep the Bluetooth profile if you need `com.apple.bluetooth`.
 2. Capture the **unified** log with **`pymobiledevice3 syslog live`** (uses `os_trace_relay`; captures
    os_log — `idevicesyslog` does not). Grep for `cornerMask` / `displayCornerMasksEnabled` /
    `carEndpoint_…`. This surfaced iOS's exact rejection string.
 3. Box side, while the macOS app owns OCBM: drive commands over the **UART root console**
-   (`/dev/cu.usbserial-0001`, 115200) — helper `scratchpad/uart_cmd.sh`; deploy over UART with
-   `tools/uart_push.sh` (or `ocbm-host push` with the app closed).
+   (`/dev/cu.usbserial-0001`, 115200) — helper `scratchpad/uart_cmd.sh`. Single test files were moved
+   over UART with `tools/uart_push.sh` (or `ocbm-host push` with the app closed). These are MANUAL
+   single-file transfer tools for owner-directed development, used only with the owner's direct
+   authorization; they are not an install or update path. A unit with hand-copied parts is INCOMPLETE
+   and must not be distributed; OCBM is installed or updated only as the whole set:
+   `tools/ocbm_install.sh` on stock firmware, `tools/ocbm_overlay.sh` on the baseline image.
 
-The confirmed rejection `carEndpoint_checkCarPlayFeatureAcceptance failed: cornerMasks flag not set for
-any view` is what pinpointed the display-vs-viewArea placement in one shot — "ask the phone, don't
-bisect."
+The rejection `carEndpoint_checkCarPlayFeatureAcceptance failed: cornerMasks flag not set for
+any view` identified the display-vs-viewArea placement directly. Method: ask the phone, don't bisect.
 
 ### 6. Phase 3 — floating rounded card on the macOS host (DONE)
 
-With the toggle ON, iOS ships **full-bleed wallpaper** and hands us the corner shape, so the corner
-treatment is ours. The host now renders CarPlay as a **rounded card floating on the desktop** (the Ford
-Sync 4+ treatment): the video windows are **non-opaque** and the video layer is clipped to Apple's
-corner curve, so the cut corners show the desktop through.
+With the toggle ON, iOS ships **full-bleed wallpaper** and hands the corner shape to the accessory, so
+the host owns the corner treatment. The host renders CarPlay as a **rounded card floating on the
+desktop** (the Ford Sync 4+ treatment): the video windows are **non-opaque** and the video layer is
+clipped to Apple's corner curve, so the cut corners show the desktop.
 
-We do NOT compute a `cornerRadius` — the mask is a continuous-curvature **squircle**, not a circular arc
-(its coverage ramps over ~15px, not a 1–2px tangent), which is *why* Apple ships a bitmap. Instead
+The host does NOT compute a `cornerRadius`. The mask is a continuous-curvature **squircle**, not a
+circular arc (its coverage ramps over ~15px, not a 1–2px tangent), which is why Apple ships a bitmap.
 `host/.../App/CornerMask.swift` uses Apple's **actual `topLeftCornerMask` bitmap** (bundled as the
-`carplay_corner_mask` asset) and builds a full-frame alpha mask — opaque center, all four corners cut to
-the exact curve, each corner scaled to `width × 0.0531`. NOTE (superseded by §6c below): this
-width-fraction was a two-point fit (1280/1920) and is NOT exact at other resolutions — iOS sizes the mask
-by physical `screenScale`, not width (see §6c). The bundled bitmap is now the **fallback only**; the
-primary path renders iOS's actual streamed mask, forwarded box→host. `CarPlayView`/`AltVideoView` install
-it in `layout()`; the mask is 4-fold symmetric so image orientation is a non-issue.
+`carplay_corner_mask` asset) and builds a full-frame alpha mask: opaque center, all four corners cut to
+the exact curve, each corner scaled to `width × 0.0531`. This width-fraction is a two-point fit
+(1280/1920) and is NOT exact at other resolutions; iOS sizes the mask by physical `screenScale`, not
+width (§6c). The bundled bitmap is the **fallback only**; the primary path renders iOS's actual streamed
+mask, forwarded box→host. `CarPlayView`/`AltVideoView` install it in `layout()`; the mask is 4-fold
+symmetric, so image orientation does not matter.
 
-Note: the radius is Apple's, so on a very **wide/short** aspect (e.g. 1280×480, 2.67:1) the curve is
-proportionally large by design; a 16:9-ish resolution reads subtle like Ford. A deliberate deviation
-(smaller-than-Apple) would just scale `CornerMask.cornerFraction`.
+The radius is Apple's, so on a very **wide/short** aspect (e.g. 1280×480, 2.67:1) the curve is
+proportionally large by design; a 16:9-ish resolution looks subtle, as on Ford. A deliberate
+smaller-than-Apple deviation would scale `CornerMask.cornerFraction`.
 
 ### 6c. Phase 3c — render iOS's STREAMED mask, forwarded box→host (DONE, device-verified 2400×960)
 
@@ -1731,13 +1730,13 @@ Phase 3 (§6) rendered the corner from the BUNDLED `carplay_corner_mask` asset s
 - **iOS sizes the mask by `screenScale`, not width.** iOS-27 `+[CRCornerMask
   cornerMaskDataWithScreenScale:]` = `34pt × pointScale`, a DISCRETE value (102px @3× / 68px @2×) keyed to
   the display's **physical size (mm) + pixels** (`CRDisplayScaleInfo`/`CRScreenScaleHeuristics`), quantized
-  to 2×/3×. So the corner is 68 or 102 px — NOT `0.0531·width` (which gives 127 at 2400, hence the cut-in).
+  to 2×/3×. The corner is 68 or 102 px, NOT `0.0531·width` (which gives 127 at 2400, hence the cut-in).
 - **No accessory-side geometry exists.** CarPlaySDK/CINEMO/SpeedPlay all treat `topLeftCornerMask` as
   opaque bytes (Apple's SDK `memcpy`s it to `handleCornerMaskDataReceived:` — see §3). The curve law lives
-  only on the iPhone, so the exact answer is to render iOS's own streamed bitmap — not to reverse a formula.
+  only on the iPhone, so the exact approach is to render iOS's own streamed bitmap, not to reverse a formula.
 
-**The fix (the box→host corner-mask forwarding commit, 2026-08-07; original hash no longer resolves):** the box now FORWARDS iOS's streamed `topLeftCornerMask` to the host and the
-app renders from it:
+**The fix (the box→host corner-mask forwarding commit, 2026-08-07; original hash no longer resolves):** the
+box FORWARDS iOS's streamed `topLeftCornerMask` to the host and the app renders from it:
 - Box: `server.rs::forward_corner_mask` extracts the PNG from the type-110 SETUP dict AND the runtime
   SET_PARAMETER (`carEndpoint_updateDisplayCornerMasks`), gated on `levers::cornermasks()`, and sends it
   over `CH_METADATA` marker **`0x04 META_CORNERMASK` = `[u32 BE display_width][PNG]`** via
@@ -1749,13 +1748,12 @@ app renders from it:
   after first `layout()`); cleared on session reset. The **bundled asset + `cornerFraction` remain the
   FALLBACK** for the (rare) case iOS sends no mask.
 
-This supersedes §6's earlier "the bundled bitmap reproduces iOS's exact curve at any resolution — no
-box→host forwarding needed" claim. Device-verified 2026-08-07: corners match CarPlay at 2400×960; 1280/1920
-unchanged; non-cornerMask sessions byte-identical (nothing forwarded).
+Device-verified 2026-08-07: corners match CarPlay at 2400×960; 1280/1920 unchanged; non-cornerMask
+sessions byte-identical (nothing forwarded).
 
 FUTURE (not done): a no-image fallback that COMPUTES the curve from Apple's law (`34pt × pointScale`, shape
-captured once) — requires an empirical resolution sweep to pin the 2×↔3× threshold and confirm the squircle
-shape; tracked separately. Today's fallback is still the fixed-fraction bundled asset.
+captured once). It requires an empirical resolution sweep to pin the 2×↔3× threshold and confirm the
+squircle shape; tracked separately. The current fallback is the fixed-fraction bundled asset.
 
 ---
 
@@ -1763,9 +1761,9 @@ shape; tracked separately. Today's fallback is still the fixed-fraction bundled 
 
 <!-- absorbed: ../carplay/06_AV_PIPELINE.md -->
 
-Host → box → iPhone input. Grounded in the CarPlay-SDK ground truth (docs/carplay/03_SDK_GROUND_TRUTH.md §8) and an audit of the
-existing box + host code. **Headline: most of the machinery already exists on both ends; the gap is the
-transport between them.**
+Host → box → iPhone input. Grounded in the CarPlay-SDK ground truth (docs/carplay/03_SDK_GROUND_TRUTH.md §8)
+and an audit of the box + host code. **The audit found the emitter and capture already present on both
+ends and only the transport between them missing; that transport landed 2026-07-25 (task #20, §2).**
 
 ### 1. Ground truth (docs/carplay/03_SDK_GROUND_TRUTH.md §8, Apple CarPlaySimulator)
 - **Uplink command:** `AirPlayReceiverSessionSendHIDReport(session, uuid, report, len)` → encrypted
@@ -1788,22 +1786,20 @@ transport between them.**
   channel is wired at RECORD (`events::setup`) — **confirmed live** this session (`session-focus handshake
   sent` uses the same channel).
 - **`receiver/info.rs`** already advertises the touchscreen HID descriptor (`uuid=1`) with X/Y logical max
-  = the config resolution and `displayUUID` = the display — and since task #5 that tracks the pushed
-  VehicleConfig resolution. *(CORRECTED 2026-08-16 — this said "2400×960 now". That was a one-session
-  bench config, not the shipped value: the macOS app defaults to **1920×1080**
-  (`VehicleConfig.swift` `mainWidth`/`mainHeight`) and the box's app-less fallback is **1920×720** (`info.rs`, the
-  `display_width` default). 2400×960 survives only as a receiver unit-test constant and the
-  2026-07-10 capture.)* Media-buttons descriptor (`uuid=2`) is advertised too.
-- **Missing:** anything that *feeds* `send_hid_report`. The only ingest in receiver_core is
-  `uplink.rs::handle_touch`, fed by a local TCP control-in (`:9110`) — and `uplink.rs` is behind the
-  `mic-uplink` feature (it also holds the eld mic encoder), which carplayd builds **without**. So carplayd
-  has the touch *emitter* but not the *ingest*.
-  **CORRECTED 2026-08-16 — true when written, false now, and the gap is closed.** The feature gate moved:
-  carplayd builds `receiver` with `default-features = false` plus its own default `mic-uplink-eld`
-  (`box/carplayd/Cargo.toml`), which turns `mic-uplink` ON, so `uplink.rs` IS compiled in today. And the
-  touch ingest never landed in `uplink.rs` at all: carplayd owns its own dependency-free HID seam that
+  = the config resolution and `displayUUID` = the display; since task #5 that tracks the pushed
+  VehicleConfig resolution. The macOS app defaults to **1920×1080** (`VehicleConfig.swift`
+  `mainWidth`/`mainHeight`); the box's app-less fallback is **1920×720** (`info.rs`, the `display_width`
+  default). 2400×960 was a one-session bench config; it survives only as a receiver unit-test constant
+  and the 2026-07-10 capture (corrected 2026-08-16). Media-buttons descriptor (`uuid=2`) is advertised too.
+- **Missing at audit time (closed):** anything that *fed* `send_hid_report`. The only ingest in
+  receiver_core was `uplink.rs::handle_touch`, fed by a local TCP control-in (`:9110`), and `uplink.rs`
+  was behind the `mic-uplink` feature (it also holds the eld mic encoder), which carplayd then built
+  **without**. carplayd had the touch *emitter* but not the *ingest*.
+  **Current:** carplayd builds `receiver` with `default-features = false, features = ["mic-uplink",
+  "local-mfi"]` plus its own default `mic-uplink-eld` (`box/carplayd/Cargo.toml`), so `uplink.rs` IS
+  compiled in. Touch ingest is not in `uplink.rs`: carplayd owns its own dependency-free HID seam that
   binds `127.0.0.1:9110` directly (`box/carplayd/src/main.rs`, log line `HID input ingest on
-  127.0.0.1:9110 (task #20)`), exactly as §3 planned.
+  127.0.0.1:9110 (task #20)`), as §3 planned.
 
 #### Host — CarPlayView already reads local touch/trackpad input; it just goes nowhere
 - **`CarPlayView.swift`** converts mouse down/drag/up, trackpad two-finger scroll, pinch/magnify, and the
@@ -1816,9 +1812,11 @@ transport between them.**
   **FIXED 2026-07-25 (task #20):** `AppDelegate.carPlayView(_:didMultiTouch:x:y:)` now guards on
   `ocbmClient` and calls `client.sendTouch(phase:nx:ny:)`. Still open: the two-finger delegate
   `carPlayView(_:didMultiTouchTwo:)` is an **empty stub**. Its in-code comment ("the OCBM box doesn't
-  advertise a multi-touch HID descriptor yet") is now only half true — the box HAS the descriptor (§5
-  Phase 2) but still advertises it only when `levers::multi_touch()` is on, and the app pushes no
-  `hidConfig.touchScreenSupportsMultiTouch`, so under every app-pushed config today it is not advertised.
+  advertise a multi-touch HID descriptor yet") is partly stale: the box HAS the descriptor (§5
+  Phase 2) but advertises it only when `levers::multi_touch()` is on. The app pushes
+  `hidConfig.touchScreenSupportsMultiTouch` from Settings ▸ Vehicle "Touchscreen: multi-touch"
+  (default OFF, `SettingsWindow.swift`); with it ON the box advertises the two-finger descriptor while
+  this stub still drops two-finger gestures.
 
 #### The gap (only this) — ALL FOUR CLOSED (2026-07-25, task #20)
 1. ~~No host→box **OCBM input channel**.~~ `CH_INPUT = 0x0030` + `INPUT_TOUCH` (`crates/ocbm-proto/src/lib.rs`).
@@ -1833,10 +1831,10 @@ transport between them.**
 - **Scaling rides the pushed config's resolution (box renders app values).** Host sends **normalized**
   coords (u16 fixed-point 0..65535); carplayd scales with `touch_report_normalized` using the SAME
   resolution it advertised in `/info` — itself the app-pushed VehicleConfig value (from
-  `load_device_config`, task #5). One resolution authority, can't drift; per docs/carplay/04_CAPABILITIES_AND_CONFIG.md the box is
-  rendering an app-authored value here, not owning a policy. (Tension noted: docs/host/00_MACOS_HOST_APP.md Tier-2 #8 wants
-  host-side touch aspect derived from the decoded frame — any move there follows the docs/carplay/04_CAPABILITIES_AND_CONFIG.md
-  earned-fallback path.)
+  `load_device_config`, task #5). One resolution authority, so the values cannot drift; the box renders
+  an app-authored value here and owns no policy (docs/carplay/04_CAPABILITIES_AND_CONFIG.md). Open
+  tension: docs/host/00_MACOS_HOST_APP.md Tier-2 #8 wants host-side touch aspect derived from the
+  decoded frame; any move there follows the docs/carplay/04_CAPABILITIES_AND_CONFIG.md earned-fallback path.
 - **Reuse the emitter as-is.** `hid.rs` + `events.rs::send_hid_report` are done and correct — no changes.
 - **Do NOT un-gate `uplink.rs` for touch.** It drags in eld/mic. Add a tiny, dependency-free `input`
   ingest in carplayd instead (calls the existing `hid`/`events`). (Mic will reuse the transport later —
@@ -1882,8 +1880,8 @@ transport between them.**
 **Shipped as its own channel and its own seam, not as a `CH_INPUT` sibling:** `CH_MIC = 0x0031` → ocbmd
 `forward_mic` → carplayd's dedicated `MIC_INGEST_ADDR = "127.0.0.1:9112"`, kept separate from the `:9110`
 HID seam so a mic fault cannot disturb working HID. The "un-gate just the PCM path" route below was not
-the one taken either — carplayd builds `mic-uplink-eld`, so both the wired PCM leg and the wireless
-AAC-ELD encoder are compiled in. The original plan text is kept below as the record.
+taken: carplayd builds `mic-uplink-eld`, so both the wired PCM leg and the wireless AAC-ELD encoder are
+compiled in. The original plan text below is kept as the record.
 
 Mic is the same host→box→iPhone shape, audio instead of HID, and the box code already exists in
 `uplink.rs` (`mic <len>\n<pcm>` → RTP → iPhone). **Wired mic = raw PCM 16 kHz mono big-endian, no eld

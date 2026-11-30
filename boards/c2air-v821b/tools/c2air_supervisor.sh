@@ -1,5 +1,6 @@
 #!/bin/sh
-# c2air_supervisor.sh — the C2Air's minimal session supervisor. Runs ON THE BOX.
+# c2air_supervisor.sh — the C2Air's board session supervisor. Runs ON THE BOX. Refuses until the C2Air has
+# the complete OCBM set (Rule #1).
 #
 # ============================ WHY THIS EXISTS (the bug it fixes) ============================
 # This is the single most important script in the C2Air port, and its absence was why wireless
@@ -45,6 +46,9 @@
 #
 # Usage (on the box):  setsid /tmp/c2air_supervisor.sh </dev/null >/tmp/sup.log 2>&1 &
 set -u
+# Rule #1 gate (owner, 2026-11-30): refuse until this target has the complete OCBM set.
+echo 'REFUSED (Rule #1): no complete OCBM set exists for the C2Air (riscv32) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed.' >&2
+exit 1
 # /tmp/bin FIRST: it holds a `pkill` shim. VERIFIED MISSING on this rootfs — `pgrep` and `killall`
 # have /usr/bin symlinks but `pkill` does NOT, while crates/vendor/wireless/src/av.rs shells out to a
 # bare `pkill` at :185, :193, :334 and :427 to reap carplayd. Every one of those spawns

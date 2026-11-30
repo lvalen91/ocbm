@@ -1,13 +1,17 @@
 NOTE ON WHAT THIS FILE IS NOT
 ============================
-This is NOT a pristine baseline of the shipped image. It was captured at 04:06 on a board that had
-already been mutated that session: Wi-Fi joined (~03:58), adbd installed (~04:02), and the gadget
-script rewritten and rebound (~04:05). So it records a WORKING board, not an AS-FLASHED one, and it
-cannot be diffed against a future re-flash to isolate what the image itself provides.
+Not a pristine baseline of the shipped image. Captured at 04:06 on a board already changed that
+session: Wi-Fi joined (~03:58), adbd installed (~04:02), gadget script rewritten and rebound (~04:05).
+It records a WORKING board, not an AS-FLASHED one, and cannot be diffed against a future re-flash to
+isolate what the image itself provides. Do not use it as a baseline.
 
-The template fix is to snapshot at gate G0 — before the first change — and again after bring-up.
-Recorded here rather than silently, because a report whose provenance is unstated is exactly the
-kind of thing that gets treated as a baseline later.
+Template fix: snapshot at gate G0 (before the first change) and again after bring-up.
+
+Repo references in the report are as of capture (superseded): ccpa/iap2d -> box/iap2d (android_usb
+read now at box/iap2d/src/main.rs:281); ccpa/mfid -> box/mfid; pi/docs/00_PI_AAOS_PORT.md ->
+docs/boards/00_PI_AAOS_PORT.md; pizero/README.md -> boards/rpi-zero2w/README.md;
+docs/wireless/01_BT_AND_RADIO.md:254 -> the /etc/wifi_use_24G row at :755. The daemons no longer
+assume wlan0: they enumerate the interface (box_common::net::wlan_iface()).
 
 pizero_verify — 2026-08-22T04:07:19-08:00
 

@@ -5,9 +5,10 @@ members = ["crates/ocbm-proto", "crates/box-common", "crates/bt-common", "box/oc
     "crates/mfi-wire", "box/mfid", "host/mfi-probe",
     # Raspberry Pi target daemons (not shipped on the CCPA).
     "boards/rpi4-aaos/apdhcpd",
-    # C2Air (Allwinner V821, riscv32) board-specific code — not shipped on the CCPA, and deliberately
-    # the ONLY C2Air-specific Rust: ocbmd/iap2d/carplayd build for riscv32 from the shared sources
-    # with no board-specific changes. See boards/c2air-v821b/README.md.
+    # C2Air (Allwinner V821, riscv32) board-specific code — deliberately the ONLY C2Air-specific Rust;
+    # the shared daemons build for riscv32 from the shared sources. The C2Air install paths refuse until
+    # the complete OCBM set (baseline/common/shared/ocbm-set) exists for riscv32 (Rule #1).
+    # See boards/c2air-v821b/README.md.
     "boards/c2air-v821b/btattach"]
 # Vendored external crates (copied in 2026-07-13 to make the project self-contained): carplayd's
 # receiver_core deps (from the archived ncm_carplayd tree) + iap2d's carplay iAP2 core. Excluded from membership so

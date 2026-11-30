@@ -1,9 +1,9 @@
 # AirPlay Test Host
 
-A small macOS app that puts the box into AirPlay-only mode (OCBM `MODE_AIRPLAY`) over USB and plays what
-comes back: it decrypts, decodes and shows the tunnelled screen stream, plays the audio streams, and shows
-the mode's state and counters. The wire: `docs/ocbm/00_PROTOCOL.md` (AirPlay-only mode); the measured
-AirPlay protocol: `docs/ocbm/02_AIRPLAY_ONLY_MODE.md`; the reference CLI host: `ocbm-host airplay`.
+A macOS app that puts the box into AirPlay-only mode (OCBM `MODE_AIRPLAY`) over USB and plays what comes
+back: it decrypts, decodes and shows the tunnelled screen stream, plays the audio streams, and shows the
+mode's state and counters. Wire format: `docs/ocbm/00_PROTOCOL.md` (AirPlay-only mode). Measured AirPlay
+protocol: `docs/ocbm/02_AIRPLAY_ONLY_MODE.md`. Reference CLI host: `ocbm-host airplay`.
 
 One window: SSID, passphrase, receiver name, channel, display (1920x1080@30, 3840x2160@60, 3840x2160@120;
 `AIRPLAY_REQ_DISPLAY`), "Allow HEVC" (`AIRPLAY_REQ_FLAGS` bit 0 = feature bit 42; off by default, and when
@@ -31,7 +31,7 @@ only watches for the device.
 |---|---|
 | `Sources/Core/` | Pure: request and box answers (`AirPlayModeWire`), lane reassembly (`SeamReader`), keys and decrypt (`AirPlayTunnel`), the opcode-1 codec record (`MirrorVideoConfig`: avcC, or hvc1 box with hvcC), rates / jitter / smooth-playback schedule (`VideoTiming`), events (`AirPlayEvents`), the CH_CTRL state machine (`AirPlayModeSession`) and its pipe wrapper (`AirPlayModeClient`), PCM playout policy (`AudioPlayoutQueue`) |
 | `Sources/Media/` | `MirrorVideoDecoder` (VTDecompressionSession, H.264 and HEVC), `FramePresenter` (show on decode, or paced), `AirPlayAudioPlayer` (AAC to AVAudioSourceNode), `MediaPipeline` |
-| `Sources/Session/` | `SessionController` and the status models; no views |
+| `Sources/Session/` | `SessionController`, `BoxLink` (where the pipe comes from: USB or the synthetic box) and the status models; no views |
 | `Sources/App/` | SwiftUI window, `USBBoxLink`, `VideoSurface` |
 | `Sources/Debug/` | Debug builds only: `TunnelFixture` (the sending side of the tunnel), `SyntheticBox`, `SyntheticLink` |
 | `tests/` | `run_tests.sh` + `main.swift` |
@@ -43,10 +43,11 @@ box log entries), `OCBM/OCBMAVDecrypt.swift` (the two ChaCha20-Poly1305 open fun
 `OCBM/OCBMClient.swift` for the `RawBulkTransport` protocol. The remaining shared files in `project.yml`
 are only what those need to compile.
 
-Not shared, and why: `OCBMClient` sends `CT_SUBSCRIBE`, which makes the box leave this mode;
-`VideoDecoder` sheds frames and waits for a requested keyframe, and AirPlay mirroring sends one IDR per
-session with no keyframe request; `AudioPlayer` drops audio beyond a short backlog, and type 103 arrives
-minutes ahead of real time.
+Not shared, and why:
+- `OCBMClient` sends `CT_SUBSCRIBE`, which makes the box leave this mode.
+- `VideoDecoder` sheds frames and waits for a requested keyframe; AirPlay mirroring sends one IDR per
+  session with no keyframe request.
+- `AudioPlayer` drops audio beyond a short backlog; type 103 arrives minutes ahead of real time.
 
 ## Behaviour worth knowing
 

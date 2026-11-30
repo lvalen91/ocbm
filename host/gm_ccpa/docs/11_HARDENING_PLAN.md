@@ -1,19 +1,21 @@
 # 11 — Hardening: status ledger and open work
 
-The ledger below is the single source of truth for what is LANDED, OPEN, DEFERRED or device-verified. It
+The ledger below is authoritative for what is LANDED, OPEN, DEFERRED or device-verified. It
 started from a 2026-08-09 code review (Appendix A) and covers the 2026-08-27/28 lifecycle work, the R6
 post-audit remediation, v5.8/v5.9 and the 2026-10-08 remediation. Everything after the ledger is reference
-and is subordinate to it. Evidence cells cite code by symbol; re-anchor by grep, not by line.
+and subordinate to it. Evidence cells cite code by symbol; re-anchor by grep, not by line.
 
 **Governing constraints**
-- **`crates/` and `box/` Rust is static.** (Owner, 2026-09-10.) It is proven on the box and in the macOS host and
-  this app is one of three consumers, so `gm_ccpa` adapts to it. Where the honest fix is upstream, record a
+- **`crates/` and `box/` Rust is static.** (Owner, 2026-09-10.) It is proven on the box and in the macOS host, and
+  this app is one of three consumers, so `gm_ccpa` adapts to it. Where the correct fix is upstream, record a
   follow-up and solve it in Kotlin or not at all (A11 landed Kotlin-only for this reason; the cheaper
   `speechMode` atomic + `nativeSpeechMode()` export was written down, not built). The one exception is `c39c9af`,
   which corrected four assertions inside `#[cfg(test)] mod tests` in `receiver`; no shipping binary differs.
 - The doc-05/06 proven flow is the regression oracle for every change.
 - Box rig state is reversible: track and restore the patched supervisor, `/etc/hostapd.conf` and
-  `/tmp/no_escalate` (tmpfs, clears on reboot) before any truck test.
+  `/tmp/no_escalate` (tmpfs, clears on reboot) before any truck test. A patched or hand-copied file is a manual,
+  owner-authorized bench change only; a box carrying one is an INCOMPLETE OCBM install and must not be distributed
+  until it is reinstalled whole with `tools/ocbm_install.sh` (stock firmware) or `tools/ocbm_overlay.sh` (baseline).
 - GM `CarplayService` coexistence is proven (2026-09-09: full A/V with GM's service live and untouched); still log
   its state every session.
 
@@ -42,14 +44,14 @@ address the phone dialled has not been checked.
 
 ### Mode B (`AppMode.BT_DIRECT`, experimental, landed 2026-11-29)
 
-Device-proven reaching a full live CarPlay session (video, audio, touch) against a real iPhone, with no CCPA box:
+Device-proven: a full live CarPlay session (video, audio, touch) against a real iPhone, with no CCPA box:
 `04` §1a, `14` §8-§9.
 
 | ID | What | State | Evidence | Device-verified |
 |---|---|---|---|---|
 | BTD-1 | The phone bonds directly to the radio's own Bluetooth adapter in Mode B (unlike Mode A, where only the CCPA is bonded), so AAOS's native BT/telephony backend can claim HFP/A2DP routing for it and pause/resume CarPlay media around Siri- or call-like audio-focus events. The fix is for the accessory to broadcast `gm.carplay.intent.action.disableBT` at that stack on `disableBluetooth`, per CINEMO's own behaviour (`docs/carplay/02_SESSION_LIFECYCLE.md` §3.1: recognise and log, do not tear down the BT iAP2 link) | **OPEN** | `bt/Iap2Driver.kt` (no `disableBluetooth` handling yet); `docs/carplay/02_SESSION_LIFECYCLE.md` §3.1 | No |
-| BTD-2 | `BtReconnectReceiver` auto-launches `MainActivity` on `ACTION_ACL_CONNECTED` for the one remembered CarPlay phone, so a reconnecting iPhone finds Mode B's iAP2 listeners already open. Whether the launch actually surfaces the app under this platform's background-activity-launch restrictions is unconfirmed | **UNVERIFIED** | `BtReconnectReceiver.kt` (own kdoc: "UNVERIFIED on the GM unit") | No |
-| BTD-3 | Riding GM's own production MFi path via a direct Binder call to `com.gm.carplay.service.BINDER` (`ICarPlayService.startAuth()`), instead of the bundled signer, was investigated: the platform's service lookup for that binder returns null at this app's privilege level. Not reachable; the bundled AuthV3 signer is the only currently viable Mode B MFi path | **DEFERRED**, not viable at this privilege level | investigated this session, 2026-11-29 (owner) | n/a |
+| BTD-2 | `BtReconnectReceiver` auto-launches `MainActivity` on `ACTION_ACL_CONNECTED` for the one remembered CarPlay phone, so a reconnecting iPhone finds Mode B's iAP2 listeners already open. Whether the launch surfaces the app under this platform's background-activity-launch restrictions is unconfirmed | **UNVERIFIED** | `BtReconnectReceiver.kt` (own kdoc: "UNVERIFIED on the GM unit") | No |
+| BTD-3 | Riding GM's own production MFi path via a direct Binder call to `com.gm.carplay.service.BINDER` (`ICarPlayService.startAuth()`), instead of the bundled signer, was investigated: the platform's service lookup for that binder returns null at this app's privilege level. Not reachable; the bundled AuthV3 signer is the only currently viable Mode B MFi path | **DEFERRED**, not viable at this privilege level | investigated 2026-11-29 (owner) | n/a |
 
 ### App/session lifecycle (R1-R2, 2026-08-09 and 2026-08-27/28 work)
 
@@ -217,11 +219,11 @@ Measured on hardware; firmware facts from the unit's `/vendor/etc/audio_policy_c
 | A6 | `VoiceRouter` dropped 17 % of Siri AUs (`keepAlive` double-feed filled the 400-640 ms buffer) | CLOSED by V1b | 249 AUs x 30 ms = 7.47 s vs sink life 7.22 s; all 42 drops were the full-buffer branch | Defect confirmed on hardware |
 | A7 | Energy-gated duck pumped on a paused track; `sweepIdle` released sinks before un-ducking | CLOSED by V1b/V3 | `setVolume` edges landed on a track paused 22:55:39-52 | Defect confirmed |
 | A8 | `AacPlayer` media buffer was rate-blind and smaller than one delivery pause (85-160 ms vs ~200 ms); `feed` also counted discarded-while-paused output as played (~240 frames over-count) | **IMPLEMENTED** (in the committed tree) | `TRACK_BUFFER_MS = 750L` with a `maxOf(minBuf * 2, ...)` floor; `feed` classifies PLAYED / DISCARDED_PAUSED / NO_TRACK / NO_PCM. Target `0 underruns` after the counter fix, first-audio latency reported as the cost | No: 6 underruns in 843 frames is the pre-fix baseline |
-| A9 | Build voice sinks at 48 kHz stereo | **CLOSED, refuted** | An `AudioTrack`'s declared format is the format of the bytes written; the only rate knob is AudioFlinger's resampler, which a 16 k track already uses; `getMinBufferSize` already scales by the output-thread rate ratio (`AudioTrack::getMinFrameCount`). Cost of status quo: <1 % of an Atom core. Real win was `TRACK_BUFFER_MIN_MS` (A10) | n/a |
+| A9 | Build voice sinks at 48 kHz stereo | **CLOSED, refuted** | An `AudioTrack`'s declared format is the format of the bytes written; the only rate knob is AudioFlinger's resampler, which a 16 k track already uses; `getMinBufferSize` already scales by the output-thread rate ratio (`AudioTrack::getMinFrameCount`). Cost of status quo: <1 % of an Atom core. The effective fix was `TRACK_BUFFER_MIN_MS` (A10) | n/a |
 | A10 | Siri's first word delayed by the 400 ms track pre-fill | CLOSED by V1b (pre-fill floor removed with the keep-alive design) | instrumentation `[voice] siri: FIRST AUDIO OUT +Nms after configure` | Not measured |
 | A11 | Voice state inferred from int16 peaks and quiet timers while iOS sends explicit `modesChanged` on the control channel (`appStates[]{appStateID, entity, speechMode}`; `speechMode -1 -> {0..3}` is exactly -10 B; `appStateID 1` is Speech) | Trigger half closed by V1b/V3; decode landed in Kotlin only | `CarPlayActivity.onModesChanged`, `av/ModesChanged.kt`; `docs/ops/captures/2026-07-24_carplay_cmd_capture.bin` (35 frames). 6-for-6 / 14-for-14 bracket in the 2026-09-09 capture: iOS signalled Siri 317 ms before our gate opened and its end 3.27 s before our inference. `emit_command_plist` `try_lock`s and may drop the plist, so an energy fallback is mandatory. `duckAudio` now drives the duck (V3); `playbackStatus` is deliberately not wired into `AacPlayer` (stale "playing" would pin a dead track active) | Parse verified by running `BPlist.parse` over the stored capture |
 
-Verification rule: a green build is evidence of nothing; each audio row needs a named log line or measured
+Verification rule: a green build is not evidence; each audio row needs a named log line or measured
 number off the truck before leaving OPEN.
 
 ### Found by the 2026-09-09 capture (N17-N25)
@@ -252,18 +254,19 @@ number off the truck before leaving OPEN.
 
 | ID | What | State | Evidence | Device-verified |
 |---|---|---|---|---|
-| Radio seam | `radio_hal.sh`/`radio_detect.sh` missing from the deployed supervisor: no BT bring-up, no error | **LANDED 2026-08-28** | `docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5; `check_supervisor_deps()` in `tools/ocbm_push.sh` | **Yes**: `hci0 UP RUNNING` from cold boot |
+| Radio seam | `radio_hal.sh`/`radio_detect.sh` missing from the deployed supervisor: no BT bring-up, no error (incomplete install — predates Rule #1; not a supported configuration) | **LANDED 2026-08-28** | `docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5. The 2026-08-28 guard was `check_supervisor_deps()` in `tools/ocbm_push.sh`, a removed subset tool; the seam is now part of `baseline/common/shared/ocbm-set`, which every installer installs whole | **Yes**: `hci0 UP RUNNING` from cold boot |
 | N3 | `pgrep -x`/`pkill -x ocbmd` (was `-f`, matched the respawn wrapper) | LANDED | `restart_ocbmd_daemon()` in `tools/session_supervisor.sh` | Unverified |
 | N4 | Reboot budget write-verified after `sync`, fails closed | LANDED | `FAIL CLOSED (audit N4)` block in `escalate()`, `session_supervisor.sh` | Unverified |
 | 3.3 | `/tmp/bt_phase` un-latched on exit/teardown/start | LANDED | `rm -f /tmp/bt_phase` in `wireless_down()` | Unverified |
 | 5.7 | BT SYN resend capped | LANDED | `SYN_RESEND_MAX = 9` in `crates/vendor/wireless/src/bt_driver.rs` | Unverified |
 | 3.4/3.5 | Split HOST_GONE emission; `F_REPLAY` bit2 semantics | 3.5 **LANDED**; 3.4 **UNVERIFIED** (half) | `F_REPLAY` (bit2, `crates/ocbm-proto/src/lib.rs`) is set in `mirror_flags` (`box/ocbmd/src/main.rs`) on every state-mirror replay and consumed in `OcbmClient.dispatch`. `SEV_HOST_GONE` is emitted from several ocbmd sites (unsubscribed-heartbeat answer, host-gone teardown); whether the split matches the audit's intent was not re-derived | No |
-| R6.5 | TTL-gated deploy trial / dead-man before flashing a daemon | Standing procedure, not a row | — | — |
+| R6.5 | TTL-gated deploy trial / dead-man before flashing an OCBM install (always the complete set) | Standing procedure, not a row | — | — |
 | R6.6.27-28 | Rotate AP passphrase; rotate `edSeed`/setup-code fallback | **OPEN** | The `srp.rs` `b"3939"` hits are all inside `#[cfg(test)]`, not a runtime credential. The box-side setup code is the literal `b"3939"` in `run_pairing_server` (`box/carplayd/src/main.rs`); the edSeed fallback is `ED_SEED_FALLBACK` in the same file. `edSeed` rotation: T6.5 | No |
-| R6.6.29 | Scrub tracked credential files; widen `RE_WPA` | scrub **OPEN**; widen **LANDED 2026-10-08** | `boards/rpi4-aaos/evidence/hostapd_5g.conf` still tracked, no box-side `RE_WPA`. The app-side `RE_WPA` (`logging/Redactor.kt`, E-F3) is export redaction, not coverage for the box-side scrub | No |
+| R6.6.29 | Scrub tracked credential files; widen `RE_WPA` | scrub **CLOSED, owner-accepted**; widen **LANDED 2026-10-08** | `boards/rpi4-aaos/evidence/hostapd_5g.conf` stays tracked: its `wpa_passphrase` is a bench placeholder, accepted by the owner with no rotation or history scrub (`docs/ops/04_OPEN_ITEMS.md` "Settled"). No box-side `RE_WPA`; the app-side `RE_WPA` (`logging/Redactor.kt`, E-F3) is export redaction | n/a |
 
-R6.6.27-29 are real, unremediated exposures in the box side. This doc does not fix them. Do not print the actual
-passphrase or seed into any doc; use a placeholder and rotate before any further sharing of that repo.
+> [!WARNING]
+> R6.6.27-28 are unremediated exposures on the box side; this doc does not fix them. Never print the actual
+> passphrase or seed into any doc; use a placeholder, and rotate before any further sharing of that repo.
 
 ---
 
@@ -302,10 +305,15 @@ the `-16720` desync class (dual-path assert, never delete the old path in the sa
 
 ## R6.10: box BT regression, 2026-08-27 (resolved 2026-08-28)
 
-A `session_supervisor.sh` deploy without `radio_hal.sh`/`radio_detect.sh` left the box at `BOX_HEALTH 0x50`
-(`HCI_PRESENT` clear, no Bluetooth) while OCBM claim/HELLO/MFi/SUBSCRIBE all succeeded. Read `CT_BOX_HEALTH` bit 0
-first (`00_HANDOFF.md` §7). `tools/ocbm_push.sh` warns on a supervisor push missing the radio seam
-(`check_supervisor_deps()`). Standing rule: never overwrite a box file without saving the original first.
+A `session_supervisor.sh` deploy without `radio_hal.sh`/`radio_detect.sh` (incomplete install — predates Rule #1; not
+a supported configuration) left the box at `BOX_HEALTH 0x50` (`HCI_PRESENT` clear, no Bluetooth) while OCBM
+claim/HELLO/MFi/SUBSCRIBE all succeeded. Read `CT_BOX_HEALTH` bit 0 first (`00_HANDOFF.md` §7). The fix at the time,
+a radio-seam check in `tools/ocbm_push.sh`, went with that removed subset tool; the cure is structural: OCBM is
+installed and updated only as the complete set (`baseline/common/shared/ocbm-set`, `tools/ocbm_install.sh` or
+`tools/ocbm_overlay.sh`), so the
+seam cannot be left behind. A single-file push (`tools/box_deploy.sh`, `tools/uart_push.sh`) is a manual,
+owner-authorized development step, never an install or update; a box carrying hand-copied parts is INCOMPLETE and must
+not be distributed. Standing rule: never overwrite a box file without saving the original first.
 Incident account: `docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5.
 
 ---
@@ -324,8 +332,8 @@ were lifecycle, failure surfacing and build reproducibility.
 **Language/architecture verdict (settled).** Keep the Kotlin shell + JNI'd Rust core (keep-and-refine 4.08 vs all-Rust
 3.28 vs all-Kotlin 3.18, three independent lenses). All-Kotlin is dominated by the cost of re-proving ~19k loc of
 iPhone-validated protocol behaviour on a truck where logcat is the only debug channel; all-Rust fights Java-only
-framework APIs (`MediaCodec`/`AudioTrack`/`NsdManager`/`UsbManager`; NsdManager was empirically the only thing that
-entered iOS's endpoint index).
+framework APIs (`MediaCodec`/`AudioTrack`/`NsdManager`/`UsbManager`; NsdManager was the only mechanism observed to
+enter iOS's endpoint index).
 
 **Why Rust must eventually own the control listener (M7, deferred).** `receiver/src/session.rs` binds every data-plane
 socket itself; only the control connection is external, via `receiver::net::serve_connection<T: Read+Write>`. A
@@ -346,7 +354,9 @@ consumer through the client made the correlation bug live rather than latent.
 2. Box identity derives from the Wi-Fi interface MAC first, then SoC OTP serial, then `/proc/cpuinfo` `Serial`, then
    the fixed `box-fallback` id (`crates/vendor/wireless/src/box_identity.rs`). A box that reads none of them falls back
    to one shared identity: harmless with one adapter, wrong with two.
-3. Restore test inhibits before shipping: `/tmp/no_escalate`, patched `session_supervisor.sh`, `/etc/hostapd.conf`
+3. Restore test inhibits before shipping: `/tmp/no_escalate`, patched `session_supervisor.sh` (restored by
+   reinstalling the complete set with `tools/ocbm_install.sh` or `tools/ocbm_overlay.sh`, not by copying one file
+   back), `/etc/hostapd.conf`
    (from `.stock`).
 
 **Risks that outlived the plan**

@@ -36,6 +36,11 @@
 #    vendor accessory leaves the host holding the old configuration: the box reports
 #    CONNECTED (VBUS) but never CONFIGURED, and nothing appears in `ioreg`/`lsusb`.
 #
+# ============================== WHAT IT INSTALLS =======================================
+# The OCBM set, complete, every time: every line of baseline/common/shared/ocbm-set (the one list every OCBM
+# installer reads), plus this layout's boot glue (ocbm_boot.sh, run_ocbmd.sh, run_supervisor.sh). There is no
+# option that installs less. Leaving a part off a unit is a manual change the owner makes on that unit.
+#
 # ============================== USAGE ==================================================
 #   tools/ocbm_install.sh preflight
 #   tools/ocbm_install.sh all              # place → verify → reboot → trial → ask
@@ -45,9 +50,6 @@
 #
 # Options:
 #   --host IP     adapter address (default 192.168.50.2 — .100 is usually YOUR lease)
-#   --full        also install the projection stack (iap2d, carplayd,
-#                 btd, session_supervisor.sh, projection_up.sh). Default is the
-#                 minimal set: ocbmd + ocbm_boot.sh, which is all CONSOLE/FILE management needs
 #   --ttl N       trial dead-man timeout in seconds (default 600)
 #   --run-dir DIR where reports land
 #   --yes         skip prompts (the finalize prompt included — think first)
@@ -59,7 +61,6 @@ ARM="$REPO/target/armv7-unknown-linux-musleabihf/release"
 OCBM_HOST="$REPO/target/release/ocbm-host"
 
 BOX="192.168.50.2"
-FULL=0
 TTL=600
 RUN_DIR=""
 ASSUME_YES=0
@@ -68,7 +69,6 @@ PHASES=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --host) BOX="$2"; shift 2 ;;
-    --full) FULL=1; shift ;;
     --ttl) TTL="$2"; shift 2 ;;
     --run-dir) RUN_DIR="$2"; shift 2 ;;
     --yes|-y) ASSUME_YES=1; shift ;;
@@ -90,10 +90,11 @@ die()  { printf '[ocbm] ABORT: %s\n' "$*" >&2; exit 1; }
 # The box runs dropbear 2020.81 on ncm0 — modern enough that stock OpenSSH negotiates
 # curve25519/rsa-sha2-256 with no legacy overrides at all. Root's password is blank, which
 # sshpass supplies. SSH is preferred over the busybox telnetd shell for the obvious reasons
-# (real exit status, no pty echo parsing) and one non-obvious one: it makes file transfer a
-# single `cat` redirect that either succeeds or fails, instead of a `nc` race.
+# (real exit status, no pty echo parsing) and one non-obvious one: file transfer is a single
+# scp (or `cat` redirect) that either succeeds or fails, instead of a `nc` race.
 #
-# The box has NO scp/sftp-server, so `ssh box 'cat > file'` is the transfer, not scp.
+# The box has no `scp` binary but does have /usr/libexec/sftp-server, so push_file() uses
+# modern (SFTP-mode) scp and falls back to `ssh box 'cat > file'` only when scp fails.
 # --------------------------------------------------------------------------------------
 SSH_OPTS=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR
           -o ConnectTimeout=8 -o ServerAliveInterval=5 -o ServerAliveCountMax=3)
@@ -144,46 +145,31 @@ wait_ncm() {  # wait for the NCM control channel to answer
   return 1
 }
 
-# The file set. Minimal by default: ocbm_boot.sh skips session_supervisor.sh when it is not
-# executable, so the projection stack is genuinely optional and CONSOLE/FILE work without it.
+# The file set: this layout's boot glue, then the whole OCBM set (baseline/common/shared/ocbm-set), nothing less.
+# Stock layout: programs in /usr/sbin, except iap_role_switch in /usr/bin (projection_up.sh calls it by bare name and
+# docs/ops/01_RECOVERY.md puts it there); scripts in /script.
+OCBM_SET="$REPO/baseline/common/shared/ocbm-set"
 manifest() {
-  echo "$ARM/ocbmd|/usr/sbin/ocbmd|755"
   echo "$REPO/boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh|/script/ocbm_boot.sh|755"
   echo "$REPO/tools/run_ocbmd.sh|/script/run_ocbmd.sh|755"
-  if [ "$FULL" = 1 ]; then
-    # The radio seam MUST ship with session_supervisor.sh, because the supervisor's four radio
-    # call sites now resolve through it. A box that gets the supervisor without these has no
-    # radio bring-up at all - and on a BT-only bridge deployment (wifi_ap:false, e.g. the GM
-    # head-unit app, where the adapter IS the Bluetooth radio and the MFi coprocessor) that is a
-    # total failure, not a degraded one. The baseline installs these too; shipping them here
-    # covers a box converted before the seam existed.
-    echo "$REPO/boards/ccpa-imx6ul/rootfs/script/radio_detect.sh|/script/radio_detect.sh|755"
-    echo "$REPO/boards/ccpa-imx6ul/rootfs/script/radio_hal.sh|/script/radio_hal.sh|755"
-    echo "$REPO/boards/ccpa-imx6ul/rootfs/script/radio_ap_up.sh|/script/radio_ap_up.sh|755"
-    echo "$ARM/iap2d|/usr/sbin/iap2d|755"
-    echo "$ARM/carplayd|/usr/sbin/carplayd|755"
-    echo "$ARM/btd|/usr/sbin/btd|755"
-    echo "$ARM/aa-bridge|/usr/sbin/aa-bridge|755"  # Android Auto byte pump: AOAP over USB (arm_aa) AND, with --wireless, the SoftAP TCP endpoint the BT bootstrap advertises (arm_aa_wireless)
-    # WIRED CARPLAY CANNOT START WITHOUT THIS. projection_up.sh calls `iap_role_switch` by bare
-    # name (PATH), and docs/ops/01_RECOVERY.md puts it in /usr/bin. Absent, the 0x51 host-role switch never runs, so
-    # the iPhone stays a USB device, the phone-facing iAP2 gadget never binds to a host, and iap2d
-    # dies at `detect write failed` — which reads on the bench like a phone/cable/lock problem and
-    # cost a bench session on 2026-08-27 before the box log named it ("iap_role_switch: not found").
-    # The supervisor then counts each attempt as a projection failure and climbs the escalation
-    # ladder, so a missing 20 KB binary ends at a self-reboot.
-    echo "$REPO/boards/ccpa-imx6ul/tools/iap_role_switch.armv7|/usr/bin/iap_role_switch|755"
-    echo "$REPO/tools/session_supervisor.sh|/script/session_supervisor.sh|755"
-    echo "$REPO/tools/projection_up.sh|/script/projection_up.sh|755"
-    echo "$REPO/tools/phone_reset.sh|/script/phone_reset.sh|755"
-    echo "$REPO/tools/run_supervisor.sh|/script/run_supervisor.sh|755"
-  fi
+  echo "$REPO/tools/run_supervisor.sh|/script/run_supervisor.sh|755"
+  local kind name src dest
+  [ -f "$OCBM_SET" ] || die "missing $OCBM_SET"
+  while read -r kind name src; do
+    case $kind in
+      bin) dest=/usr/sbin/$name; [ "$name" = iap_role_switch ] && dest=/usr/bin/$name ;;
+      script) dest=/script/$name ;;
+      ''|'#'*) continue ;;
+      *) die "ocbm-set: unknown kind '$kind'" ;;
+    esac
+    echo "$REPO/$src|$dest|755"
+  done < "$OCBM_SET"
 }
 
 # --------------------------------------------------------------------------------------
-# Transfer over the NCM link with `nc`: the box opens a TCP connection back to this host and
-# writes the file straight to disk. Base64 through the telnet shell would be ~300 round trips
-# for a 440 KB binary. Note busybox `nc` does not always exit on EOF, so the box side is
-# detached and completion is judged by md5, not by the command returning.
+# Transfer over the NCM link. Over SSH: scp, falling back to a `cat` redirect. Over telnet:
+# `boxsh.py put` (base64 through the shell; slow, the rescue path). Each file lands as
+# `<remote>.new`, is checked by md5 against the host copy, and only then is moved into place.
 # --------------------------------------------------------------------------------------
 push_file() {  # $1 local  $2 remote  $3 mode
   local local_f="$1" remote="$2" mode="$3" want got
@@ -494,7 +480,7 @@ echo FINALIZE_ARMED' | tee "$RUN_DIR/finalize_arm.txt"
       say "OCBM answered — confirming the trial so the box stops its revert timer"
       ( printf 'rm -f /script/ocbm_trial; echo CONFIRMED\r'; sleep 3 ) | "$OCBM_HOST" console 2>&1 | tail -5
       say "OCBM is now the boot default."
-      say "Management: '$OCBM_HOST console' (root shell), '$OCBM_HOST push <local> <remote>'."
+      say "Management: '$OCBM_HOST console' (root shell). Updates: rerun this installer (complete set only; Rule #1)."
       say "To go back: 'tools/ocbm_install.sh revert' while OCBM is up."
       return 0
     fi

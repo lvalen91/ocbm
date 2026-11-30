@@ -1,5 +1,8 @@
 # Device state snapshot — captured 2026-08-16 before shutdown
 # Pi 4 / RaspberryVanillaAOSP16-20260413-rpi4_car.img
+# NOTE: the "accessory stack" and "deployed binaries" below are a hand-copied subset of OCBM
+# parts (incomplete install — predates Rule #1; not a supported configuration). Recorded as
+# evidence only; such a unit is INCOMPLETE and must not be distributed.
 
 ## kernel
 Linux localhost 6.12.73-g8af794a959ec-v8 #1 SMP PREEMPT Thu Feb 19 17:32:04 UTC 2026 aarch64 Toybox

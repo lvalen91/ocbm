@@ -55,7 +55,12 @@ touch /tmp/UDiskPassThroughMode
   OCBMD=$!
   # Session supervisor: idle-waits on host presence; a host-app SUBSCRIBE drives projection + ARM
   # (docs/carplay/02_SESSION_LIFECYCLE.md). Backgrounded, so it can never block boot. Box stays IDLE (phone unswitched) until a host.
-  [ -x /script/session_supervisor.sh ] && setsid /script/session_supervisor.sh >> /tmp/box.log 2>&1 &
+  if [ -x /script/session_supervisor.sh ]; then
+    setsid /script/session_supervisor.sh >> /tmp/box.log 2>&1 &
+  else
+    # Part of the OCBM set: missing means this unit is not a complete install (reinstall with tools/ocbm_install.sh).
+    echo "[ocbm-boot] ERROR: /script/session_supervisor.sh missing — not the complete OCBM set" >> /tmp/box.log
+  fi
   echo "[ocbm-boot] armed functions=$(cat $A/functions) class=$(cat $A/bDeviceClass) pid=$(cat $A/idProduct) state=$(cat $A/state) acc=$([ -e /dev/usb_accessory ] && echo yes) ocbmd=$OCBMD sup=$(pgrep -f session_supervisor)" >> "$L"
   echo "[ocbm-boot] armed functions=$(cat $A/functions) class=$(cat $A/bDeviceClass) pid=$(cat $A/idProduct) state=$(cat $A/state) acc=$([ -e /dev/usb_accessory ] && echo yes) ocbmd=$OCBMD sup=$(pgrep -f session_supervisor)" >> /tmp/box.log
 

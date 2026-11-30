@@ -1425,7 +1425,7 @@ struct CCPAInfo: Codable, Equatable {
     /// The OCBM bundle the box runs (added 2026-11-11); `nil` from a box that predates it.
     let bundle: BundleInfo?
 
-    /// `MGMT_INFO`'s `bundle` object: `{commit, dirty, profile, built, content_id, state}`. Decoding it
+    /// `MGMT_INFO`'s `bundle` object: `{commit, dirty, built, content_id, state}`. Decoding it
     /// NEVER throws: this object is diagnostics, and one missing or mistyped member must not cost the
     /// whole adapter snapshot (the enclosing `CCPAInfo` decode fails as a unit). A missing string is "",
     /// a `content_id` that is not exactly 64 hex digits is "" (the box's own spelling of "none"), and
@@ -1433,18 +1433,16 @@ struct CCPAInfo: Codable, Equatable {
     struct BundleInfo: Codable, Equatable {
         let commit: String
         let dirty: Bool?
-        let profile: String
         let built: String
         /// 64 lowercase hex digits, or "".
         let content_id: String
         /// The state NAME (`OCBM.bundleStateName`); "" when the box sent none.
         let state: String
 
-        init(commit: String = "", dirty: Bool? = nil, profile: String = "", built: String = "",
+        init(commit: String = "", dirty: Bool? = nil, built: String = "",
              content_id: String = "", state: String = "") {
             self.commit = commit
             self.dirty = dirty
-            self.profile = profile
             self.built = built
             self.content_id = Self.normalizedContentID(content_id)
             self.state = state
@@ -1455,7 +1453,6 @@ struct CCPAInfo: Codable, Equatable {
             func str(_ key: CodingKeys) -> String { (try? c?.decodeIfPresent(String.self, forKey: key)) ?? "" }
             commit = str(.commit)
             dirty = try? c?.decodeIfPresent(Bool.self, forKey: .dirty)
-            profile = str(.profile)
             built = str(.built)
             content_id = Self.normalizedContentID(str(.content_id))
             state = str(.state)
@@ -1482,7 +1479,7 @@ struct CCPAInfo: Codable, Equatable {
 
 /// What the UI shows for the box's OCBM bundle: ONE answer built from the two places the box reports it,
 /// the CT_HELLO_ACK tail (`BoxBundleIdentity`: id + state, once per connect) and `MGMT_INFO`
-/// (`CCPAInfo.BundleInfo`: the same plus commit/dirty/profile/built, on every Refresh). Pure, so the
+/// (`CCPAInfo.BundleInfo`: the same plus commit/dirty/built, on every Refresh). Pure, so the
 /// rules below are pinned by tests/main.swift rather than by a view.
 struct BoxBundleSummary: Equatable {
     enum State: Equatable {
@@ -1564,7 +1561,6 @@ struct BoxBundleSummary: Equatable {
     let commit: String
     /// `nil` = not reported. `true` = built from a tree with uncommitted changes.
     let dirty: Bool?
-    let profile: String
     let built: String
 
     /// The 12-hex-digit short id `ocbm-host` prints, or "—" when there is none.
@@ -1584,27 +1580,25 @@ struct BoxBundleSummary: Equatable {
         }
     }
 
-    init(contentID: String, state: State, commit: String = "", dirty: Bool? = nil, profile: String = "",
-         built: String = "") {
+    init(contentID: String, state: State, commit: String = "", dirty: Bool? = nil, built: String = "") {
         self.contentID = contentID
         self.state = state
         self.commit = commit
         self.dirty = dirty
-        self.profile = profile
         self.built = built
     }
 
     /// - `infoIsNewer`: the `MGMT_INFO` snapshot was received AFTER the HELLO_ACK. The box re-reads its
     ///   bundle files for both, so the later report is the truer one and wins outright.
     /// - Otherwise the ACK (this connect's own report) supplies id and state, and the snapshot's
-    ///   commit/dirty/profile/built are attached ONLY when its `content_id` is this same, non-empty id.
+    ///   commit/dirty/built are attached ONLY when its `content_id` is this same, non-empty id.
     ///   The snapshot outlives a session (it is kept, marked stale, across a reconnect), so after a
     ///   re-flash it still names the PREVIOUS bundle: printing its commit beside the new id would label
     ///   one build with another's provenance, which is the exact mistake this identity exists to prevent.
     static func merge(ack: BoxBundleIdentity?, info: CCPAInfo.BundleInfo?, infoIsNewer: Bool) -> BoxBundleSummary? {
         func from(_ i: CCPAInfo.BundleInfo) -> BoxBundleSummary {
             BoxBundleSummary(contentID: i.content_id, state: State(name: i.state), commit: i.commit,
-                             dirty: i.dirty, profile: i.profile, built: i.built)
+                             dirty: i.dirty, built: i.built)
         }
         switch (ack, info) {
         case (nil, nil):
@@ -1620,7 +1614,7 @@ struct BoxBundleSummary: Equatable {
                 return BoxBundleSummary(contentID: id, state: State(wire: a.state))
             }
             return BoxBundleSummary(contentID: id, state: State(wire: a.state), commit: i.commit,
-                                    dirty: i.dirty, profile: i.profile, built: i.built)
+                                    dirty: i.dirty, built: i.built)
         }
     }
 }

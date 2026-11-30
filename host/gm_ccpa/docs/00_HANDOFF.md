@@ -7,7 +7,7 @@ other description of it. Project root: `ocbm/host/gm_ccpa`.
 Reading order: `04` (what the system is) -> `05_SESSION_FLOW.md` (wire ordering; read §8 before touching
 protocol code) -> `01_FINDINGS.md` (what is proven) -> `06_BRINGUP_RUNBOOK.md` (build, install, grant, run)
 -> `11_HARDENING_PLAN.md` (status ledger; work queue) -> `12_OBSERVED_FLOW.md` (what the stack does, phase by
-phase) -> `13_AUDIO_ROUTING.md` (audio design and status) -> `14_GM_BT_OPEN_TEST.md` (separate open test).
+phase) -> `13_AUDIO_ROUTING.md` (audio design and status) -> `14_GM_BT_OPEN_TEST.md` (GM-radio Bluetooth work behind Mode B; its open items).
 Authority on conflict: 04, then 05, then 12, then 11.
 
 ## 1. What this is
@@ -15,12 +15,13 @@ Authority on conflict: 04, then 05, then 12, then 11.
 A wireless-only CarPlay receiver running as an unprivileged app on a GM Info 3.7 head unit (`gminfo37`,
 Android 12 / API 32, x86_64; installed package `android.car.usb.handler`, classes `zeno.gmccpa.*`). The iPhone
 streams CarPlay to the app over the vehicle's own 5 GHz hotspot. In the default connection mode (`AppMode.OCBM`),
-a Carlinkit CPC200-CCPA on USB, speaking OCBM, supplies only the Bluetooth radio and the MFi coprocessor (an
-opt-in AuthV3 test signer on the adapter can replace the coprocessor as MFi source; README, "Adapter MFi source";
-proven only through emulator pairing). A second, experimental connection mode (`AppMode.BT_DIRECT`, picker-selectable)
-needs no CCPA at all: the app drives the radio's own Bluetooth and does MFi itself with a bundled native signer;
-device-proven reaching a full CarPlay session against a real iPhone, with current limitations tracked as `BTD-1`
-through `BTD-3` in `11`. Three-link diagram and the per-phase flow: `04` §1-§3, §1a for the two modes.
+a Carlinkit CPC200-CCPA on USB, speaking OCBM, supplies only the Bluetooth radio and the MFi coprocessor. The app
+uses only these parts; the box still carries the complete OCBM set, as every OCBM install does. An opt-in AuthV3
+test signer on the adapter can replace the coprocessor as MFi source (README, "Adapter MFi source"); this is
+proven only through emulator pairing. A second, experimental connection mode (`AppMode.BT_DIRECT`, picker-selectable)
+needs no CCPA: the app drives the radio's own Bluetooth and does MFi itself with a bundled native signer.
+It is device-proven to reach a full CarPlay session against a real iPhone; current limitations are tracked as
+`BTD-1` through `BTD-3` in `11`. Three-link diagram and the per-phase flow: `04` §1-§3, §1a for the two modes.
 Rust core via JNI over the in-tree `crates/vendor/*` (`04` §6).
 
 ## 2. Code state
@@ -58,7 +59,7 @@ correctly. Not working: the steering-wheel Voice button -> Siri (GM/Google answe
 
 ## 5. Open items and next actions
 
-**Most important:** the daily-use failure after the Wi-Fi handoff (`12`, "OPEN"; `11`, row OPEN-1). No logs yet.
+**Priority:** the daily-use failure after the Wi-Fi handoff (`12`, "OPEN"; `11`, row OPEN-1). No logs yet.
 
 Next actions, in order:
 
@@ -70,12 +71,12 @@ Next actions, in order:
 Open ledger rows (detail in `11`): T2.2 (session ownership into the service), T5.1 (env config -> `nativeInit`),
 T0.1 (unpinned `crates/vendor`), N6 (CORE lock across the JNI upcall), HEVC reader/decoder split, M7 (deferred),
 B-F2 (partial), N14/N15 (Kotlin-path gaps against the reference), R6.6.27-29 (box-side credential
-rotation/scrub), BP-1..BP-4 (found 2026-10-08 evening), N25 (READ_LOGS cause).
+rotation/scrub), BP-1..BP-4 (found 2026-10-08 evening), N25 (READ_LOGS cause), BTD-1/BTD-2 (Mode B).
 
-Open test handoff, partially answered by live bench testing: CarPlay discovery and iAP2 over the GM radio's own
-Bluetooth, with the CCPA as MFi source only ([`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md)). The platform
-mechanics (SDP/RFCOMM both directions, pairing, native-stack passivity, Wi-Fi SoftAP) are now BENCH-confirmed on the
-Y175; everything needing a real iPhone (P2 onward) is still untested. It does not change the design in `04`.
+Open test handoff, answered and shipped as Mode B (`AppMode.BT_DIRECT`): CarPlay discovery, iAP2 and MFi over the
+GM radio's own Bluetooth ([`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md)). The platform mechanics are
+BENCH-confirmed on the Y175, and Mode B is device-proven against a real iPhone (P1-P5). Still open (`14` §9): P2's
+remaining half (whether a real iPhone offers "Use CarPlay" unprompted) and P6 (reconnect reliability).
 
 Unexplained: the radio cold-restart at 04:48:50 during rc2 testing and a ~13 min adb transport dropout with no
 reboot on `6c95684`; the first may have been the same kind of event (unconfirmed). Cause unknown, no kernel/USB
@@ -93,8 +94,9 @@ lines found.
   `evidence/` and for the pre-merge commit hashes (they do not resolve in `ocbm`). Do not delete that checkout.
 - No commit unless asked; one branch (`main`); docs corrected in place; at most 10 docs in `docs/`
   (`tools/test.sh`, `DOC_MAX=10`; currently 9). Raw session captures go in `evidence/`, never `docs/`.
-- The debloat script uninstalls `com.android.vending` per-user; the `-i com.android.vending` install source still
-  gives in-motion display without the Play Store (owner, 2026-11-29; `01_FINDINGS.md` §4).
+- The debloat script uninstalls `com.android.vending` per-user. In-motion display (distraction optimization)
+  depends only on the install source (`adb install -i com.android.vending`), not on the Play Store being present
+  (owner, 2026-11-29; `01_FINDINGS.md` §4).
 - The truck is the owner's daily driver: keep changes reversible; confirm before anything destructive.
 
 ## 7. Gotchas
@@ -103,7 +105,9 @@ lines found.
   (`HotspotPrefs.kt`); `--es ssid/pass` apply to one scripted run and are not saved. Docs never print them.
 - `CT_BOX_HEALTH` bit 0 (`BH_HCI_PRESENT`) is the first read when Bluetooth does nothing: a healthy OCBM link,
   a proven MFi relay and `CT_SUBSCRIBE` can all succeed while `hci0` never exists (`12` Phase 3,
-  `docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5). `tools/ocbm_push.sh` is not an install; use `ocbm_install.sh --full`.
+  `docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5). The install/update paths are `tools/ocbm_install.sh` (stock
+  firmware) and `tools/ocbm_overlay.sh` (baseline image); both always install the complete OCBM set (the subset
+  tool `tools/ocbm_push.sh` was removed).
 - Box logs reach the app over OCBM `CH_LOG` (logcat `[box:<source>]`); `wlan.log`, `wlan_off.log`,
   `supervisor.log` and `ocbm_boot.log` are pulled once over `CH_FILE` at session end. UART is for recovery and
   flashing only.
@@ -115,12 +119,13 @@ lines found.
   silent", so a missed re-arm is invisible.
 - `/tmp/no_escalate` is tmpfs and clears on box reboot, which re-arms the reboot ladder: re-assert every session.
   Other box-side rig state (patched `/script/session_supervisor.sh`, `/etc/hostapd.conf` rewritten from vehicle
-  credentials): restore with `git checkout tools/session_supervisor.sh` then `tools/uart_push.sh` (both under
-  the repo-root `tools/`), and `cp /etc/hostapd.conf.stock /etc/hostapd.conf`.
+  credentials): restore with `git checkout tools/session_supervisor.sh`, then reinstall the complete set with the
+  repo-root `tools/ocbm_install.sh` (the set's `session_supervisor.sh` line is sourced from that file), and
+  `cp /etc/hostapd.conf.stock /etc/hostapd.conf`. `tools/uart_push.sh` is a manual single-file transfer tool, used
+  only with the owner's direct authorization; a unit with hand-copied parts is an INCOMPLETE install and must not be
+  distributed.
 - USB endpoints on the CCPA (`0x1314:0x2D00`, interface class 0xFF, subclass 0xF0) are bulk IN `0x81` / OUT `0x01`.
-- In-motion display works (owner, 2026-11-29). Distraction optimization depends only on the install source
-  (`adb install -i com.android.vending`), not on the Play Store being present.
-- Logcat boots effectively dead: `setprop persist.log.tag V` and `logcat -G 16M` before concluding anything from
+- Logcat is effectively off after boot: `setprop persist.log.tag V` and `logcat -G 16M` before concluding anything from
   silence (`06` §7).
 - Bluetooth is the single point of failure (no cable fallback): a BT drop mid-session is total loss while the
   phone is still on the hotspot. BT bring-up history: `docs/wireless/01_BT_AND_RADIO.md`.
@@ -136,7 +141,7 @@ lines found.
 - `zeno.carlink` on the unit is a separate, unrelated app (`carlink_native_personal`).
 - `uart_cmd.sh`: `scratchpad/uart_cmd.sh OUTFILE SECONDS 'command'` (git-ignored, workstation-local; a fresh clone
   has only `host/uart_cmd.sh`, which has the incompatible signature `"shell command" [read_seconds]` and fails
-  confusingly against these examples). One or two short commands per call; long compounds get garbled.
+  against these examples). One or two short commands per call; long compounds get garbled.
 - Package/activity names: `am`/`appops`/`pm grant`/`force-stop`/`uninstall`/`dumpsys package` take
   `android.car.usb.handler`; activity components are `android.car.usb.handler/zeno.gmccpa.<Class>` (e.g.
   `MainActivity.kt` KDoc `am start` example). `tools/build_apk.sh` sets the package at link time (`INSTALL_PKG`);
@@ -158,7 +163,7 @@ lines found.
 docs/                  00 handoff · 01 findings · 04 system model (canonical) · 05 session flow
                        · 06 bring-up runbook · 11 hardening ledger · 12 observed flow · 13 audio routing
                        · 14 GM-radio Bluetooth open test
-app/                   Kotlin app: ocbm/ · pair/ · av/ · assist/ · logging/ · CarPlayRx · MainActivity · SessionCore
+app/                   Kotlin app: ocbm/ · pair/ · av/ · bt/ · assist/ · logging/ · CarPlayRx · MainActivity · SessionCore
 native/carplay-jni/    Rust core, JNI over receiver/pairing/mfi crates
 apk/                   gitignored build output (symlink into $OCBM_CACHE made by hand; `build_apk.sh` only runs `mkdir -p apk`)
 tools/                 build_apk.sh (canonical) · test.sh (Tier-0) · adb_radio_probe.sh · deepprobe.sh · tri_capture.sh

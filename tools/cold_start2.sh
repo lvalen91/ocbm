@@ -6,11 +6,12 @@
 # Faithful to ncm_carplayd's proven iap2_carplay_test.sh / carplay_stack.sh, minus the
 # NCM MFi signing service (ocbm does MFi on the local chip inside iap2d).
 #
-# Deploy: push iap2d + iap_role_switch to the box (over OCBM `ocbm-host push`, or UART), then run
-# this over the UART console. Each cold start needs a FRESH physical replug of the iPhone
+# Runs the INSTALLED iap2d + iap_role_switch (complete OCBM set) by default; IAP2D/TRIGGER may point at
+# hand-copied test builds only as a manual, owner-authorized experiment (such a unit is an INCOMPLETE install,
+# Rule #1). Run this over the UART console. Each cold start needs a FRESH physical replug of the iPhone
 # (the trigger + gadget-enable must fire while the iPhone is still enumerated as a device).
 #
-#   IAP2D=/tmp/iap2d TRIGGER=/tmp/iap_role_switch WAIT=90 ./cold_start2.sh
+#   WAIT=90 ./cold_start2.sh
 #
 # *** LOAD-BEARING (grounded on-device, ncm_carplayd 2026-07-01) ***
 # Nothing else may touch /dev/i2c-1 during iap2d's challenge-sign window. The chip NACKs reads
@@ -20,16 +21,16 @@
 # host while this is running. ocbmd's one-shot boot warm-up read is fine (it is long done).
 
 set -u
-IAP2D="${IAP2D:-/tmp/iap2d}"
-TRIGGER="${TRIGGER:-/tmp/iap_role_switch}"
+IAP2D="${IAP2D:-/usr/sbin/iap2d}"
+TRIGGER="${TRIGGER:-/usr/bin/iap_role_switch}"
 WAIT="${WAIT:-90}"
 LOG="${LOG:-/tmp/iap2d.log}"
 
 A=/sys/class/android_usb/android0
 I=/sys/bus/platform/devices/ci_hdrc.0/inputs
 
-[ -x "$IAP2D" ]   || { echo "[cold] missing iap2d at $IAP2D (push it first)"; exit 1; }
-[ -x "$TRIGGER" ] || { echo "[cold] missing iap_role_switch at $TRIGGER (push it first)"; exit 1; }
+[ -x "$IAP2D" ]   || { echo "[cold] missing iap2d at $IAP2D — INCOMPLETE OCBM install; reinstall the complete set"; exit 1; }
+[ -x "$TRIGGER" ] || { echo "[cold] missing iap_role_switch at $TRIGGER — INCOMPLETE OCBM install; reinstall the complete set"; exit 1; }
 
 # --- teardown to a known-clean baseline (stale OTG/gadget state causes false results) ---
 pkill -f iap2d 2>/dev/null

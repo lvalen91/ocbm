@@ -1,14 +1,14 @@
 # 05 — CarPlay wireless session flow (traced from `ocbm`)
 
-**What this is:** the code-traced sequence a wireless CarPlay session goes through, from Bluetooth
-discovery to live streaming. [`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md) says what the system is; this
-says what happens, in what order, and what breaks if the order is wrong. Treat it as the implementation
+**What this is:** the code-traced sequence of a wireless CarPlay session, from Bluetooth discovery to
+live streaming: what happens, in what order, and what breaks if the order is wrong.
+[`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md) describes the system. Use this doc as the implementation
 checklist for the head-unit app.
 
 **Source:** traced across `ocbm/` (the `wireless`, `receiver`, `pairing`, `mfi`, `rtsp` and `metadata` crates),
-its on-hardware captures (`docs/ops/captures/`) and unredacted iPhone-side logs (2026-08-02, iOS 27; not retained in this tree). Timings and failure modes are measured unless marked otherwise; iPhone-side log lines are
+its on-hardware captures (`docs/ops/captures/`) and unredacted iPhone-side logs (2026-08-02, iOS 27; not retained in this tree). Timings and failure modes are measured unless marked otherwise. iPhone-side log lines are
 kept as reported and cannot be re-verified from this repo. Protocol detail owned by `ocbm/docs/carplay/` is
-summarised here; this doc keeps the order, the failure modes and the gm_ccpa split.
+summarised; this doc owns the order, the failure modes and the gm_ccpa split.
 
 ---
 
@@ -18,8 +18,8 @@ summarised here; this doc keeps the order, the failure modes and the gm_ccpa spl
 2. **A second, fresh iAP2 session over the AirPlay DataStream** (stream type 130) — full DETECT/SYN, MFi
    certificate + signature, Identify — carrying metadata and controls for the rest of the session.
 
-The tunnel carries no state from the Bluetooth link. Consequence: the MFi coprocessor is called in three
-separate places per session (§10).
+The tunnel carries no state from the Bluetooth link, so the MFi coprocessor is called in three separate
+places per session (§10).
 
 ---
 
@@ -60,13 +60,13 @@ separate places per session (§10).
 
 **On `0x1D02` the accessory sends nothing.** The BT-time Identify stays byte-pinned and minimal. Adding NowPlaying
 (`0x5000`) or RouteGuidance (`0x5200`) ids to its params 6/7 drew a `0x1D03` IdentificationRejected both times it was
-tried, so no handoff followed, but what iOS objected to was never established and the result must not be generalised
-(`docs/wireless/00_WIRELESS_CARPLAY.md`; `docs/carplay/05_METADATA_AND_CONTROLS.md` §6.2). The tunnel Identify
-(Phase F) is where the metadata ids belong.
+tried, and no handoff followed. What iOS objected to was not established; do not generalise the result
+(`docs/wireless/00_WIRELESS_CARPLAY.md`; `docs/carplay/05_METADATA_AND_CONTROLS.md` §6.2). The metadata ids belong
+in the tunnel Identify (Phase F).
 
-**There is no join confirmation.** A successful `0x5703` write is the only signal. iOS retries `0x5702`
-two or three times as a matter of course, so the handler must be idempotent. After the handoff the
-RFCOMM link stays up and idles — in the happy path only the phone ever closes it.
+**There is no join confirmation.** A successful `0x5703` write is the only signal. iOS routinely retries `0x5702`
+two or three times, so the handler must be idempotent. After the handoff the RFCOMM link stays up and idles; in
+the happy path only the phone closes it.
 
 ---
 
@@ -83,9 +83,9 @@ App-side: `CarPlayRx` advertises `_airplay._tcp` while browsing `_carplay-ctrl._
 from `start`) and dials the resolved peer (`rediscoverLoop` → `dialOut` → `connectOut`; see the `ORDER IS
 LOAD-BEARING` comment in `start`). The phone's `_carplay-ctrl` port changes every session.
 
-> **The `features` TXT value is load-bearing.** Its high word bit 32 (Car) is what makes iOS open RTSP
-> back to the advertised port. Drop it and the phone answers the connect-out with 200 OK and never opens
-> a control connection — no session, no video. TXT `features` must equal `/info` `features`, and TXT
+> **The `features` TXT value is load-bearing.** Its high word bit 32 (Car) makes iOS open RTSP back to
+> the advertised port. Without it the phone answers the connect-out with 200 OK and never opens a
+> control connection: no session, no video. TXT `features` must equal `/info` `features`, and TXT
 > `deviceid` / `pi` must equal the receiver's or pair-verify fails.
 
 ---
@@ -108,9 +108,11 @@ bytes, nonce = 4 zero bytes ‖ per-direction u64 LE counter; outbound split at 
 rejected before decrypt.
 
 `/auth-setup` runs inside the encrypted channel, layered on pair-verify: X25519 ECDH → SHA-1-derived AES-128-CTR
-key/IV → `create_signature(SHA1(ourPK‖peerPK))` **then** `copy_certificate()` (signature first;
-`exchange_with_secret` in `ocbm/crates/vendor/mfi/src/sap.rs`) → 1113-byte M2, certificate in the clear, only
-the signature AES-encrypted.
+key/IV → `copy_certificate()` **then** `create_signature()` (certificate first; `exchange_with_secret` in
+`ocbm/crates/vendor/mfi/src/sap.rs`). The certificate selects the digest: a compact AuthV3 certificate of at most
+640 bytes (`AUTH_V3_CERT_MAX_LEN`) → SHA-256(ourPK‖peerPK) and a required 64-byte signature; otherwise
+SHA-1(ourPK‖peerPK). M2 carries the certificate in the clear and only the signature AES-encrypted; on the CCPA 2.0C
+chip it is 1113 bytes (32 + 4 + 945 + 4 + 128).
 
 ---
 
@@ -138,8 +140,8 @@ SETUP feature array, then iOS streams `hvc1`.
 
 ## 6. Phase F — streams, on demand and interleaved *(moves to the APP)*
 
-**Streams are not set up in a batch.** One 30-minute session logged 15 audio SETUPs alone; the phone
-re-SETUPs MainAudio on every Siri turn.
+**Streams are set up on demand, not in a batch.** One 30-minute session logged 15 audio SETUPs; the
+phone re-SETUPs MainAudio on every Siri turn.
 
 | Type | Purpose | Transport | In R14G17? |
 |---|---|---|---|
@@ -155,7 +157,7 @@ re-SETUPs MainAudio on every Siri turn.
 
 > R14G17 `AirPlayCommon.h:251-255` defines only types 100, 101, 102, 110; the rest are post-2017, evidenced by
 > `CarPlaySDK` symbols (`ocbm/docs/carplay/03_SDK_GROUND_TRUTH.md` §7 "Audio + Siri", **Stream types**). Silence
-> in a 2017 source is not evidence of absence; that assumption hid the missing type-130 channel upstream.
+> in a 2017 source is not evidence of absence; treating it as such hid the missing type-130 channel upstream.
 
 `mainBuffered` (receiver-side buffer of up to 2 minutes, RTSP `FLUSHBUFFERED`) is not built and must not be
 advertised: [`13_AUDIO_ROUTING.md`](13_AUDIO_ROUTING.md) §5; evidence in `ocbm/docs/carplay/06_AV_PIPELINE.md`
@@ -166,8 +168,8 @@ Concurrently with the A/V SETUPs, the second iAP2 handshake runs over stream 130
 then the metadata subscribes (`0x5000` NowPlaying, `0x5200` RouteGuidance, `0x4154` CallState, …). The
 two pipelines interleave; neither waits for the other.
 
-Streams are keyed individually: HKDF salt `DataStream-Salt<streamConnectionID>`. Except stream 130,
-which carries no `streamConnectionID` — its salt uses the SETUP `seed` instead.
+Streams are keyed individually: HKDF salt `DataStream-Salt<streamConnectionID>`. Exception: stream 130
+carries no `streamConnectionID`; its salt uses the SETUP `seed` instead.
 
 > **Audio ceiling: stereo AAC-LC 48 kHz** (wire-format limit: no channel count above 2, no ALAC, AC-3/E-AC-3
 > or object-based format; spatial content is rendered down to stereo). Best media path: type 102. Enum:
@@ -197,12 +199,12 @@ stream thread; in Rust `as_array()` returns `Some(&[])` for it, so test the leng
 
 ## 8. Ordering rules that kill sessions
 
-Each of these is an observed, reproducible hard failure. Highest-value section here.
+Each of these is an observed, reproducible hard failure.
 
 1. **A negotiated feature must be backed by real state, or the phone kills the session ~21 ms after
    RECORD.** Measured 2026-08-02: `carEndpoint_checkCarPlayFeatureAcceptance failed: cornerMasks flag
    not set for any view` → `-16720 kFigEndpointError_InvalidParameter` → `Endpoint_Failed`. Negotiating
-   `cornerMasks` obliges you to set the flag on a view. Only negotiate what you actually implement.
+   `cornerMasks` requires setting the flag on a view. Negotiate only what is implemented.
 2. **The SETUP-130 response must carry a non-zero int64 `streamID`.** Without it the phone logs
    `Failed to obtain transport token from SETUP response: -6727 kNotFoundErr` and its entire outbound
    path to the accessory ceases to exist. Observed 20+ times in one failing session.
@@ -221,14 +223,14 @@ Each of these is an observed, reproducible hard failure. Highest-value section h
 8. **`wantsDedicatedSocket` and `clientTypeUUID` are mandatory** on SETUP 130 for Apple's receiver
    (`-6714` / `-6735` otherwise).
 9. **Unhandled SETUP stream types must not be answered with silence.** An unhandled-type branch that
-   returns nothing is a silent-failure generator — it hid the missing type-130 channel for the upstream
-   project's entire history. Omit the entry from the response array (what Apple's receiver does) and log
+   returns nothing fails silently; it hid the missing type-130 channel for the upstream project's
+   entire history. Omit the entry from the response array (what Apple's receiver does) and log
    loudly.
-10. **Never advertise a stream you haven't implemented.** Rules 1 and 9 combined: advertise
+10. **Never advertise a stream that is not implemented.** Rules 1 and 9 combined: advertise
     `enhancedSiri` and iOS will SETUP AuxIn 107 and AuxOut 106; advertise `mainBuffered` and it will
     SETUP the buffered stream. Same shape as the type-130 bug. Implement, then advertise.
 
-    `enhancedSiri` is a DSP project, not a protocol one: always-on mic under continuous processing, an echo
+    `enhancedSiri` is DSP work, not protocol work: always-on mic under continuous processing, an echo
     canceller referenced to the car's own speaker output, a historical ring buffer, keyword and voice-activity
     detectors, and a three-way mixer (`ocbm/docs/carplay/03_SDK_GROUND_TRUTH.md` §7 "Audio + Siri");
     implausible from an unprivileged app. Classic Siri via the steering-wheel button needs none of it (`ocbm/docs/carplay/05_METADATA_AND_CONTROLS.md`,
@@ -240,10 +242,17 @@ Each of these is an observed, reproducible hard failure. Highest-value section h
 
 Wireless reconnect of a known device, iPhone-side log, 2026-08-02:
 
-BT service connect → fast-reconnect 51 ms; fast-reconnect → `connect` command (Wi-Fi bring-up + Bonjour) 3.40 s;
-Bonjour SRV + DNS + TCP connect 8 ms; pair-verify (both round trips) 120 ms; `POST /auth-setup` (MFi-SAP)
-**1.91 s**, the slowest step; SETUP phase 1 8.8 ms; `GET /info` (36,635 B) 92 ms; RECORD 14.6 ms; TCP connect →
-RECORD answered 2.19 s.
+| Step | Time |
+|---|---|
+| BT service connect → fast-reconnect | 51 ms |
+| fast-reconnect → `connect` command (Wi-Fi bring-up + Bonjour) | 3.40 s |
+| Bonjour SRV + DNS + TCP connect | 8 ms |
+| pair-verify (both round trips) | 120 ms |
+| `POST /auth-setup` (MFi-SAP) | **1.91 s** (slowest step) |
+| SETUP phase 1 | 8.8 ms |
+| `GET /info` (36,635 B) | 92 ms |
+| RECORD | 14.6 ms |
+| TCP connect → RECORD answered | 2.19 s |
 
 That session died at RECORD on the cornerMasks error and never streamed. Inbound to first rendered frame on a
 later session: **2.598 s** (`RECORD done` to first frame 875 ms), [`12_OBSERVED_FLOW.md`](12_OBSERVED_FLOW.md).
@@ -264,16 +273,16 @@ serves these operations instead.
 | # | Where | Caller | Transport |
 |---|---|---|---|
 | 1, 2 | Phase B — BT iAP2 cert + sign | box `mfi_local` | local i²c |
-| 3, 4 | Phase D5 — `/auth-setup` MFi-SAP sign + cert | **app** | **OCBM `CH_MFI`** |
+| 3, 4 | Phase D5 — `/auth-setup` MFi-SAP cert + sign | **app** | **OCBM `CH_MFI`** |
 | 5, 6 | Phase F — tunnel iAP2 cert + sign | **app** | **OCBM `CH_MFI`** |
 
 The `local-mfi` feature gate must cut inside `iap_tunnel.rs` at its two chip call sites (`fn mfi_cert`,
 `fn mfi_sign`: the `#[cfg(feature = "local-mfi")]` arms), not at the module boundary; gating the module out
 would remove the metadata/controls plane.
 
-**OCBM relay latency is a non-issue.** `/auth-setup` costs 1.91 s end to end, essentially all of it the
-coprocessor's signature poll; a USB round trip of a few hundred bytes is noise against the phone's 10 s request
-timeout.
+**OCBM relay latency is negligible.** `/auth-setup` costs 1.91 s end to end, almost all of it the
+coprocessor's signature poll; a USB round trip of a few hundred bytes is negligible against the phone's 10 s
+request timeout.
 
 **Budgets, outermost to innermost.**
 - Box: `ocbmd`'s own I2C driver polls the chip under a 2.5 s wall-clock deadline (`SIGN_POLL_DEADLINE` in
@@ -292,6 +301,7 @@ timeout.
     `iap_tunnel.rs`). Its chip ops run under the module-wide `SESSION` mutex, so the budget must stay short.
   The phone's request timeout is 10 s.
 
-**Chip contention stays benign.** The six calls are sequenced by the protocol flow — B before D before
-F — and with no wired path there is no competing `iap2d`. Overlap is possible only if Bluetooth
-re-establishes during a live session.
+**Chip contention stays benign.** The protocol flow sequences the six calls (B before D before F), and
+this app drives no wired session, so the box's `iap2d` (installed, like every part of the complete
+OCBM set) makes no competing chip call. Overlap is possible only if Bluetooth re-establishes during a
+live session.

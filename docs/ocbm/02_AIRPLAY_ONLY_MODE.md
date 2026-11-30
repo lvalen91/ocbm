@@ -64,12 +64,12 @@ reference index): those parts are never read or copied.
 | Tunnel over OCBM, real iPhone → box → `ocbm-host airplay` | **VERIFIED**: video 4421/4421 frames decrypted, 0 failed, H.264 High 498 × 1080; audio 3355 + 115 packets, 0 failed; ended by `TEARDOWN`, the box returned to projection |
 | macOS AirPlay Test Host, real iPhone and box, **mirroring** | **VERIFIED live**: link open, `box_caps` 0x7f (`CAP_AIRPLAY` set), bundle `ok`, AP up, session streaming; video 3382 decoded / 0 errors at 498 × 1080; type 96 audio 3701 decoded / 0 errors / 0 underruns; the phone's volume drives the app's output gain (−21 dB shown as 30 %); real picture and sound observed by the owner |
 | macOS AirPlay Test Host, **Music only** (no mirroring) | **VERIFIED live**: a single type 103 stream, 9820 packets, 5044 decoded, 0 decode / 0 undecryptable errors, playing; title and artwork arrived (they did not during mirroring); −15 dB shown as 50 %; 2 underruns in one snapshot (cause not isolated; 103 arrives ahead of real time, so the backlog is large) |
-| Video smoothness in the test host | owner-observed (earlier build): some sluggish video. Phone side (VERIFIED, `fvdp_statsReport`, 161 s of one mirroring session): submits 20.7/s average (0–31), encodes 22.4/s, 9 encoder drops, 0 queue drops, 41 of 161 s under 20 encodes — iOS encodes on screen change, so a still screen gives a low rate. The earlier readout `video.fps: 0` could not be reproduced; best explanation (INFERRED): it covered only the 0.5 s between status polls, and iOS sends no frames on a still screen. The current build reads a 2 s moving rate, the average, the rate by header timestamps, the age of the last picture and inter-frame jitter against the header timestamps, and has optional timestamp pacing ("Smooth playback", off by default, 100 ms buffer, not remembered between launches) (§9). **Offline-verified only; no live run with this build; the new readout is a different measurement and is not confirmed live. Pacing evaluation OPEN** |
+| Video smoothness in the test host | owner-observed (earlier build): some sluggish video. Phone side (VERIFIED, `fvdp_statsReport`, 161 s of one mirroring session): submits 20.7/s average (0–31), encodes 22.4/s, 9 encoder drops, 0 queue drops, 41 of 161 s under 20 encodes — iOS encodes on screen change, so a still screen gives a low rate. The earlier readout `video.fps: 0` could not be reproduced; likely cause (INFERRED): it covered only the 0.5 s between status polls, and iOS sends no frames on a still screen. The current build reads a 2 s moving rate, the average, the rate by header timestamps, the age of the last picture and inter-frame jitter against the header timestamps, and has optional timestamp pacing ("Smooth playback", off by default, 100 ms buffer, not remembered between launches) (§9). **Offline-verified only; no live run with this build; the new readout is a different measurement and is not confirmed live. Pacing evaluation OPEN** |
 | A/V sync in the test host | **absent** (no playout clock tied to the phone's) |
 | Whether the receiver must follow PTP / answer NTP for longer sessions or for sync | **OPEN** (not needed for 4.5 min) |
 | HEVC, phone side | **VERIFIED on the wire** (probe variants, 2026-11-12): the phone sends HEVC Main only when bit 42 **and** a larger-than-1080p canvas (3840 × 2160) are advertised; bit 42 at 1920 × 1080, or a 4K canvas without bit 42, stays H.264 (§4.10). HEVC size threshold, HDR keys and sustained load OPEN |
-| HEVC, box and protocol (commit 78867b3) | **Implemented**: mode request TLV `0x06` (bit 0 = feature bit 42), validated display, `ocbm-host airplay --hevc`. **VERIFIED on the box with a synthetic HEVC sender** (RAM overlay): hevc Main 994 × 2160, 150 frames, frame checksums identical to the source; with `--hevc` the box advertised bit 42 and 3840 × 2160 `maxFPS 60` in `/info` (box-side `wget`), without it neither. Offline `capcheck` on the real 4K captures: hevc Main 994 × 2160, 485 frames decode; B7 still h264 High 498 × 1080, 1584 frames. **NOT verified:** a real iPhone with `--hevc`, with the test host, and the mDNS record as seen from the Mac (§4.10 risk, §9) |
-| HEVC, macOS test host | decodes H.264 and HEVC (VideoToolbox, hardware decoder reported; codec detected per stream from the opcode-1 body). **Offline only**: 303 tests in AirPlayTestHost and 1530 in MacHost pass, libx265 994 × 2160 60/60 frames decoded in hardware, synthetic-box screenshot. **No live iPhone/box run with this build** |
+| HEVC, box and protocol (commit 78867b3) | **Implemented**: mode request TLV `0x06` (bit 0 = feature bit 42), validated display, `ocbm-host airplay --hevc`. **VERIFIED on the box with a synthetic HEVC sender** (RAM overlay: binaries replaced in RAM by hand for the run — incomplete install, predates Rule #1; not a supported configuration): hevc Main 994 × 2160, 150 frames, frame checksums identical to the source; with `--hevc` the box advertised bit 42 and 3840 × 2160 `maxFPS 60` in `/info` (box-side `wget`), without it neither. Offline `capcheck` on the real 4K captures: hevc Main 994 × 2160, 485 frames decode; B7 still h264 High 498 × 1080, 1584 frames. **NOT verified:** a real iPhone with `--hevc`, with the test host, and the mDNS record as seen from the Mac (§4.10 risk, §9) |
+| HEVC, macOS test host | decodes H.264 and HEVC (VideoToolbox, hardware decoder reported; codec detected per stream from the opcode-1 body). **Offline only**: 303 tests in AirPlayTestHost and 1562 in MacHost pass (2026-11-30), libx265 994 × 2160 60/60 frames decoded in hardware, synthetic-box screenshot. **No live iPhone/box run with this build** |
 | Larger canvas / frame rate | **VERIFIED** (§4.10): the phone fits its screen into the advertised canvas height (994 × 2160 at 3840 × 2160, 332 × 720 at 1280 × 720) and follows `maxFPS` (60 and 120 both ~56 fps, 30 → ~28–30) |
 | Protected/DRM video (§4.6 blanking), apps other than Music | **OPEN** |
 | Remote control from the head unit, HID/touch, keyframe requests, host → phone volume | **OPEN** (not implemented) |
@@ -246,7 +246,12 @@ primaryPacketDropCount}]}` at +34 s (iPhone: `Unregistering streamType GeneralAu
 (+44 s) sent a **new type 96 `SETUP` with a new `streamConnectionID`** (so a new key and new ports;
 iPhone: `Registering streamType GeneralAudio … connectionID <new>`). The host must accept a second
 type-96 key mid-session and switch at that point. The audio-start/stop behaviour above explains this too
-(INFERRED). **Likely cause (INFERRED, not isolated):** the owner was running Music (audio) and then started a music video during the mirror; the iPhone log shows a buffered-AirPlay client unregistering (`FigBufferedAirPlayClientRoutingRegistry`, client count 0) about 0.5 s before the screen-audio suspend, and the new type 96 stream appears when the video's own audio starts. The same moment (~+35 s) is when the decoded frames turn near-black; a run with unprotected content and a steady audio source would separate these causes. The session's final `TEARDOWN` of type 96 came before
+(INFERRED). **Likely cause (INFERRED, not isolated):** the owner was running Music (audio), then started a
+music video during the mirror. The iPhone log shows a buffered-AirPlay client unregistering
+(`FigBufferedAirPlayClientRoutingRegistry`, client count 0) about 0.5 s before the screen-audio suspend; the
+new type 96 stream appears when the video's own audio starts. The decoded frames turn near-black at the same
+moment (~+35 s). A run with unprotected content and a steady audio source would separate these causes.
+The session's final `TEARDOWN` of type 96 came before
 `SET_PARAMETER volume -144` (mute), `volume -20`, and the session `TEARDOWN {}`.
 Control port: 20-byte sync packets about once per second, `80 d4 00 04` (`90 d4` on the first): `[rtpTime −
 latencyMax u32][network time 32.32][rtpTime u32]` — the arithmetic checks against `latencyMax 7497` on all
@@ -408,7 +413,8 @@ The pairing secret never leaves the box; the box never decrypts media.
 
 ## 7. Running the probe (bench only)
 
-`box/airplay-probe/` is standalone (empty `[workspace]`, outside `./build.sh` and the overlay). Build it for
+`box/airplay-probe/` is a standalone bench tool, not an OCBM part (empty `[workspace]`, outside `./build.sh`
+and the overlay; copying it to a box neither installs nor updates OCBM). Build it for
 the box with `CARGO_TARGET_DIR` outside the tree, copy the binary and `probe_ctl.sh` to the box's `/tmp`
 (RAM; the script refuses to run unless `/tmp` and `/etc` are tmpfs), then:
 
@@ -434,7 +440,7 @@ not match the box's (the packets in it still authenticated, but treat that file 
 ## 8. Capturing the iPhone side
 
 The phone's `airplayd` log (`idevicesyslog -p airplayd`) is the highest-yield evidence (§G of the reference
-index) and also very noisy. Recipe used on 2026-11-12 (the helper scripts are bench tooling outside the repo):
+index); it is very noisy. Recipe used on 2026-11-12 (the helper scripts are bench tooling outside the repo):
 
 1. Capture `idevicesyslog -p airplayd` raw for the whole run.
 2. Filtered copy: keep `<Notice>`, `<Error>` and `<Fault>` lines only, and drop the noisy classes —
@@ -452,8 +458,8 @@ contains the phone's UDID and addresses: keep it out of the repo.
 Box (`box/airplayd`, `ocbmd`, supervisor), from the code and the implementers' bench logs:
 
 - **MFi chip wake-up.** The first chip transaction after idle NAKs and a retry succeeds, seen repeatedly
-  (fits a chip that sleeps; INFERRED cause). `airplayd` retries a chip NAK up to 5 times with a growing pause
-  (40, 80, 160, 320 ms) and does not retry a lock failure (`chip_retry`, VERIFIED in code). A signature takes
+  (fits a chip that sleeps; INFERRED cause). `airplayd` makes up to 5 attempts on a chip NAK with a growing pause
+  (40, 80, 160, 320 ms between them) and does not retry a lock failure (`chip_retry`, VERIFIED in code). A signature takes
   about 1.7 s on this chip (implementer measurement).
 - **Pairing.** Only transient pair-setup is accepted; a non-transient M1 is refused and `/pair-verify`
   answers 470 (VERIFIED in code). The receiver identity (Ed25519 seed, device id, `pi`) is
@@ -474,7 +480,7 @@ sources; detail in [../host/00_MACOS_HOST_APP.md](../host/00_MACOS_HOST_APP.md))
 `AirPlayModeClient` (the shipping `OCBMClient` sends `CT_SUBSCRIBE`, which would end the mode),
 `MirrorVideoDecoder` (`VTDecompressionSession`, no frame shedding, no keyframe requests) and
 `AirPlayAudioPlayer` (pull playout; type 103 arrives minutes ahead). It claims the USB interface only between
-Start and Stop. **No A/V sync.** Working tree, not yet committed (VERIFIED by reading the code; behaviour
+Start and Stop. **No A/V sync.** Committed in 1774bb1 (VERIFIED by reading the code; behaviour
 offline-verified only, no live run with this build):
 
 - **Codec.** `MirrorVideoConfig.parse` reads the opcode-1 body: a bare avcC (H.264), or an `hvc1`/`hev1`
@@ -489,19 +495,25 @@ offline-verified only, no live run with this build):
 - **Smooth playback** (optional, default off, not remembered): each picture is held to its header timestamp
   re-based on the fastest arrival of the last 4 s, plus a 100 ms buffer (the phone's `latencyMs`); a late
   picture is shown at once and counted. Whether it helps is OPEN.
-- **Offline results (reported by the implementer, tests not re-run for this doc):** 303 tests pass in
-  AirPlayTestHost, 1530 in MacHost; libx265 994 × 2160, 60/60 frames decoded in hardware; a synthetic-box
-  screenshot. At 4K the Mac decode load is unmeasured.
+- **Offline results:** 303 tests pass in AirPlayTestHost and 1562 in MacHost (2026-11-30); libx265
+  994 × 2160, 60/60 frames decoded in hardware, and a synthetic-box screenshot (both reported by the
+  implementer, not re-run for this doc). At 4K the Mac decode load is unmeasured.
 
 Incident (2026-11-12): every USB device dropped from the Mac mid-session; the box lost power and rebooted into
 the previously **flashed** overlay, which lacked AirPlay mode, so the app reported no `CT_MODE_ACK` (the box
-did not know `MODE_AIRPLAY`). Files replaced in `/opt/ocbm` at run time live in RAM and are lost at a reboot;
-a build must be flashed to survive one. It was then flashed with `ocbm-overlay write` (33 erase blocks, a
-2,132,664-byte image in a 4,587,520-byte region) and the box reports a clean bundle stamp.
+did not know `MODE_AIRPLAY`). Files replaced in `/opt/ocbm` at run time live in RAM and are lost at a reboot
+(that hand replacement was an incomplete install — predates Rule #1; not a supported configuration. Hand-copying
+parts needs the owner's direct authorization, and such a unit is INCOMPLETE and must not be distributed). The
+supported path is a complete overlay image of the whole OCBM set: the box was then flashed with
+`ocbm-overlay write` (33 erase blocks, a 2,132,664-byte image in a 4,587,520-byte region) and reports a clean
+bundle stamp (superseded: that overlay was built by the old default `--full` profile of `tools/ocbm_overlay.sh`,
+predates Rule #1 and lacked `iap2d`, `iap_role_switch`, `aa-bridge`, `phone_reset.sh`, `peer_store.sh` and
+`carplay-status.sh`, so it was an incomplete install; a current `tools/ocbm_overlay.sh` image packs every line of
+`baseline/common/shared/ocbm-set`, see `baseline/README.md` §7.0e).
 
 ## 10. Provenance
 
-Where each kind of fact or code in this mode came from. Stated plainly, including what is unchecked.
+Source of each kind of fact or code in this mode, including what is unchecked.
 
 - **(a) OCBM's own receiver crates.** Pairing, `rtsp`, `receiver` and `mfi` under `crates/vendor/` come from the
   project's archived `ncm_carplayd` tree (see [../README.md](../README.md)) and are reused by `box/airplayd`

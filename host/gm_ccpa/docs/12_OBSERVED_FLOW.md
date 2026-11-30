@@ -1,9 +1,8 @@
 # 12 — Observed session flow (LIVING DOCUMENT — update in place, never fork)
 
-**What this is.** The end-to-end sequence of a working wireless CarPlay session **as observed on our own
-hardware**, with the failure points marked. [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md) is traced from
-`ocbm` source and remains the authority on *protocol* ordering; this is what our stack actually
-does, in order, with the log lines you should expect to see.
+**Scope.** The end-to-end sequence of a working wireless CarPlay session as observed on project hardware,
+in order, with the expected log lines and the failure points marked. [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md)
+is traced from `ocbm` source and is the authority on *protocol* ordering.
 
 > **UPDATE THIS FILE IN PLACE.** When the flow changes, edit the affected phase — do not write a new
 > dated document. Raw per-session captures belong in `evidence/<date>/`, not in `docs/`. See
@@ -16,10 +15,11 @@ running is the normal setup (Phase 5, Failure Point 3; device-verified 2026-08-1
 open in daily use** (see "OPEN" below). On-device acceptance of the AAAA+A form of
 the self-hosted advert is still pending (Failure Point 3). Full A/V with GM's service running and untouched was first achieved 2026-08-12:
 video (HEVC 2400x960, `OMX.Intel.hw_vd.h265`), media audio (48 kHz 2ch AAC-LC), Siri (16 kHz AAC-ELD
-`speechRecognition`) and telephony streams all negotiated and flowing. Four things had to be true at once,
-and each failed silently on its own:
+`speechRecognition`) and telephony streams all negotiated and flowing. It requires all four conditions below;
+each fails silently when unmet:
 
-1. box binaries packed with **UPX 3.96**, not 5.x (5.x's stub segfaults on this 3.14 kernel);
+1. box binaries unpacked (the installers ship the OCBM set unpacked), or, if packed by hand, packed with **UPX 3.96**
+   (`tools/upx_pack.sh` in the Lima VM), never host UPX 5.x, whose stub segfaults on this 3.14 kernel;
 2. `libcarplayjni.so` linked with the **NDK cross-compiler** (`CC_x86_64_linux_android`) so the ELD shim is
    x86-64 ELF, not host arm64 Mach-O; otherwise `eld_enc_*` stays undefined, `dlopen` fails, and the app
    cannot pair: the native core is unavailable and the connection is closed (`native core unavailable —
@@ -28,7 +28,7 @@ and each failed silently on its own:
 4. exactly **one** OCBM bring-up per process (Failure Point 4).
 
 **Reference session (last verified end-to-end 2026-09-09)**, app build `7c92000`, capture bundle
-`gmccpa_probe_20260909_225421` + its full `logcat.log` (not in this tree; `01_FINDINGS.md` §9). It is the first capture carrying the **whole** stack:
+`gmccpa_probe_20260909_225421` + its full `logcat.log` (not in this tree; `01_FINDINGS.md` §9). It is the first capture carrying the whole stack:
 pair-verify, `/auth-setup`, SETUP 130/110/102, HEVC, AAC-LC, the iAP2 metadata tunnel authenticating and
 Identifying, album art, the mic uplink, touch and a clean teardown, with GM's CarPlay service live throughout.
 
@@ -59,7 +59,7 @@ sample, different content) and not a pass: re-sample on a warm start.
 - Not yet bench-observed: Stop-per-boot, the B-V1-W overlap matrix, OD-7F refusals, pairing-key migration
   (B-V5-1), UI layout/keyboard.
 - The radio cold-restarted once during rc2 testing (04:48:50, per the session handoff, not in the tree); cause
-  UNKNOWN (reason code 51, as for every earlier power cycle; no crash or shutdown lines). An adb dropout of
+  unknown (reason code 51, as for every earlier power cycle; no crash or shutdown lines). An adb dropout of
   ≈13 min with no reboot (same uptime and app pid) was seen the same evening (`6c95684`); the "restart" may have
   been the same thing, unconfirmed.
 
@@ -97,7 +97,7 @@ directly to the app.
   place) `AutoClaim.trigger` from the attach receiver, BOOT_COMPLETED or the media-browser bind
   (`auto-claim (<origin>): <DECISION> — <why>`); a bare shell `am start` takes the same path.
 - `CAP_MFI` in the ACK gates everything downstream.
-- `CT_SETTIME` matters because the box has no RTC battery.
+- `CT_SETTIME` is required: the box has no RTC battery.
 
 ## Phase 1 — Prove the MFi relay before anything depends on it
 
@@ -106,9 +106,8 @@ directly to the app.
 [mfi  ] sign: 128 bytes  (matches RSA-1024)
 ```
 
-Deliberately before any BT work: it needs no box-side change and proves the architecture's keystone in
-isolation. A transient `status 1` here is known and benign if a retry succeeds
-(`06_BRINGUP_RUNBOOK.md` §5 item 6).
+Runs before any BT work: it needs no box-side change and tests the MFi relay in isolation. A transient
+`status 1` here is benign if a retry succeeds (`06_BRINGUP_RUNBOOK.md` §5 item 6).
 
 **The caller must gate on the result.** `runAll()` reports failure by returning, not throwing — every `ABORT:`
 path inside it is a bare `return` — so a bare `try/catch` never fires for "no adapter", "claim failed" or "no
@@ -128,9 +127,9 @@ launcher reports "box claimed, MFi proven" with no adapter on the bus.
 ```
 
 > ### FAILURE POINT 1 — the most order-sensitive step in the whole flow
-> `host_present` 0→1 is what makes the box run `wireless_up()` → `apply_host_wifi_creds()`, which
+> `host_present` 0→1 makes the box run `wireless_up()` → `apply_host_wifi_creds()`, which
 > rewrites `/etc/hostapd.conf`. **Credentials arriving in a later SUBSCRIBE are ignored** — `wireless_up`
-> has already run. Subscribe once without them and `0x5703` is pinned to the box's stock `<box stock SSID>`
+> has already run. A first SUBSCRIBE without them pins `0x5703` to the box's stock `<box stock SSID>`
 > for the entire session; the phone is told to join an AP that is never raised (`wifi_ap:false`), and
 > per `06_BRINGUP_RUNBOOK.md` §5 item 4 that dead network then poisons the next attempt until it is
 > forgotten on the phone.
@@ -147,29 +146,28 @@ phone. Over RFCOMM: `DETECT/SYN` → `0xAA01` cert (**chip call 1**, local i²c)
 (**chip call 2**) → `0x1D01` Identify → `0x1D02` accepted → `0x5702` → **`0x5703` carrying the vehicle's
 hotspot**. The phone leaves BT-only and joins `br0`.
 
-**Outbound paging from the box works and is the normal path.** The box drives the whole reconnect itself,
-unprompted: `[reconnect] 1 bonded phone(s) — driving reconnect when idle` → `[sdp-client] L2CAP SDP channel up
+**Outbound paging from the box is the normal path.** The box drives the reconnect unprompted: `[reconnect] 1 bonded phone(s) — driving reconnect when idle` → `[sdp-client] L2CAP SDP channel up
 (phone paged)` → `iAP2 RFCOMM channel on the phone = 1` → `[reconnect] RFCOMM connected OUT to the phone
 (ch 1) — starting iAP2 handshake` → cert → sign → Identify → `0x5703` (`04_SYSTEM_MODEL.md` §4c item 4).
-What fails is a **one-sided bond**, see "The half-bond" below. Triggering from Settings ▸ General ▸ CarPlay
-on the iPhone remains a valid manual kick but is not a precondition.
+The failure case is a **one-sided bond**; see "The half-bond" below. Triggering from Settings ▸ General ▸ CarPlay
+on the iPhone is a valid manual trigger, not a precondition.
 
 There is **no join confirmation** over iAP2; a successful `0x5703` write is the only signal, and iOS retries
 `0x5702`, so the handler must be idempotent.
 
-> **"The box raises `hci0`" has a precondition, and when it is unmet NOTHING says so** (device-diagnosed
+> **"The box raises `hci0`" has a precondition; when it is unmet, no layer reports it** (device-diagnosed
 > 2026-08-28). The supervisor brings radios up via `sh /script/radio_hal.sh bt_on` (output teed into
 > `/tmp/box.log` and `/tmp/bt.log`) inside a detached `setsid` wrapper whose exit status it never reads.
 > `hci_uart` is a **loadable module** on the CCPA, shipped in `/lib/firmware/nxp/iw416_ko.tar.gz`; the seam
-> extracts and `insmod`s it. If `/script/radio_hal.sh` or `/script/radio_detect.sh` is missing (the state a
-> targeted `ocbm_push.sh` leaves: it pushes `ocbmd` + `btd` only), the `n_hci` line discipline is never
-> registered, `hciattach` fails `EINVAL` and `hci0` never appears. Every layer above still reports success
-> (OCBM claim, `CT_HELLO_ACK`, a real 945-byte certificate, a real 128-byte signature, `CT_SUBSCRIBE`,
-> `HOST_PRESENT`); the phone never sees a car.
+> extracts and `insmod`s it. If `/script/radio_hal.sh` or `/script/radio_detect.sh` is missing (the state the
+> deleted subset tool `ocbm_push.sh` left by pushing only `ocbmd` + `btd`: an INCOMPLETE install, not a
+> supported configuration; `tools/ocbm_install.sh` and `tools/ocbm_overlay.sh` install the complete set), the `n_hci` line discipline is never registered, `hciattach` fails `EINVAL` and `hci0` never appears.
+> Every layer above still reports success (OCBM claim, `CT_HELLO_ACK`, a real 945-byte certificate, a real
+> 128-byte signature, `CT_SUBSCRIBE`, `HOST_PRESENT`); the phone never sees a car.
 >
-> **Read `CT_BOX_HEALTH` first.** `BH_HCI_PRESENT` (bit 0) clear means *no controller registered at all* (the
-> sysfs node survives `hciconfig hci0 down`); health `0x50` (`btd|rootfs-ok`) with bit 0 clear is the exact
-> signature. The box's `/tmp/bt.log`, `/tmp/wl.log` etc. are streamed into logcat as `[box:<file>]` lines. See
+> **Read `CT_BOX_HEALTH` first.** `BH_HCI_PRESENT` (bit 0) is set only when `hci0` exists *and* is UP
+> (`HCIGETDEVINFO` reports `HCI_UP`), so it clears both when no controller is registered at all and when `hci0`
+> is down; health `0x50` (`btd|rootfs-ok`) with bit 0 clear is the signature of this failure. The box's `/tmp/bt.log`, `/tmp/wl.log` etc. are streamed into logcat as `[box:<file>]` lines. See
 > `ocbm` `docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5.
 
 ## Phase 4 — App becomes the accessory on Wi-Fi
@@ -183,7 +181,7 @@ There is **no join confirmation** over iAP2; a successful `0x5703` write is the 
 [cprx ] connect-out accepted on attempt 1 via <IPHONE_LL6>%br0:57347
 ```
 
-Three things are load-bearing:
+Three requirements:
 1. **The Car bit** (high word bit 32) in `features`, or iOS answers the connect-out and never opens RTSP.
 2. **Advertise before dialling.** `GET /ctrl-int/1/connect` does not make iOS connect — it sets a
    *pending autoconnect* resolved immediately against an already-populated index. The gate is the
@@ -202,7 +200,7 @@ Three things are load-bearing:
 > as a last resort because the wire query can occasionally miss a reply.
 >
 > Diagnose from the neighbour table — `INCOMPLETE` against the address in the `resolved '<peer>'` log line
-> means you are dialling a ghost:
+> means the dialled address is stale:
 > ```bash
 > adb shell ip neigh show dev br0
 > adb shell "ping6 -c 2 -W 2 <resolved-addr>%br0"   # "Address unreachable" = confirmed
@@ -241,13 +239,18 @@ Three things are load-bearing:
 
 ## OPEN — daily use: handoff succeeds, CarPlay never streams
 
-Owner account, 2026-11-29. Bench app-to-iPhone reconnect worked every time; daily use on the truck fails frequently.
-Bluetooth connects, the iPhone pairs and moves to Wi-Fi, then nothing: the app says CarPlay is starting and never
-streams. Several disconnects are needed before it starts. Sometimes the iPhone is already on the hotspot (known
-network auto-join). Hypothesis (owner, untested): the app's service/port is not active yet, or a timing race, ending
-in a timeout or something else. No logs have been gathered. Recent port/service changes meant to help diagnose it have
-not been tried on the truck. Whether it is related to Failure Point 5 is unknown. At the next failure, export logs
-(`06` §8) and record the time and installed build; add an iPhone log if possible.
+Owner account, 2026-11-29.
+
+- **Symptom (daily use on the truck, frequent):** Bluetooth connects, the iPhone pairs and moves to Wi-Fi, the app
+  reports CarPlay starting, and no stream follows. Several disconnects are needed before it starts. Sometimes the
+  iPhone is already on the hotspot (known-network auto-join).
+- **Bench:** app-to-iPhone reconnect worked every time.
+- **Hypothesis (owner, untested):** the app's service/port is not active yet, or a timing race, ending in a timeout
+  or another failure.
+- **Evidence:** no logs gathered. Recent port/service changes meant to aid diagnosis are untried on the truck.
+  Relation to Failure Point 5: unknown.
+- **Next action:** at the next failure, export logs (`06` §8), record the time and installed build, and add an
+  iPhone log if possible.
 
 ## Phase 5 — The phone dials back
 
@@ -259,8 +262,8 @@ Setting pending autoconnect deviceID: <MAC-1>
 
 > ### FAILURE POINT 3 — coexistence with GM's CarPlay service
 > GM's `CarplayService` can stay running (the normal setup) or be disabled; both work (owner, 2026-11-29). Earlier
-> concerns that it took ports or addresses, or that the iPhone connected to the wrong service, were traced to another
-> cause (same source). "GM must be stopped" is wrong. The mechanism below is the 2026-08 analysis.
+> reports that it took ports or addresses, or that the iPhone connected to the wrong service, were traced to another
+> cause (same source); stopping GM's service is not required. The mechanism below is the 2026-08 analysis.
 >
 > **2026-10-06** (`CarPlayRx.kt`, comment at the `startSelfHosted()` call): with the self-hosted advert off, every
 > nudge ended in `No matching endpoint found` and no dial. Sessions that formed activated endpoint `gmccpa-rx` but
@@ -283,9 +286,9 @@ Setting pending autoconnect deviceID: <MAC-1>
 > carManager_handlePendingAutoconnect: No matching endpoint found for deviceID <MAC-1>
 > HTTP connection closing: -6753/0xFFFFE59F kConnectionErr
 > ```
-> Cause: **both SRV records targeted the same host, `Android.local`** (the platform hostname). It is a race
-> we lose whenever GM registers first, which it always does (GM starts at boot, we start ~51 s later). It was
-> never about the port (`:7011` vs `:7000`), the instance name, the TXT fields or our deviceID.
+> Cause: **both SRV records targeted the same host, `Android.local`** (the platform hostname). GM always
+> registers first and wins the race (GM starts at boot, the app ~51 s later). The port (`:7011` vs `:7000`),
+> the instance name, the TXT fields and our deviceID are not factors.
 >
 > **Fix (implemented; coexistence device-verified 2026-08-12 and 2026-09-09; AAAA+A acceptance pending below).** Publish a **second advert on a hostname we own**. `NsdManager`
 > cannot do this — AOSP drops `NsdServiceInfo.setHost()` on registration — so `MdnsResponder.kt` answers mDNS
@@ -312,11 +315,11 @@ Setting pending autoconnect deviceID: <MAC-1>
 > resolution was a coin flip across an 8-interface head unit.
 >
 > **Acceptance test** — on the phone, look for a second `Created APEndpointCarPlay ... id '<MAC-1>'`. Absence
-> of errors proves nothing; that line is the proof.
+> of errors is not proof; that line is.
 >
 > ### Stopping GM's CarPlay service
-> Not needed: coexistence is the normal setup, and running or disabled both work (owner, 2026-11-29). The earlier
-> claim that stopping it costs ADB access is wrong (same source). From shell, `pm disable-user` on the component fails
+> Not needed: coexistence is the normal setup, and running or disabled both work (owner, 2026-11-29). Stopping it
+> does not cost ADB access (same source). From shell, `pm disable-user` on the component fails
 > (`SecurityException: Shell cannot change component state`) and a force-stopped service returns on reboot. It is not
 > a fix for a failed connect.
 
@@ -342,9 +345,9 @@ POST /feedback every 2 s
   it the chip's signature poll).
 
 > ### FAILURE POINT 4 — `/auth-setup` fails when the OCBM/USB link is dead → iOS `-72542`
-> Because auth-setup is the one mid-session step that needs the adapter, a dead USB link kills the session
-> *there* and nowhere earlier. Pairing completes first, which makes it look like a protocol problem when it
-> is a transport problem. Signature on our side:
+> `/auth-setup` is the only mid-session step that needs the adapter, so a dead USB link fails the session
+> there and nowhere earlier. Pairing completes first, so it resembles a protocol fault; it is a transport
+> fault. Signature on the app side:
 > ```
 > [rust ] pair-verify OK → control channel encrypted
 > [rust ] POST /auth-setup (enc, 33 B body)
@@ -374,7 +377,7 @@ POST /feedback every 2 s
 
 - **Streams are not batched.** `audio(102)` arrived ~4 minutes after `screen(110)` in the reference run.
   Expect SETUPs throughout the session.
-- **Stream 130 accepted with a non-zero `streamID`** is accepted. The metadata plane exists and is consumed over `:9004` (Phase 7).
+- **Stream 130** is accepted with a non-zero `streamID`. The metadata plane exists and is consumed over `:9004` (Phase 7).
 
 ## Phase 7 — Localhost seam → MediaCodec
 
@@ -402,16 +405,16 @@ from {peer}; forwarding video → 127.0.0.1:{sink_port}"` are in `session.rs`.
 > therefore exist before the phone asks, and `AacPlayer.prime()` has already built a playing `AudioTrack` (safe: stereo AAC-LC 48 kHz is a wire-format
 > ceiling, and a format mismatch discards the primed track rather than imposing the wrong rate).
 >
-> Decoder warm-up measures 151 ms; a missing consumer (the phone streaming into a closed port) was the cause
-> of the old multi-second video lag. Expect:
+> Decoder warm-up: 151 ms. The former multi-second video lag was caused by a missing consumer (the phone
+> streaming into a closed port). Expect:
 > ```
 > [aac  ] primed AudioTrack 48000Hz 2ch — waiting for the stream
 > [cpui ] renderer attached to Surface          <- during pair-setup
 > [aac  ] adopting the primed AudioTrack
 > ```
-> **Video is deliberately NOT pre-configured.** `csd-0` arrives in-band and the IDR carries VPS+SPS+PPS
+> **Video is not pre-configured.** `csd-0` arrives in-band and the IDR carries VPS+SPS+PPS
 > itself, so a standing-by renderer configures from the keyframe message alone — no format guess, no
-> reconfigure when a guess is wrong. **Audio leads video by ~184 ms and that is irreducible:** audio plays on
+> reconfigure when a guess is wrong. **Audio leads video by ~184 ms (irreducible):** audio plays on
 > its first ADTS frame, video must wait for an IDR.
 
 | Seam | Framing |
@@ -471,8 +474,8 @@ Two teardown gaps were found on a device session (2026-08-28), both fixed:
 
 Exact commands: [`06_BRINGUP_RUNBOOK.md`](06_BRINGUP_RUNBOOK.md) §7.1 (logging revival: §7). The short form:
 
-1. Revive logging — `setprop persist.log.tag V`, `logcat -G 16M`. It boots effectively dead and silence looks
-   exactly like a dead app.
+1. Revive logging — `setprop persist.log.tag V`, `logcat -G 16M`. Logging is effectively off at boot, and
+   silence looks like a dead app.
 2. Re-assert `/tmp/no_escalate` on the box (tmpfs — it self-clears on every box reboot, re-arming the reboot
    ladder).
 3. Launch with credentials: `--es run full --es ssid '…' --es pass '…'`.
@@ -518,13 +521,13 @@ paging the phone and the phone showing an unknown-accessory prompt (observed 202
 | App's AirPlay LTPK (`carplay_peers.bin`) | **Adapter & logs ▸ Forget pairing**, `--es run ocbm_forget`, or `adb uninstall` |
 
 Forget Pairing and `ocbm_forget` clear the box's bond and the app's peer store together (a split brain here
-presents as `pair-verify` failing, which reads as broken crypto). The iPhone's record remains yours to clear
+presents as `pair-verify` failing, which reads as broken crypto). The iPhone's record must be cleared
 by hand. With `--es mac` the box clears that one bond plus all of its AirPlay peers and the app clears its
 whole peer store (no per-device mapping), so every other iPhone bonded to the adapter must be forgotten and
 re-paired too. With no adapter link it answers "No adapter connected — press Start first" and leaves the
 state word.
 
-A genuinely fresh pairing shows the full `pair-setup` M1/M3/M5 in the log. If it fast-paths straight to
+A fresh pairing shows the full `pair-setup` M1/M3/M5 in the log. If it fast-paths straight to
 `pair-verify`, a peer store survived and the test was not clean.
 
 #### The half-bond, and how it presents (device-observed 2026-09-08)
@@ -552,13 +555,13 @@ bluetoothd: Received connection result for "Wireless IAP" profile on device <box
 `paired 1` with `keys available ? No` is the signature: the Settings record exists, the keychain entry does
 not. Tapping the device gives "can't connect" forever.
 
-**Two traps in reading this.** The box logs an SDP `ServiceSearchRequest -- 0 match(es)` just before the
+**Misleading signals.** The box logs an SDP `ServiceSearchRequest -- 0 match(es)` just before the
 phone hangs up, which looks like the phone rejecting our service records; it is not (iOS enumerates all four
 records first, the connection dies at security enforcement, not discovery). And the box's `reconnect` loop
 keeps retrying, so the log fills with plausible activity while nothing can complete.
 
 **Remedy: clear BOTH sides, then re-pair.** `--es run ocbm_forget` (`MGMT_FORGET_ALL`) on the box, and
-Forget This Device on the iPhone. After a genuine two-sided clear the box logs `LOAD_LINK_KEYS(count=0)` and
+Forget This Device on the iPhone. After a two-sided clear the box logs `LOAD_LINK_KEYS(count=0)` and
 the next pair writes `NEW_LINK_KEY ... store_hint=1`; that pair of lines is the check that the slate is clean.
 
 Health check (derive the uid — it changes on every reinstall):
@@ -586,14 +589,14 @@ channel: no reconnect, no SETUP negotiation.
 (unused); `CAR_DRIVING_STATE` is `signature|privileged` and out of reach, so gear plus `CarUxRestrictions`
 (no permission needed) replaces `CarDrivingStateManager`'s `PARKED/IDLING/MOVING`.
 
-**Two findings that cost time:**
+**Findings:**
 1. **`uiMode` is NOT the night source on this head unit.** With vehicle night active, `cmd uimode night`
    reported `no` and `Configuration.uiMode` read day: GM does not propagate vehicle night into uiMode. The
    `NIGHT_MODE` property carries it; `uiMode` is only a fallback.
 2. **`setLimitedUI` does nothing without `/info` `limitedUIElements`.** `limitedUI` is a boolean; the array is
    the SET it applies to (iOS builds a bitmask from it; none means mask 0, acked 2xx, no effect). We declare
    `["softKeyboard","softPhoneKeypad","musicLists","longUserAlert"]` (`tools/info_plist_limitedui.py`),
-   mirroring the macOS box where the toggle demonstrably works; `softKeyboard` is the Apple Maps keyboard
+   matching the macOS box, where the toggle works; `softKeyboard` is the Apple Maps keyboard
    icon. See `docs/carplay/03_SDK_GROUND_TRUTH.md` §10.
 
 **Session-scoped; the assert must retry.** Both commands are refused with no event channel, so state is

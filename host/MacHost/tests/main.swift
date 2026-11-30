@@ -3424,12 +3424,12 @@ do {
 
     let full = decode(",\"bundle\":{\"commit\":\"8761597\",\"dirty\":false,\"profile\":\"ccpa\","
         + "\"built\":\"2026-11-11T22:51:07Z\",\"content_id\":\"\(cid)\",\"state\":\"ok\"}")
-    check(full?.bundle == CCPAInfo.BundleInfo(commit: "8761597", dirty: false, profile: "ccpa",
+    check(full?.bundle == CCPAInfo.BundleInfo(commit: "8761597", dirty: false,
                                               built: "2026-11-11T22:51:07Z", content_id: cid, state: "ok"),
-          "MGMT_INFO with `bundle`: all six members decoded")
+          "MGMT_INFO with `bundle`: all five members decoded; an older box's `profile` member is ignored")
 
     // The box's "nothing installed" object.
-    let absent = decode(",\"bundle\":{\"commit\":\"\",\"dirty\":false,\"profile\":\"\",\"built\":\"\",\"content_id\":\"\",\"state\":\"absent\"}")
+    let absent = decode(",\"bundle\":{\"commit\":\"\",\"dirty\":false,\"built\":\"\",\"content_id\":\"\",\"state\":\"absent\"}")
     check(absent?.bundle?.content_id == "" && absent?.bundle?.state == "absent", "absent bundle: empty id, state absent")
 
     // Tolerance: unknown members, missing members, mistyped members. None may cost the snapshot.
@@ -3453,7 +3453,7 @@ do {
     let c = OCBMClient(transport: t)
     let got = Mutex<CCPAInfo??>(nil)
     c.onBoxInfo = { info in got.withLock { $0 = info } }
-    let json = infoJSON(",\"bundle\":{\"commit\":\"8761597\",\"dirty\":true,\"profile\":\"ccpa\",\"built\":\"\",\"content_id\":\"\(cid)\",\"state\":\"ok\"}")
+    let json = infoJSON(",\"bundle\":{\"commit\":\"8761597\",\"dirty\":true,\"built\":\"\",\"content_id\":\"\(cid)\",\"state\":\"ok\"}")
     t.inject(OCBM.frame(channel: OCBM.chMgmt, flags: OCBM.fSom | OCBM.fEom, seq: 0, payload: [OCBM.mgmtInfo] + [UInt8](json)))
     check(waitUntil(1.0) { got.withLock { $0 } != nil }, "MGMT_INFO delivered via onBoxInfo")
     let delivered = got.withLock { $0 } ?? nil
@@ -3487,7 +3487,7 @@ do {
         BoxBundleIdentity(contentID: hex.isEmpty ? [UInt8](repeating: 0, count: 32) : hb(hex), state: state)
     }
     func info(_ hex: String, _ state: String, commit: String = "8761597", dirty: Bool? = false) -> CCPAInfo.BundleInfo {
-        CCPAInfo.BundleInfo(commit: commit, dirty: dirty, profile: "ccpa", built: "2026-11-11", content_id: hex, state: state)
+        CCPAInfo.BundleInfo(commit: commit, dirty: dirty, built: "2026-11-11", content_id: hex, state: state)
     }
 
     check(S.merge(ack: nil, info: nil, infoIsNewer: false) == nil, "neither source: nothing to show (older box)")
@@ -3504,7 +3504,7 @@ do {
 
     // INFO only (the snapshot outlived the session, or the ACK had no tail).
     let i = S.merge(ack: nil, info: info(cidA, "ok"), infoIsNewer: true)
-    check(i?.shortID == "ab02dea48b4c" && i?.commit == "8761597" && i?.profile == "ccpa" && i?.built == "2026-11-11" && i?.dirty == false,
+    check(i?.shortID == "ab02dea48b4c" && i?.commit == "8761597" && i?.built == "2026-11-11" && i?.dirty == false,
           "INFO only: id, state and provenance from the snapshot")
 
     // Both, same id, ACK newer: ACK's state, snapshot's provenance.
@@ -3519,8 +3519,8 @@ do {
     // bundle A with commit 8761597; the new link's ACK says bundle B. B must not inherit A's commit.
     let reflash = S.merge(ack: ack(cidB, OCBM.bundleOk), info: info(cidA, "ok", dirty: true), infoIsNewer: false)
     check(reflash?.shortID == "75e7c1c0ca73", "re-flash: the new link's id is shown")
-    check(reflash?.commit == "" && reflash?.profile == "" && reflash?.built == "" && reflash?.dirty == nil,
-          "re-flash: the old snapshot's commit/profile/built/dirty are NOT attached to the new id")
+    check(reflash?.commit == "" && reflash?.built == "" && reflash?.dirty == nil,
+          "re-flash: the old snapshot's commit/built/dirty are NOT attached to the new id")
     check(reflash?.needsAttention == false, "re-flash: the old bundle's DIRTY does not flag the new one")
     // Two empty ids are not "the same bundle": no id, no attribution.
     let noid = S.merge(ack: ack("", OCBM.bundleCorrupt), info: info("", "corrupt"), infoIsNewer: false)

@@ -186,7 +186,7 @@ pub const CT_AIRPLAY_STATE: u8 = 0x1E; // box->host [CT_AIRPLAY_STATE][AIRPLAY_A
                                        // mode is left. The same two state bytes ride HELLO_ACK 40/41.
 pub const MODE_ACK_OK: u8 = 0; // accepted; the switch is in progress
 pub const MODE_ACK_BAD_PARAMS: u8 = 1; // the request did not parse or a field is out of range; mode unchanged
-pub const MODE_ACK_UNSUPPORTED: u8 = 2; // this box cannot run the mode (not installed); mode unchanged
+pub const MODE_ACK_UNSUPPORTED: u8 = 2; // this box cannot run the mode (its parts are missing: an INCOMPLETE install, Rule #1); mode unchanged
 
 // MODE_AIRPLAY request: `[CT_MODE_SELECT][MODE_AIRPLAY]` then TLVs `[tag u8][len u8][value]`, any order,
 // unknown tags skipped. SSID and PSK are required. See [`AirplayRequest`].
@@ -390,8 +390,8 @@ pub const SEV_HOST_GONE: u8 = 0x02; // STOP, or heartbeat watchdog expired
                                     // Phone presence on the box's phone-facing bus (2026-07-12): the supervisor gates projection on the
                                     // iPhone actually being on the bus and publishes /tmp/phone_present; ocbmd mirrors transitions to the
                                     // host so the app can show a TRUTHFUL "waiting for phone" immediately (not a 20 s no-A/V watchdog).
-pub const SEV_PHONE_PRESENT: u8 = 0x03; // iPhone (05ac) on the adapter bus
-pub const SEV_PHONE_ABSENT: u8 = 0x04; // no iPhone on the adapter bus — plug one in
+pub const SEV_PHONE_PRESENT: u8 = 0x03; // a phone is present: wired on the adapter bus, or a live wireless session
+pub const SEV_PHONE_ABSENT: u8 = 0x04; // no phone, wired or wireless
 
 // CH_MGMT sub-messages (the app's adapter/management tab). First payload byte = verb. Host->box requests are the
 // low range; box->host responses are the 0x8x range.
@@ -422,7 +422,7 @@ pub const CAP_MFI: u32 = 0x0000_0004;
 pub const CAP_IP: u32 = 0x0000_0008;
 pub const CAP_FILE: u32 = 0x0000_0010;
 pub const CAP_ETH: u32 = 0x0000_0020; // box can bridge a raw-ethernet netdev (ncm0) over CH_ETH
-pub const CAP_AIRPLAY: u32 = 0x0000_0040; // box can run MODE_AIRPLAY (airplayd + the mode script are installed)
+pub const CAP_AIRPLAY: u32 = 0x0000_0040; // box can run MODE_AIRPLAY (airplayd + the mode script present, as in every complete install)
 pub const CAP_MFI_TEST_SIGNER: u32 = 0x0000_0080; // the session-selectable AuthV3 signer is staged
 pub const CAP_MIC_HOST_ELD: u32 = 0x0000_0100; // wireless CarPlay can receive host-encoded AAC-ELD
 

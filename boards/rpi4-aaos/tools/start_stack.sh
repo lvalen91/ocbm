@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the wireless-CarPlay accessory stack on the Raspberry Pi (AAOS).
+# Start btd + carplayd on the Raspberry Pi (AAOS). REFUSES (Rule #1): not the complete OCBM set.
 #
 # This encodes the ONE launch environment the stack needs. Every variable below is an opt-in gate:
 # unset, the binaries behave exactly as they do on a CCPA, which is why they can be shared.
@@ -11,6 +11,9 @@
 # obvious one.
 
 set -euo pipefail
+# Rule #1 gate (owner, 2026-11-30): refuse until this target has the complete OCBM set.
+echo "REFUSED (Rule #1): no complete OCBM set exists for the Raspberry Pi 4 AAOS (aarch64) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed." >&2
+exit 1
 
 SERIAL=""
 RESTART=0

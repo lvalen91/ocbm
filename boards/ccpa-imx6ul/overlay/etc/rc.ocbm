@@ -134,7 +134,9 @@ case ${1:-} in
         ;;
     service)
         if [ ! -x /script/session_supervisor.sh ]; then
-            # a minimal overlay (ocbmd only): nothing long-running beyond what the relay runs
+            # The overlay is always the whole OCBM set (baseline/common/shared/ocbm-set), so a missing supervisor
+            # is a damaged install, not a mode: say so and stay out of the way of the relay.
+            log "ERROR: /script/session_supervisor.sh missing — this overlay is not the complete OCBM set; rewrite it"
             exec sleep 3600
         fi
         p=$(cat /run/ocbm/state-saver.pid 2> /dev/null)

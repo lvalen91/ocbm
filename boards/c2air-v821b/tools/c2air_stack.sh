@@ -1,5 +1,9 @@
 #!/bin/sh
-# Full C2Air wireless-CarPlay stack. Runs BEFORE the accessory switch (which takes ADB away).
+# C2Air wireless-CarPlay bring-up (btd + carplayd only: NOT the OCBM set, so it refuses — Rule #1).
+# Runs BEFORE the accessory switch (which takes ADB away).
+# Rule #1 gate (owner, 2026-11-30): refuse until this target has the complete OCBM set.
+echo 'REFUSED (Rule #1): no complete OCBM set exists for the C2Air (riscv32) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed.' >&2
+exit 1
 exec >/tmp/stack.log 2>&1
 
 # `pkill` has no symlink on this rootfs though busybox has the applet; av.rs shells out to a bare

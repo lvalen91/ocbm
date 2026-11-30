@@ -183,8 +183,10 @@ and never passes through AudioFocus or an `AudioTrack`. `type="mix"` sums source
 ### Decoding the voice seam
 
 `:9003` carries raw AAC-ELD access units, not ADTS, so `MediaCodec` needs a hand-built `csd-0`
-(`VoiceRouter.eldCsd`) from the encoder's real AudioSpecificConfig
-(`docs/ops/05_AUDITS.md`, "eld-codec ELD-SBR ASC"):
+(`VoiceRouter.eldCsd`). For 16 kHz mono it is the ELD-SBR AudioSpecificConfig the mic-uplink encoder emitted
+before its SBR fix (`docs/ops/05_AUDITS.md`, "eld-codec ELD-SBR ASC"); since `536dfb8` (2026-08-16) that
+encoder emits the plain-ELD `f8f03000`, the iPhone's own `speechRecognition` ASC
+(`docs/ops/06_CORRECTIONS_LEDGER.md` R-13-2):
 
 ```
 csd-0 = f8 f0 31 2c 00 bc 00     // 16 kHz mono: AAC-ELD, SBR enabled by fdk auto-mode, frameLength 480
@@ -204,9 +206,9 @@ Device-proven GM behaviours shared by `AacPlayer` and the voice tracks.
    apps on this unit (`createTrack_l(8): AUDIO_OUTPUT_FLAG_FAST denied by server`), so low-latency mode buys
    nothing and can add jitter. Not AOSP-documented.
 2. **Buffer sizing.** Voice: §2 (stock device buffer). Media: `AacPlayer.TRACK_BUFFER_MS` = 750, floored at
-   2 x `getMinBufferSize`. Rationale: a 2026-09-09 session with an 85-160 ms buffer logged `[aac ] stopping — 843 frames
-   played, 0 dropped (no track), 6 underruns`, 5 of 6 in the first 9 s; that is smaller than the phone's ~200 ms
-   delivery pause. AudioFlinger will not mix a fresh `MODE_STREAM` track until its
+   2 x `getMinBufferSize`. Rationale: a 2026-09-09 session with an 85-160 ms buffer (smaller than the phone's
+   ~200 ms delivery pause) logged `[aac ] stopping — 843 frames
+   played, 0 dropped (no track), 6 underruns`, 5 of 6 in the first 9 s. AudioFlinger will not mix a fresh `MODE_STREAM` track until its
    buffer has filled once (`Track::isReady`: `framesReady >= bufferSizeInFrames`), so that depth is the initial
    lead. The phone starts a media stream at roughly realtime with no pre-roll burst, so the lead equals the
    track buffer exactly and only an audible underrun grows it. Expected side effects, not faults: ~750 ms to
@@ -268,9 +270,11 @@ the onset.
 
 ### Build
 
-`mic-uplink-eld` is enabled by default (`native/carplay-jni/Cargo.toml`; opt-out for the separate arm64 Pi
-build) with libfdk-aac 2.0.3 cross-built for `x86_64-linux-android`. `tools/build_apk.sh` exports `FDK_AAC_PREFIX` and
-fails fast if the archive is missing. Rebuild recipe:
+`mic-uplink-eld` is enabled by default for every APK ABI (`native/carplay-jni/Cargo.toml`) with libfdk-aac 2.0.3
+cross-built for the APK's ABI. The separate Pi `carplayd` build links an arm64 libfdk-aac from
+`boards/rpi4-aaos/tools/build_fdk_aac_arm64.sh`. `tools/build_apk.sh` exports `FDK_AAC_PREFIX`
+(`scratchpad/fdk/install-android-x86_64` by default, `install-android-arm64` with `GMCCPA_ANDROID_ABI=arm64-v8a`)
+and fails fast if the archive is missing. Rebuild recipe (x86_64):
 
 ```bash
 # from the repo root; scratchpad/ is gitignored
@@ -284,7 +288,7 @@ cd src-android && ./configure --host=x86_64-linux-android \
 make -j8 && make install
 ```
 
-The trap: fdk-aac 2.0.3 includes AOSP's `<log/log.h>` under `__ANDROID__` for `android_errorWriteLog()` in two
+Build caveat: fdk-aac 2.0.3 includes AOSP's `<log/log.h>` under `__ANDROID__` for `android_errorWriteLog()` in two
 CVE-hardening bounds checks in `libSBRdec/src/lpp_tran.cpp`. That header ships with the platform tree, not the
 NDK. `scratchpad/fdk/stub/log/log.h` is a no-op stand-in; the bounds checks still run and clamp. Also build
 `receiver` from its own directory, or workspace feature unification drags `eld-codec` in elsewhere
@@ -334,11 +338,12 @@ Two logs settle it on the next session; neither needs a verbose flag:
 | Half | Where | Line |
 |---|---|---|
 | App side: which sink each stream landed on | logcat | the `DROPPED` error above |
-| Box side: negotiated `audioType` per stream | airplayd stderr -> `[box:…]` in logcat | `[session] SETUP phase2 audio({ty}) … audioType={..} -> dataPort {..}` |
-| Box side: sink chosen per stream | airplayd stderr | `[audio] stream {ty} {codec} → {label} :{port} ({sr}Hz {ch}ch)` |
+| Receiver side: negotiated `audioType` per stream | native core (`libcarplayjni`) stderr -> `[rust ]` in logcat | `[session] SETUP phase2 audio({ty}) … audioType={..} -> dataPort {..}` |
+| Receiver side: sink chosen per stream | native core stderr -> `[rust ]` in logcat | `[audio] stream {ty} {codec} → {label} :{port} ({sr}Hz {ch}ch)` |
 
-Both box lines are bare `eprintln!`s in `crates/vendor/receiver/src/session.rs` (the `SETUP phase2 audio(`
-line and `spawn_audio`), ungated, reaching this app's logcat via the `CH_LOG` box-log stream. A fourth line
+Both receiver lines are bare `eprintln!`s in `crates/vendor/receiver/src/session.rs` (the `SETUP phase2 audio(`
+line and `spawn_audio`), ungated, reaching this app's logcat through the native core's stdout/stderr pipe
+(`native/carplay-jni/src/lib.rs`). A fourth line
 dumps the full stream dict for types 100..=112 and is marked for removal; do not build a procedure on it.
 
 Reading: a type-102 / `audioType=media` SETUP with audio still failing points at the focus path; no 102 stream
@@ -346,15 +351,15 @@ but a `compatibility` SETUP points at the atype-5 drop, and the fix would be a P
 advertised because they are part of `preset_wireless_8`, the device-proven-as-a-whole preset, and `audioFormats`
 is a reconnect-only key in `/info`.
 
-Do not remove entry 1 until a capture shows the mic running on an AAC-ELD input format; treat it as load-bearing. Entry 2
+Do not remove entry 1 until a capture shows the mic running on an AAC-ELD input format. Entry 2
 (type 101 `compatibility`, output-only) carries no mic obligation and can be removed in its own change with its
 own truck test; a regression there presents as "no audio at all", so bundle nothing with it.
 
 ### `cornerMasks`
 
-An Apple affordance for rounded display cutouts, irrelevant to a rectangular panel and not advertised
-(`levers::set_cornermasks(false)`). Cited only as one of the two historical `-16720` teardowns, evidence that
-`enabledFeatures` tokens, not `audioFormats` entries, are what kills a session.
+An Apple affordance for rounded display cutouts; irrelevant to a rectangular panel and not advertised
+(`levers::set_cornermasks(false)`). Cited here only as one of the two historical `-16720` teardowns: `enabledFeatures`
+tokens, not `audioFormats` entries, kill a session.
 
 ---
 

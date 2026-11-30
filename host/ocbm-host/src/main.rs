@@ -12,7 +12,11 @@
 //!                                                (The sticky /script/ncm_only flag is implemented on modified stock
 //!                                                firmware; the c2air research repo docs/userspace-spec.md D9/D14
 //!                                                replaces it with a runtime switch that a reboot reverts.)
-//!   ocbm-host push  [vid pid] <local> <remote> [mode-octal]   verified file deploy (default mode 755)
+//!   ocbm-host push  [vid pid] <local> <remote> [mode-octal]   verified single-file transfer (default mode 755); manual,
+//!                 owner-authorized only — hand-copied OCBM parts make the unit an INCOMPLETE install (Rule #1)
+//!                                                (manual, owner-directed development only — NOT an OCBM
+//!                                                install/update path; a unit with hand-copied parts is
+//!                                                INCOMPLETE and must not be distributed)
 //!   ocbm-host pull  [vid pid] <remote> <local> [mode-octal]   verified file retrieval (box -> host)
 //!   ocbm-host bridge [vid pid] [iface]         bridge the box netdev (default ncm0) over CH_ETH; decode frames
 //!   ocbm-host setup-relay [vid pid] [secs] <cfg.yaml> [--author] [--mute-once]
@@ -257,7 +261,7 @@ fn do_hello(link: &mut Link) {
                 if let Some((ap, sess)) = p::hello_ack_airplay(&out[..l]) {
                     println!(
                         "airplay-only mode: {} (ap={} session={})",
-                        if caps & p::CAP_AIRPLAY != 0 { "supported" } else { "not installed" },
+                        if caps & p::CAP_AIRPLAY != 0 { "supported" } else { "MISSING (INCOMPLETE OCBM install — must not be distributed)" },
                         p::airplay_ap_name(ap),
                         p::airplay_session_name(sess)
                     );
@@ -462,10 +466,13 @@ fn mode_mfi(link: &mut Link, test_signer: bool) -> bool {
 ///
 /// WHY THIS EXISTS: the opcode has been in `ocbm-proto` and handled by `ocbmd` since the CCPA tab
 /// shipped, but the ONLY way to send it was the macOS app (its "Enter NCM maintenance mode" button
-/// or the `carlink://box/enter-ncm` URL). That made every box deploy a manual mode flip: open the
-/// app, click, close the app so it releases the USB device, then push. With this verb the whole
-/// cycle scripts — see `tools/box_deploy.sh`, which latches on over OCBM, flips the box, waits for
-/// ssh and pushes over scp.
+/// or the `carlink://box/enter-ncm` URL). That made every NCM entry a manual mode flip: open the
+/// app, click, close the app so it releases the USB device. With this verb the flip is scriptable — see
+/// `tools/box_deploy.sh`, which latches on over OCBM, flips the box, waits for ssh and copies files
+/// over scp. That is a MANUAL single-file transfer tool for owner-directed development, used only
+/// with the owner's direct authorization; it is not an OCBM install/update path (the one installer
+/// installs the complete set), and a unit with hand-copied parts is INCOMPLETE and must not be
+/// distributed.
 ///
 /// The box ACKs BEFORE it reboots (`ocbmd` arms `/script/ncm_only`, ACKs, then reboots), so a
 /// received ACK means "accepted", not "already in NCM" — the caller must poll for the NCM address.
@@ -679,7 +686,8 @@ fn mode_pull(link: &mut Link, remote: &str, local: &str, mode: u32) -> bool {
 
 /// Push a local file to the box over CH_FILE: OPEN -> stream DATA -> CLOSE(crc,size).
 /// The box verifies the end-to-end CRC-32, chmods to `mode`, and atomically renames into
-/// place — a reliable replacement for base64-over-UART deploys. Returns true on success.
+/// place — a reliable replacement for base64-over-UART single-file transfers (manual, owner-directed
+/// development only; not an OCBM install/update path). Returns true on success.
 fn mode_push(link: &mut Link, local: &str, remote: &str, mode: u32) -> bool {
     let data = match std::fs::read(local) {
         Ok(d) => d,
@@ -1739,6 +1747,7 @@ fn main() {
                 .unwrap_or(0o755);
             if local.is_empty() || remote.is_empty() {
                 eprintln!("usage: ocbm-host push [vid pid] <local> <remote> [mode-octal]");
+                eprintln!("  manual transfer, owner-authorized only: hand-copied OCBM parts = INCOMPLETE install, not for distribution (Rule #1)");
                 std::process::exit(2);
             }
             if !mode_push(&mut link, local, remote, mode) {

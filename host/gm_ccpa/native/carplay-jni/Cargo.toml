@@ -43,15 +43,13 @@ pairing  = { path = "../../../../crates/vendor/pairing" }
 mfi      = { path = "../../../../crates/vendor/mfi" }
 
 # `mic-uplink-eld` statically links a cross-built libfdk-aac, so it needs FDK_AAC_PREFIX pointing at
-# a prefix built for the SAME ABI. Only `install-android-x86_64` exists today, which is why the
-# aarch64 (Raspberry Pi) build cannot enable it yet.
+# a prefix built for the SAME ABI. Both `install-android-x86_64` and `install-android-arm64` exist;
+# `tools/build_apk.sh` selects `install-android-$FDK_TARGET` (arm64 with GMCCPA_ANDROID_ABI=arm64-v8a),
+# so the x86_64 truck build and the aarch64 (Raspberry Pi) build both link it.
 #
-# It is DEFAULT-ON so the x86_64 truck build is byte-for-byte unaffected — `tools/build_apk.sh`
-# needs no change and keeps producing the same artifact. The Pi build opts out with
-# `--no-default-features`, which costs only the Siri mic uplink — already a known gap
-# (README "Remaining known gaps"), not a blocker for a video/audio/touch session.
-# To restore it on arm64: build libfdk-aac 2.0.3 for aarch64 per docs/13_AUDIO_ROUTING.md
-# §229-250 and drop `--no-default-features`.
+# It is DEFAULT-ON, so `tools/build_apk.sh` needs no feature flags for either ABI. A build with
+# `--no-default-features` drops only the Siri mic uplink; it is not a blocker for a
+# video/audio/touch session. Rebuild recipe for libfdk-aac 2.0.3: docs/13_AUDIO_ROUTING.md §4.
 [features]
 default = ["mic-uplink-eld"]
 mic-uplink-eld = ["receiver/mic-uplink-eld"]

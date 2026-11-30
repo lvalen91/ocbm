@@ -1,6 +1,6 @@
 # 04 — System model: what this project builds
 
-**Canonical.** Where another doc in this repo disagrees on *what the system is*, this one is right.
+**Canonical** for *what the system is*: where another doc in this repo disagrees, this one governs.
 Reading order: this file (what it is, and why it is built this way) → [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md)
 (wire-level ordering, authoritative on session sequencing) → [`01_FINDINGS.md`](01_FINDINGS.md) (proven on
 hardware) → [`00_HANDOFF.md`](00_HANDOFF.md) (current state).
@@ -11,21 +11,20 @@ hardware) → [`00_HANDOFF.md`](00_HANDOFF.md) (current state).
 
 A **wireless-only** CarPlay receiver running as an **unprivileged Android app** on a 2024 Silverado
 head unit (GM Info 3.7 / `gminfo37`, Android 12 / API 32, x86_64). The iPhone streams CarPlay to the
-app **over the vehicle's own 5 GHz hotspot** (its SSID is deliberately not recorded in these docs; bridge `br0`,
-head unit at `192.168.5.1`). No cable ever connects the iPhone to anything in this design.
+app **over the vehicle's own 5 GHz hotspot** (SSID deliberately not recorded in these docs; bridge `br0`,
+head unit at `192.168.5.1`). The iPhone uses no cable in this design.
 
-A Carlinkit **CPC200-CCPA** adapter, on USB and speaking a custom protocol (**OCBM**), does exactly two
-jobs: it is the phone's **Bluetooth radio**, and it is the **MFi coprocessor**. It is not the AirPlay
-endpoint, it is not an access point, and no media ever crosses it.
+A Carlinkit **CPC200-CCPA** adapter, on USB and speaking a custom protocol (**OCBM**), has two jobs:
+the phone's **Bluetooth radio** and the **MFi coprocessor**. It is not the AirPlay endpoint or an access
+point, and it carries no media.
 
-There are two such adapters, and they are interchangeable. Both run identical OCBM firmware built
-from `ocbm`, on identical hardware **except the WLAN chipset** — one NXP IW416, one Realtek
-RTL8822CS. The firmware's `radio_caps` layer (`RADIO_CHIP`, `RADIO_BT_ATTACH`, `RADIO_WLAN_MODULES`,
-`RADIO_BT_AFTER_WLAN`) abstracts that difference, so nothing in this app is chipset-aware and neither
-box is "the test box". Two places where the variant is nonetheless observable: the Realtek part must load
-its WLAN driver before Bluetooth will attach, which makes `wlan0` exist (§2), and the two boxes derive
-different identities (each box's Bluetooth name is derived from its own identity), so a phone bonded to
-one holds no record for the other.
+Two interchangeable adapters run identical OCBM firmware built from `ocbm` on identical hardware
+**except the WLAN chipset**: one NXP IW416, one Realtek RTL8822CS. The firmware's `radio_caps` layer
+(`RADIO_CHIP`, `RADIO_BT_ATTACH`, `RADIO_WLAN_MODULES`, `RADIO_BT_AFTER_WLAN`) abstracts the difference;
+nothing in this app is chipset-aware and neither box is "the test box". The variant is observable in two
+places: the Realtek part must load its WLAN driver before Bluetooth will attach, which makes `wlan0` exist
+(§2), and the two boxes derive different identities (each box's Bluetooth name is derived from its own
+identity), so a phone bonded to one holds no record for the other.
 
 **Install identity and USB attach.** The app installs as package `android.car.usb.handler` (classes stay
 `zeno.gmccpa.*`; `tools/build_apk.sh` `INSTALL_PKG`). GM's fixed USB handler is that literal package, so on
@@ -49,10 +48,10 @@ never prompts: it logs `SKIP_NO_GRANT` and the driver's Start asks as before (`A
 Everything above describes **Mode A** (`AppMode.OCBM`), the shipping default and, before 2026-11-29, the only
 mode: a CCPA adapter supplies Bluetooth and MFi over OCBM. A first-launch picker (also reachable later from
 "Adapter & logs" → "Switch connection mode") now also offers **Mode B** (`AppMode.BT_DIRECT`), labelled
-"testing" in the picker UI. Nothing about Mode A changed when the picker was added; until a mode is chosen the
-app dispatches nothing (no OCBM claim, no Mode B start).
+"testing" in the picker UI. The picker did not change Mode A. Until a mode is chosen the app dispatches
+nothing (no OCBM claim, no Mode B start).
 
-**Mode B drives the GM radio's own Bluetooth itself, with no CCPA and no OCBM at all.**
+**Mode B drives the GM radio's own Bluetooth, with no CCPA and no OCBM.**
 `zeno.gmccpa.bt.BtDirectController` makes the radio discoverable, opens two RFCOMM/SDP listeners under the real
 iAP2 service name (`"iAP2"`) — the CarPlay EIR marker UUID `d31fbf50-5d57-2797-a240-41cd484388ec` first, then
 the accessory UUID `00000000-deca-fade-deca-deafdecacaff`, the order GM's own `BtRfcommServer` uses — and runs
@@ -67,16 +66,14 @@ it specifically, and any binary meeting the CLI contract can be swapped in with 
 
 Once an iAP2 link reaches Identified and the phone's `0x5702` request arrives, the driver replies with `0x5703`
 carrying the **same vehicle hotspot credentials the user already entered for Mode A** — Mode B asks for them
-with the identical prompt and storage (`HotspotPrefs`), not a separate flow. From there the iPhone joins the
-vehicle hotspot and the **existing, unmodified `CarPlayRx` receiver and A/V pipeline run exactly as in Mode A**;
-nothing downstream of the handoff differs between the two modes. The app does not host its own SoftAP in either
-mode (that is future work, out of scope today) — the user supplies the radio's existing hotspot credentials by
-hand in both.
+with the identical prompt and storage (`HotspotPrefs`), not a separate flow. The iPhone then joins the
+vehicle hotspot and the **unmodified `CarPlayRx` receiver and A/V pipeline run as in Mode A**; nothing
+downstream of the handoff differs between the two modes. The app hosts no SoftAP in either mode (future work,
+out of scope); the user enters the radio's existing hotspot credentials by hand in both.
 
-Device-proven (2026-11-29): Mode B reaches a complete, live, interactive CarPlay session end to end (real video
-decode/render, real audio, touch input) against a real iPhone, using the self-generated test credential above —
-the full chain (Bluetooth pairing → MFi cert/sign → Wi-Fi handoff → CarPlay session) works with no CCPA box
-involved. `zeno.gmccpa.BtReconnectReceiver`, a manifest-declared receiver matched to the one remembered
+Device-proven (2026-11-29): Mode B runs a complete interactive CarPlay session (video decode/render, audio,
+touch input) against a real iPhone with the self-generated test credential above. The full chain (Bluetooth
+pairing → MFi cert/sign → Wi-Fi handoff → CarPlay session) works with no CCPA box. `zeno.gmccpa.BtReconnectReceiver`, a manifest-declared receiver matched to the one remembered
 CarPlay phone address, exists to re-launch the app on a Bluetooth reconnect while it is closed. Known current
 limitations (BT/telephony audio-focus contention with the radio's native Bluetooth stack, the reconnect
 receiver's launch reliability, and why GM's own production MFi path is not reachable from this app) are tracked
@@ -96,7 +93,7 @@ in [`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of
 The app runs **on the AP host**, so client isolation never applies to it — see
 [`01_FINDINGS.md`](01_FINDINGS.md) §2.
 
-**The box-side A/V layer is not gated off, and that is deliberate for now.** `av::ensure_av_layer`
+**The box-side A/V layer is not gated off (deliberate, for now).** `av::ensure_av_layer`
 is called unconditionally after the `0x5703` write (`crates/vendor/wireless/src/bt_driver.rs`), so the
 box's `carplayd` (which carries the in-process mDNS discovery) starts, latches "A/V layer up" and carries no media for us. An `AV_DISABLED` gate
 that stops it from spawning does not exist; it would be a Rust change in
@@ -112,8 +109,8 @@ chipset requires the WLAN driver before BT attach - loading it (driver only, no 
 Bench observation 2026-09-09 on that box: `carplayd` (mDNS discovery) advertised a **second**
 `CarPlay._airplay._tcp` on `:5000` at `192.168.43.1`, under a different identity (`device id <MAC-1>`,
 `pi 1544acf6-…`) from the app's and from the one the box presented over Bluetooth. No harm resulted
-(`192.168.43.1` is the box's own unbridged interface; the phone is on `br0`), but "unreachable" is an accident
-of routing, and a competing AirPlay endpoint with a mismatched deviceID is the fault class of Phase 5 in
+(`192.168.43.1` is the box's own unbridged interface; the phone is on `br0`), but it is unreachable only by
+routing, and a competing AirPlay endpoint with a mismatched deviceID is the fault class of Phase 5 in
 [`12_OBSERVED_FLOW.md`](12_OBSERVED_FLOW.md). `AV_DISABLED` is worth doing; re-check on any box whose WLAN
 chipset needs the driver up for BT.
 
@@ -139,7 +136,7 @@ native-protocol app (`carlink_native` matches `0x1520/0x1521` only) from claimin
 no RTC battery), `CT_SUBSCRIBE` with the session config — including `wifi_ap: false`
 (`OcbmProbe.btOnlyConfig()`) — and a 1 Hz `CT_HEARTBEAT`.
 
-**The app is the ignition.** The box's radios are off at boot; `ocbmd` mirrors host presence to
+**The app starts the box's radios.** They are off at boot; `ocbmd` mirrors host presence to
 `/tmp/host_present` on the `CT_SUBSCRIBE` edge, and the box's `wireless_up()` brings the radios up from
 there, reading `wifi_ap:false` out of that same config to suppress its own SoftAP (the `BOX_WIFI_AP = 0`
 branch inside `wireless_up()`, `tools/session_supervisor.sh`, logging `box SoftAP SUPPRESSED`) while
@@ -150,7 +147,7 @@ routes in §1 and the other triggers in §4e.
 The box's `CT_BOX_HEALTH` (`0x1A`) report carries per-subsystem readiness bits, including `BH_HCI_PRESENT`
 (bit 0), which the box sets from `HCIGETDEVINFO` on a raw HCI socket — the same ioctl `hciconfig` uses to
 print `UP RUNNING` (ioctl in `fn hci0_up`, set in `box_health_tick`, both in `box/ocbmd/src/main.rs`).
-This is the signal the app's lifecycle layer (§4b) uses to know the box's radios actually came up, not just
+This is the signal the app's lifecycle layer (§4b) uses to know the box's radios came up, not only
 that `ocbmd` answered.
 
 ### Phase 1 — Bluetooth bring-up and phone attach
@@ -180,20 +177,20 @@ app's: they ride the `CT_SUBSCRIBE` YAML (`wifi_ssid`/`wifi_pass`, `SubscribeCon
 supervisor (`apply_host_wifi_creds`) rewrites `/etc/hostapd.conf` from `/etc/hostapd.conf.stock` before
 `btd` starts. The box's `read_hostapd_ap_config()` (unchanged) then reads that file to build `0x5703`. No
 channel is sent: the app does not supply one, so the supervisor strips any `channel=` only when a channel is
-supplied and the box keeps its stock hostapd channel line (owner, 2026-10-07). There are no compiled-in
-credentials, OD-7A: with none saved, a start opens the hotspot dialog instead of subscribing. The box's AP
-never comes up. The iPhone leaves Bluetooth-only and joins the vehicle hotspot on `br0`. There is no join
-confirmation over iAP2 — a successful `0x5703` write is the only signal, and iOS retries `0x5702` two or
-three times as a matter of course, so the handler must be idempotent.
+supplied and the box keeps its stock hostapd channel line (owner, 2026-10-07). No credentials are compiled
+in (OD-7A): with none saved, a start opens the hotspot dialog instead of subscribing. The box's AP never comes
+up. The iPhone leaves Bluetooth-only and joins the vehicle hotspot on `br0`. iAP2 has no join confirmation:
+a successful `0x5703` write is the only signal. iOS routinely retries `0x5702` two or three times, so the
+handler must be idempotent.
 
 The passphrase cannot be read programmatically by any app on this head unit; the driver enters it once
 from the OS hotspot GUI (`com.gm.hmi.connection`'s `WifiHotspotActivity` — keep that package).
 
 ### Phase 4 — the app becomes the accessory on Wi-Fi
 
-The app advertises `_airplay._tcp` on `br0` via **two adverts run concurrently, deliberately**
-(`CarPlayRx.advertise()`, "ALONGSIDE NsdManager" comment block): `NsdManager.registerService` (primary — the
-one iOS has demonstrably indexed) **and** a hand-rolled, self-hosted `MdnsResponder`. The second exists
+The app advertises `_airplay._tcp` on `br0` via **two concurrent adverts, by design**
+(`CarPlayRx.advertise()`, "ALONGSIDE NsdManager" comment block): `NsdManager.registerService` (primary; the one iOS
+is observed to index) **and** a hand-rolled, self-hosted `MdnsResponder`. The second exists
 because AOSP drops `NsdServiceInfo.setHost()` on registration, so `NsdManager` cannot set the SRV target,
 and it shares GM's `Android.local` host, whose Bonjour record wins the endpoint-index race whenever GM
 registers first (`MdnsResponder` class KDoc, "Why this exists"). `MdnsResponder` answers mDNS itself, owns
@@ -204,8 +201,8 @@ that carries the app's own deviceID — consistent with what the box presented o
 **Discovery is bidirectional.** The accessory also *browses* `_carplay-ctrl._tcp` and dials the phone
 with `GET /ctrl-int/1/connect`; the phone then opens the **control** connection inbound
 (`CarPlayRx` class KDoc rule 1, the `dialsSinceInbound` KDoc, and the `ORDER IS LOAD-BEARING` comment in
-`CarPlayRx.start()`). The app never dials the phone for the control channel itself, but it does have to make
-that outbound nudge. Two TXT values are load-bearing: `features` must carry the **Car** bit (high word
+`CarPlayRx.start()`). The app never dials the control channel itself, but it must send that outbound nudge.
+Two TXT values are load-bearing: `features` must carry the **Car** bit (high word
 bit 32) or iOS answers the connect-out and never opens RTSP; `features` / `deviceid` / `pi` must all equal
 what `/info` returns or pair-verify fails. See [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md) §3.
 
@@ -217,7 +214,8 @@ AirPlay DataStream for metadata and controls.
 ### Phase 5 — MFi during the session, relayed over OCBM
 
 `auth-setup` runs after pair-verify on **every** connect, not just first pairing, and calls the
-coprocessor twice — `create_signature` **then** `copy_certificate` (signature first). The app relays
+coprocessor twice — `copy_certificate` **then** `create_signature` (certificate first; the certificate format
+selects the SHA-1 or SHA-256 digest). The app relays
 both over OCBM `CH_MFI`; the chip's private key never leaves the CCPA.
 
 ### Phase 6 — a second, independent iAP2 session over the DataStream
@@ -226,7 +224,7 @@ Once the session is recording, the app opens a fresh iAP2 session over the AirPl
 stream type 130) carrying metadata and controls. It continues nothing from the Bluetooth link — full
 DETECT/SYN, MFi certificate + signature, and Identify all run again. That is two more chip calls.
 
-So: **six chip operations per session, four of them relayed by the app over `CH_MFI`** (table at §10 of
+Total: **six chip operations per session, four of them relayed by the app over `CH_MFI`** (table at §10 of
 [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md)). The OCBM link stays live for the whole session but still
 carries only kilobytes.
 
@@ -266,8 +264,8 @@ makes outbound flows on ephemeral ports advertised inside encrypted SETUP respon
 > cannot ask the box to stop sending a channel. `CH_VIDEO`/`CH_MEDIA_AUDIO`/`CH_ALT_VIDEO`/`CH_METADATA`/
 > `CH_INPUT`/`CH_MIC` stay silent here because the box-side A/V layer (§2: spawned, not gated) has no
 > phone media to carry in this role — the phone never joins the box's network, since the role is
-> `wifi_ap:false` (`SubscribeConfig.kt`). It is a box-side role change, not a protocol negotiation, which
-> is why the role flag is load-bearing rather than cosmetic.
+> `wifi_ap:false` (`SubscribeConfig.kt`). It is a box-side role change, not a protocol negotiation, so the
+> role flag is load-bearing.
 
 ---
 
@@ -276,8 +274,8 @@ makes outbound flows on ephemeral ports advertised inside encrypted SETUP respon
 *Wire ordering is in [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md) §8; landed-vs-deferred status in
 [`11_HARDENING_PLAN.md`](11_HARDENING_PLAN.md). Implemented in `SessionSupervisor.kt`.*
 
-State is an explicit machine, not inferred from which objects happen to be non-null. Three situations
-that need opposite responses have to stay distinguishable inside the reconnect loop:
+State is an explicit machine, not inferred from which objects are non-null. The reconnect loop must
+distinguish three situations that need different responses:
 
 1. the phone has not dialled back **yet** — wait;
 2. the phone dialled back and hung up — wait ~10 s, it usually returns;
@@ -299,8 +297,7 @@ IDLE ──onReceiverReady──→ RX_READY ──onBoxLinked──→ BOX_LINK
 ```
 
 Every state has an exit. Discovery is suspended in exactly `SESSION_UP`, `BOX_LOST_SESSION_UP` and
-`GRACE`, and running everywhere else including `STALLED` — the phone may return unprompted at any
-moment.
+`GRACE`, and runs everywhere else including `STALLED`, because the phone may return unprompted.
 
 **`SESSION_UP` is entered at pair-verify, not at accept.** The accept of a control connection on `:7011`
 stands the consumers and the CarPlay screen up at once (`CarPlayRx.onSessionUp` →
@@ -349,10 +346,9 @@ stands. A real phone that closes early on its own still arrives as `CLOSED` and 
   claimed, MFi proven" with no adapter on the bus (device-observed 2026-08-28).
 - **`CarPlayActivity.onSessionEnded()` tears the screen down on session end** — the LIVE screen does not
   linger after the phone disconnects (companion `onSessionEnded` in `av/CarPlayActivity.kt`).
-- **A readiness probe must not perturb what it measures.** `CarPlayRx.selfTest()` deliberately does not
-  dial `:7011` on loopback — since OD-7F `acceptLoop` refuses a local newcomer, so such a dial would only
-  log a refusal and prove nothing. Holding the bound, open `ServerSocket` is the capability that matters
-  and is directly observable.
+- **A readiness probe must not perturb what it measures.** `CarPlayRx.selfTest()` does not dial `:7011`
+  on loopback: since OD-7F, `acceptLoop` refuses a local newcomer, so such a dial would only log a refusal. The
+  check is the bound, open `ServerSocket`, which is directly observable.
 
 ### The recovery ladder
 
@@ -367,18 +363,18 @@ The ladder re-enters itself on a timer (`SessionSupervisor.escalate` arms the re
 produces no events). Its POSITION resets to rung 0 on a real session (`onSessionUp`, which also cancels the
 retry), on a session ending (`onSessionDown`) and on the box link going away outside GRACE (`onBoxLost`, so a
 retry armed before the transport died cannot fire into the relink); the per-rung cooldown stamps survive all
-three. Cooldowns are correctness, not politeness — see §4c. The ladder runs on its own; Restart Session
-clears its cooldowns, because those exist to stop the machine hammering the box unattended and a human
-request is not that (`SessionSupervisor.onOperatorRestart`; there is no separate "Recover" button).
+three. Cooldowns are required for correctness (§4c). The ladder runs on its own; Restart Session clears
+its cooldowns, because they rate-limit unattended recovery, not operator requests
+(`SessionSupervisor.onOperatorRestart`; there is no separate "Recover" button).
 
 **The ladder must not fire into live progress.** The blind retry carries the ORIGINAL `why` and would fire
 regardless of what the box and phone achieved since. `deferLadder()` cancels it on forward progress —
 `BTP_LINK_UP`/`AUTHENTICATING`, `BTP_IDENTIFIED`, `BTP_WIFI_HANDOFF`, and `onDialAccepted`. It deliberately
 does NOT reset `rung`: ladder position and cooldowns are earned state, and a phone that stalls again must
 resume where it left off. It only yields the CLOCK to the narrower deadline the new phase just armed (45 s
-handoff watchdog, or 15 s dial-back), each of which re-enters `escalate()` on expiry — so a genuinely stuck
-phone still escalates, just never on top of a live handshake. The failure this prevents, device-observed
-twice on 2026-09-08 (rung 2 shot a handshake in the back mid-authentication):
+handoff watchdog, or 15 s dial-back), each of which re-enters `escalate()` on expiry: a stuck phone still
+escalates, but never on top of a live handshake. Failure this prevents, device-observed twice on 2026-09-08
+(rung 2 fired mid-authentication):
 
 ```
 12:07:31.778  rung 1 (CT_RADIO off/on)
@@ -390,27 +386,27 @@ twice on 2026-09-08 (rung 2 shot a handshake in the back mid-authentication):
 12:07:55.659  BOX_HEALTH 0x43                  <- airplayd gone
 ```
 
-Rung 2 tears down the box's whole wireless stack, `airplayd` included, after which the phone 200-OK'd every
-`/ctrl-int/1/connect` nudge forever and never dialled back; iOS records this as `EAAccessoryLeft`.
-From the head-unit side alone it reads as failure point FP5 ("phone reads TXT, never SRV-queries us") and
-sends you hunting a phone-side fault that is not there. The session that finally succeeded that day did so
-**because the ladder had exhausted into STALLED**, which stops arming the retry: if a session only connects
-after the ladder is spent, suspect the ladder.
+Rung 2 tears down the box's whole wireless stack, `airplayd` included. The phone then answered every
+`/ctrl-int/1/connect` nudge with 200 OK and never dialled back; iOS records this as `EAAccessoryLeft`.
+From the head-unit side alone this looks like failure point FP5 ("phone reads TXT, never SRV-queries us"),
+a phone-side fault that is not there. That day's successful session connected only **after the ladder had
+exhausted into STALLED**, which stops arming the retry. If a session connects only after the ladder is
+spent, suspect the ladder.
 
-**Rung 3 is not an action, and that is deliberate.** A full manual reset — box power-cycled, app
-relaunched, receiver re-bound, Bluetooth re-paired, Wi-Fi re-joined through the proper CarPlay prompt —
+**Rung 3 is a message, not an action (by design).** A full manual reset (box power-cycled, app
+relaunched, receiver re-bound, Bluetooth re-paired, Wi-Fi re-joined through the proper CarPlay prompt)
 did not always recover a 2026-08-27 stall where iOS read `_airplay._tcp` TXT and issued no SRV query (not seen since
 the later multicast and advert fixes, owner 2026-11-29; `12` Failure Point 5). Nothing then tried from the head unit
-cleared it; an app that keeps silently retrying what cannot work is worse
-than one that says so. The failure rung 3 exists for is a bond mismatch (§4c.4), and no rung the app can
-reach repairs a key the *phone* has thrown away. If rung 3 ever grows a body, it should name the specific
-remedy — forget on both sides and re-pair — rather than retry the reconnect the box is already retrying.
+cleared it, so the app reports the stall instead of retrying silently. Rung 3 targets a bond mismatch
+(§4c.4); no rung the app can reach repairs a key the *phone* has discarded. If rung 3 gains an action, it
+should be the specific remedy (forget on both sides and re-pair), not another reconnect the box is already
+retrying.
 
 ---
 
 ## 4c. Constraints that bound any recovery design
 
-These interlock, and a design that ignores one will break the session it is trying to rescue.
+These interlock; a design that ignores one breaks the session it is trying to rescue.
 
 1. **`CT_SUBSCRIBE`'s Wi-Fi credentials are one-shot.** The box applies them only inside
    `wireless_up()`, on the `host_present` 0→1 edge. A later subscribe carrying credentials does not
@@ -421,19 +417,19 @@ These interlock, and a design that ignores one will break the session it is tryi
 3. **A `host_present` cycle inside ~20 s trips the box's flap detector**, escalating to an `ocbmd`
    restart and then a full box reboot.
 
-(1) + (2) + (3) mean "just restart both stacks" is the most expensive rung available and must be
+Together, (1)–(3) make restarting both stacks the most expensive rung available; it must be
 rate-limited. `CT_RADIO` resets the box's radios **without** touching `host_present`, so it is the
-strongest lever carrying no flap exposure at all.
+strongest lever with no flap exposure.
 
 4. **The box CAN page the phone, but only against a two-sided bond.** The box runs a `reconnect` loop that
    walks `/etc/carplay/bt_link_keys`, SDP-queries the phone and dials iAP2 RFCOMM outbound. Device-observed
    twice on 2026-09-08: the box paged the phone, brought up L2CAP, read the phone's `Wireless iAP v2`
-   record and resolved RFCOMM channel 1 — so the paging itself works.
+   record and resolved RFCOMM channel 1. Paging works.
 
-   What it cannot survive is a **one-sided bond**. When the box holds a link key the phone has
+   It cannot survive a **one-sided bond**. When the box holds a link key the phone has
    discarded, the authenticated RFCOMM connect times out after ~8 s
-   (`[reconnect] RFCOMM connect to channel 1 failed: connect timed out`), and iOS reports the mirror
-   image — `keys available ? No`, `retrieve key chain magic key data ... failed with result 150`, then
+   (`[reconnect] RFCOMM connect to channel 1 failed: connect timed out`), and iOS reports the converse:
+   `keys available ? No`, `retrieve key chain magic key data ... failed with result 150`, then
    `Connection to device ... failed - result was 431` on the *Wireless IAP* profile. The phone shows
    the accessory as paired while holding no key for it.
 
@@ -450,7 +446,7 @@ strongest lever carrying no flap exposure at all.
 *Device-proven 2026-09-08 on gminfo37. Implemented in `av/CarPlayActivity.kt`; geometry declared in
 `assets/info.bplist` via `tools/info_plist_viewareas.py` and primed in `native/carplay-jni/src/lib.rs`.*
 
-The app has exactly two display states, and CarPlay's own resize button switches between them.
+The app has two display states; CarPlay's own resize button switches between them.
 
 | | View area 0 | View area 1 |
 |---|---|---|
@@ -475,8 +471,8 @@ so `build_info` never runs; `native/carplay-jni/src/lib.rs` calls it once to pri
 `info::declared_view_area_count()`, without which the receiver refuses `requestViewArea index=1`.
 
 **iOS keeps the coded size CONSTANT and moves the crop.** Measured here: 130 parameter-set bursts with
-identical CSD and zero decoder reconfigurations. So there is one decoder, never two, and no
-re-negotiation — the buffer is always the full panel with iOS's UI drawn into the sub-rect and black
+identical CSD and zero decoder reconfigurations. Result: one decoder, never two, and no
+re-negotiation; the buffer is always the full panel with iOS's UI drawn into the sub-rect and black
 around it.
 
 ### The two rules that are easy to get wrong
@@ -487,7 +483,7 @@ around it.
    with `SurfaceControl.Transaction.setGeometry`, which keeps the layer on the hardware overlay
    (`composition=DEVICE`, `forceClientComposition=false`, `usesClientComposition=false`) — a
    `TextureView` would achieve the same picture by moving 2400x960 60 fps HEVC onto GPU composition.
-   The crop is also what stops us painting over GM's right-hand widget pane.
+   The crop also keeps the app from painting over GM's right-hand widget pane.
 2. **Toggle bar VISIBILITY, never window LAYOUT.** AAOS insets the CONTENT, not the window: `mBounds`
    is the full panel and `mWindowingMode=fullscreen` in both states, and GM's bars are higher-Z
    system-UI windows that overlay ours by default. So `LAYOUT_STABLE | LAYOUT_FULLSCREEN |
@@ -502,11 +498,11 @@ never a new coordinate system.
 
 ### Timing
 
-The transition is asymmetric and deliberately not interpolated — the app cannot see iOS's per-step
-rect (the `AirPlayScreenHeader` carrying it is consumed in-process before the seam), so any ramp runs
-on a different clock. Growing applies the target at once; shrinking waits the animation out and then
-snaps, because a crop that leads iOS clips its animation. Safe to schedule blind because the duration
-is ours — the receiver sends `animationDurationMillis` itself.
+The transition is asymmetric and not interpolated: the app cannot see iOS's per-step rect (the
+`AirPlayScreenHeader` carrying it is consumed in-process before the seam), so any ramp would run on a
+different clock. Growing applies the target at once; shrinking waits the animation out and then snaps,
+because a crop that leads iOS clips its animation. Scheduling without the rect is safe because the duration
+is ours: the receiver sends `animationDurationMillis` itself.
 
 A non-privileged app cannot drive GM's bar show/hide animation in step with iOS's; that is system
 UI's own transition.
@@ -617,7 +613,7 @@ activity, unmeasured). Procedure and bench checks: `06_BRINGUP_RUNBOOK.md` §4,
 "Steering-wheel Voice button → Siri".
 
 **Media card and launcher tile (v5.9 MED).** `NowPlayingMerge` treats now-playing as a delta stream: a
-a title change does not blank artist/album/art. `CarPlayMediaBrowserService` is selectable while idle
+title change does not blank artist/album/art. `CarPlayMediaBrowserService` is selectable while idle
 (STATE_STOPPED, actions 0, placeholder card) and carries `com.gm.homescreen.visibility = HIDDEN` so the grid
 shows one launcher icon, not two. Bench (rc1): one icon, source and metadata kept across same-artist skips.
 Whether GM's own media picker honours HIDDEN is recorded as unknown in the manifest comment.
@@ -631,15 +627,15 @@ Whether GM's own media picker honours HIDDEN is recorded as unknown in the manif
 
 ## 5. Non-goals and consequences of wireless-only
 
-Stated explicitly because the upstream `ocbm` project supports a wired path, and a good deal of
-its machinery exists only to serve it:
+The upstream `ocbm` project supports a wired path, and much of its machinery serves only that path:
 
-- **No wired CarPlay.** `iap2d` never runs.
+- **No wired CarPlay.** `iap2d` never runs here. It is still installed, because every adapter carries the complete
+  OCBM set (`baseline/common/shared/ocbm-set`); this design never starts a wired session.
 - **No wired/wireless arbitration.** `hot_handover`, `wireless_owns_session()`, the
   `/tmp/carplay_transport` ownership token, and the arbiter are all machinery for a question this design
   does not have. (Caveat: that flag file is written as a side effect of spawning the A/V layer, so a future
   `AV_DISABLED` gate would silently change what the box supervisor believes.)
-- **MFi chip contention largely evaporates.** Upstream has five chip-user code paths sharing one lock.
+- **MFi chip contention is minimal.** Upstream has five chip-user code paths sharing one lock.
   Here there are two users — the box's BT-side iAP2 auth (local i²c) and the app's `CH_MFI` relay — and
   the protocol flow sequences their three touch points (Phase 2, then Phase 5, then Phase 6). Overlap is
   possible only if Bluetooth re-establishes during a live session.
@@ -648,7 +644,7 @@ its machinery exists only to serve it:
   constant (`CarPlayRx.BOX_DEVICE_ID`), and the box's `box_identity` enumerates the WLAN interface rather
   than assuming `wlan0`.
 - **Bluetooth is the single point of failure.** With no cable fallback, a BT drop is total session
-  loss — and by then the phone is on the hotspot and streaming. Treat BT bring-up reliability as the top
+  loss, and by then the phone is on the hotspot and streaming. Treat BT bring-up reliability as the top
   risk.
 
 ---
@@ -663,8 +659,8 @@ framework APIs: USB/OCBM client, Wi-Fi sockets, `MediaCodec` → `Surface` (`Hev
 Compose, no Media3). Rust (JNI, `native/carplay-jni`) owns the tested protocol code: RTSP state machine,
 pair-setup/pair-verify, MFi-SAP `auth-setup`, stream framing, iAP2 TLV, and the AVCC → Annex-B conversion
 (`receiver/src/forward.rs`). The core is six vendored crates (`receiver`, `pairing`, `rtsp`, `mfi`,
-`metadata`, `iap2-core`, about 29k lines of Rust); reimplementing them in Kotlin would discard that tested
-code. Feasibility is device-proven: they cross-compile cleanly (no async runtime, `#![forbid(unsafe_code)]`
+`metadata`, `iap2-core`, about 29k lines of Rust); a Kotlin reimplementation would discard that tested code.
+Feasibility is device-proven: they cross-compile cleanly (no async runtime, `#![forbid(unsafe_code)]`
 in `receiver`, pure-Rust crypto dependencies) and the linked `.so` runs on the head unit.
 
 **ABI.** The head unit reports `x86_64`; `tools/build_apk.sh` builds `x86_64-linux-android` and packages
@@ -704,7 +700,7 @@ relay returns a 945-byte certificate and a 128-byte RSA-1024 signature to an ord
 throughput-critical work is the same either way: decode is fixed-function silicon via `MediaCodec`, render is
 the HWC `Surface`, audio is `AudioTrack`. Rust threads attach to the JVM with `attach_current_thread` and
 byte arrays are copied across the boundary (`RemoteMfiSigner::call`, `byte_array_from_slice`); the core does
-not use direct `ByteBuffer`s. The real costs of the Rust path are build packaging, cross-boundary debugging
+not use direct `ByteBuffer`s. The costs of the Rust path are build packaging, cross-boundary debugging
 and JNI reference discipline, not runtime.
 
 **Provenance.** The Rust core and `crates/ocbm-proto` come from this repo. `host/MacHost` is the OCBM-client
@@ -721,7 +717,7 @@ AVCC → Annex-B conversion (in Rust). Apple protocol references (CarPlay Simula
 `OCBMFraming.swift`) and shares the canonical `ocbm-proto` codec with the box and `host/ocbm-host` (the CLI
 instrument), so it cannot drift from the box's framing.
 
-**RECORD is the real gate for any receiver change.** A session is up when RECORD is answered, the event
+**RECORD is the gate for any receiver change.** A session is up when RECORD is answered, the event
 channel is accepted, `sessionStarted` is set, and the session survives 60 seconds without
 `Endpoint_Failed`. Negotiating a feature the app does not back makes the phone deactivate in ~21 ms, so only
 negotiate what is implemented. Streams are SETUP throughout the session, not batched (130 DataStream with a

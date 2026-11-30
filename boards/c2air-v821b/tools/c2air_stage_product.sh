@@ -2,6 +2,10 @@
 # Run from the C2Air rescue shell with the product scripts already in a staging directory.
 # This stages files but leaves the initramfs boot selection unchanged.
 set -eu
+# Rule #1 gate (owner, 2026-11-30): refuse until this target has the complete OCBM set.
+echo 'REFUSED (Rule #1): no complete OCBM set exists for the C2Air (riscv32) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed.' >&2
+exit 1
+
 umask 077
 S=${1:?pass the product script directory}
 R=/mnt/root

@@ -1,6 +1,11 @@
 #!/bin/sh
 # File-backed OCBM bundle and single-function USB composition for C2Air only.
 set -eu
+# Rule #1 gate (owner, 2026-11-30): refuse until this target has the complete OCBM set.
+# Refusing makes /init fall back to NCM maintenance, so the unit stays reachable.
+echo 'REFUSED (Rule #1): no complete OCBM set exists for the C2Air (riscv32) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed.' >/dev/console 2>/dev/null || echo 'REFUSED (Rule #1): no complete OCBM set exists for the C2Air (riscv32) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed.' >&2
+exit 1
+
 O=${OCBM_HOME:-/opt/ocbm}
 P=/var/lib/ocbm
 G=/sys/kernel/config/usb_gadget/c2air
@@ -14,9 +19,9 @@ actual=$(sha256sum "$P/overlay.tgz" | cut -d' ' -f1)
 mount -t tmpfs -o size=24m tmpfs "$O"
 mkdir -p "$O/bin" "$O/etc" /run/ocbm
 tar -xzf "$P/overlay.tgz" -C "$O/bin"
-for exe in ocbm-accessory ocbmd btd carplayd; do test -x "$O/bin/$exe"; done
+for exe in ocbm-accessory ocbmd iap2d carplayd btd aa-bridge airplayd iap_role_switch; do test -x "$O/bin/$exe"; done
 test -x /sbin/c2air-ocbm-supervisor
-printf 'profile=c2air\ncontent_id=%s\n' "$actual" >"$O/etc/BUNDLE"
+printf 'content_id=%s\n' "$actual" >"$O/etc/BUNDLE"
 printf 'ok\n' >/run/ocbm/bundle.state
 
 UDC=$(ls /sys/class/udc | sed -n '1p')

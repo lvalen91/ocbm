@@ -1,17 +1,16 @@
 # Audits and remediation
 
-> **STATUS:** CURRENT · single owner for this topic. Consolidated 2026-08-31 from pre-consolidation docs 50, 48, 25; the originals are in git history and in the 2026-08-31 backup. Correct this file in place — do not add a sibling.
+> **STATUS:** CURRENT · single owner for this topic. Consolidated 2026-08-31 from pre-consolidation docs 50, 48, 25 (originals: git history and the 2026-08-31 backup). Correct this file in place; do not add a sibling.
 
-Code audits and their remediation. Findings that are still open live in ops/04_OPEN_ITEMS.md; this file is the record of what was audited and what changed.
+Record of code audits and their remediation: what was audited and what changed. Open findings live in ops/04_OPEN_ITEMS.md.
 
 ## Audit remediation
 
 <!-- absorbed: ../ops/05_AUDITS.md -->
 
-Supersedes nothing; extends `../ops/05_AUDITS.md` and
-`../carplay/03_SDK_GROUND_TRUTH.md`. This is the record of a whole-tree
-static-analysis + review pass (all Rust and Swift), the fix proposals it produced, and the
-Phase 0/1 remediation that has landed. Phase 2 (hardware-gated) is planned below, not yet done.
+Extends `../ops/05_AUDITS.md` and `../carplay/03_SDK_GROUND_TRUTH.md`. Record of a whole-tree
+static-analysis + review pass (all Rust and Swift), its fix proposals, and the landed Phase 0/1
+remediation. Phase 2 (hardware-gated) status: see the Phase 2 section below.
 
 ### Method
 
@@ -24,9 +23,9 @@ Three fan-outs, each over disjoint file sets:
    risk class and a verification plan.
 3. **Implementation — 6 agents** for the mechanical, non-hardware batch (Phase 1), on disjoint files.
 
-The project's standing discipline held throughout: nothing touched the byte-pinned BT-time Identify,
-the `features.rs` generation contract, or `SENT_MSG_IDS`/`RCV_MSG_IDS`. The NEON-off decision
-(`.cargo/config.toml`) and the order-of-authority rules (CLAUDE.md, docs/carplay/02_SESSION_LIFECYCLE.md) were respected.
+Not touched: the byte-pinned BT-time Identify, the `features.rs` generation contract,
+`SENT_MSG_IDS`/`RCV_MSG_IDS`. The NEON-off decision (`.cargo/config.toml`) and the order-of-authority
+rules (CLAUDE.md, docs/carplay/02_SESSION_LIFECYCLE.md) were respected.
 
 ### Headline results
 
@@ -35,35 +34,36 @@ the `features.rs` generation contract, or `SENT_MSG_IDS`/`RCV_MSG_IDS`. The NEON
   forward-path nonce discipline, and the i2c NAK-retry/timing all verified correct against their
   references.
 - **Swift↔Rust:** the OCBM framing (61 constants + every field layout) and the A/V ChaCha20-Poly1305
-  crypto framing match **field-for-field**, and decrypt is loss-immune by construction (seq is the
+  crypto framing match field-for-field, and decrypt is loss-immune by construction (seq is the
   nonce). No divergence except the latent sub-16-byte opcode-0 case (see below).
 - **Recently-fixed areas verified intact:** TEARDOWN empty-array semantics, EVENT-mutex poison
   tolerance (all four sites), Zero-Ack, and the docs/wireless/00_WIRELESS_CARPLAY.md/41 wireless fixes.
 - 266 Rust tests + the Swift build pass after Phase 1 (count as of the 2026-07 pass; on 2026-10-28 a
-  static count finds 758 `#[test]` functions in the Rust tree and `host/MacHost/tests/run_tests.sh` passes 1415 checks).
+  static count finds 758 `#[test]` functions in the Rust tree and `host/MacHost/tests/run_tests.sh` passes 1415 checks;
+  superseded: as of 2026-11-30 `tools/run_tests.sh` passes 303 and `host/MacHost/tests` 1562).
 
 ### The lost-command mechanism (handoff Open item 1) — solved
 
-The audit assembled a complete causal chain for "one `setLimitedUI` left the host, ocbmd's counter
-climbed, carplayd never saw it, zero write failures logged." Each link is confirmed at a `file:line`:
+Symptom: "one `setLimitedUI` left the host, ocbmd's counter climbed, carplayd never saw it, zero
+write failures logged." Causal chain, each link confirmed at a `file:line`:
 
 1. Every OCBM send runs `writeQueue.sync` into a blocking USB write whose worst case (~10–11 s, two
-   `WritePipeTO` attempts + a `ClearPipeStallBothEnds`) **exceeds the box's 10 s heartbeat grace**
-   (`ocbmd main.rs` `HEARTBEAT_GRACE`). One wedged write therefore *guarantees* the box declares the
-   host GONE.
+   `WritePipeTO` attempts + a `ClearPipeStallBothEnds`) exceeds the box's 10 s heartbeat grace
+   (`ocbmd main.rs` `HEARTBEAT_GRACE`). One wedged write therefore makes the box declare the host
+   GONE.
 2. On GONE the box sets `subscribed=false` and silently discards all CH_INPUT until a fresh SUBSCRIBE.
-3. The host's GONE handler re-subscribes but **never clears its own `subscribed`**, and a *failed*
-   SUBSCRIBE still set `subscribed=true` — so `sendCommand` kept writing into the void reporting
-   success.
+3. The host's GONE handler re-subscribes but never clears its own `subscribed`, and a failed
+   SUBSCRIBE still set `subscribed=true`, so `sendCommand` kept writing and reporting success while
+   the box discarded the input.
 4. The blind full-frame retry in `writeBulkRaw` could duplicate a partial first write, making the box
    reassembler silently resync (drop a frame) while the host returned `true`. No IOKit sync-write
    error code guarantees zero bytes transferred, so a safe retry is impossible.
-5. The UI reported "Sent to iPhone" from a *discarded* send result.
+5. The UI reported "Sent to iPhone" from a discarded send result.
 
-**Phase 1 closed links 3 (partial: `subscribed` truth is landed via C2 design; the timer race C5 is
-done) and the observability half.** The arithmetic fix (shrink raw-write timeouts so the cumulative
-gap stays under 10 s) and the retry removal are Phase 2 (need one device session to confirm the box
-does not legitimately NAK > 500 ms under 4K load).
+**Phase 1 closed link 3 (partial: `subscribed` truth landed via the C2 design; timer race C5 done)
+and the observability half.** The arithmetic fix (shrink raw-write timeouts so the cumulative gap
+stays under 10 s) and the retry removal are Phase 2; they need one device session to confirm the box
+does not legitimately NAK > 500 ms under 4K load.
 
 ### Where the agents corrected the audit (confidence-raising)
 
@@ -77,20 +77,22 @@ does not legitimately NAK > 500 ms under 4K load).
    (seq rides each message); the real latent bug is the box's legacy decrypt lane not advancing its
    counter on the plaintext-passthrough path (permanent desync if it ever fired). Host half landed
    (V6 classifies it as protocol-invalid); box half deferred to the Rust hardware session.
-4. **The metadata timeouts were a red herring.** The loopback connect fails instantly when the
-   consumer is absent; shortening timeouts cannot close the artwork-duplication hole. Link-layer
-   duplicate suppression (which the code's own comment already named as "the real fix") is the only
-   correct candidate — designed with full u8-wraparound analysis, deferred to Phase 2 (I2).
+4. **The metadata timeouts are not the cause.** The loopback connect fails instantly when the
+   consumer is absent; shortening timeouts cannot close the artwork-duplication hole. The only
+   correct candidate is link-layer duplicate suppression (the code's own comment names it "the real
+   fix"), designed with full u8-wraparound analysis and deferred to Phase 2 (I2).
 
 ### New finding surfaced during implementation — eld-codec ELD-SBR ASC
 
-The mic-uplink ELD encoder's AudioSpecificConfig is **`f8f0312c00bc00`**, not the documented
+The mic-uplink ELD encoder's AudioSpecificConfig is `f8f0312c00bc00`, not the documented
 `f8f03000`. Cause, confirmed with a standalone C probe against fdk-aac 2.0.3: `csrc/eld_shim.c` never
 sets `AACENC_SBR_MODE`, so fdk's auto-mode (−1) enables ELD-SBR at 16 kHz/mono/24 kbps. Frame length
-stays 480 either way; only the ASC changes. Confirmed **pre-existing** (identical on the unmodified
-file, via `git stash`) — so the shipping box binary plausibly already emits the SBR ASC, diverging
-from the "f8f03000" claim in the docs. Fix is a one-line shim change (`AACENC_SBR_MODE=0`) but is a
-wire behavior change that needs the phone to confirm ELD acceptance — **deferred**, not applied.
+stays 480 either way; only the ASC changes. Pre-existing (identical on the unmodified file, via
+`git stash`), so the shipping box binary plausibly already emits the SBR ASC, diverging from the
+"f8f03000" claim in the docs. Fix: one-line shim change (`AACENC_SBR_MODE=0`). It changes wire
+behavior and needs the phone to confirm ELD acceptance: **deferred**, not applied. (superseded:
+`AACENC_SBR_MODE=0` applied in `536dfb8`, 2026-08-16; eld-codec now emits plain-ELD `f8f03000`, see
+docs/ops/06_CORRECTIONS_LEDGER.md `R-13-2`.)
 
 ### Phase 0 + Phase 1 — landed (commits on `main`)
 
@@ -105,26 +107,25 @@ wire behavior change that needs the phone to confirm ELD acceptance — **deferr
 | `75dde09` | host OCBM/USB/audio — heartbeatTimer race, CT_STOP logging, stats Mutex, frame oversize guard, unhandled-frame logs, device-manager logs, Sendable hygiene, V5 decrypt-fail keyframe, V6 short-body, V9 dead code, A1/A2/A3/A5 audio |
 | `3e40b90` | host UI — CCPABridge sessionEnded+stale, refresh timeout, committed-config geometry, inert "Name", off-main log export, Siri strong-capture, stderr redirect, captioned limitedUI keys, dPad tooltip, artwork-id byte compare, Adapter Info placeholder |
 
-*Corrected 2026-10-19: of the eight SHAs above, none resolves in this repository (`git cat-file -t`
-fails for each) — they predate the `18ba44b` squash. `5ce9d1c`'s content now lives in `f88989d`
-("Baseline: commit the 2026-07-29/30 review + Simulator-verification work"). Row contents are kept as
-the record; do not cite these SHAs as checkable.*
+*Corrected 2026-10-19: none of the eight SHAs above resolves in this repository (`git cat-file -t`
+fails for each); they predate the `18ba44b` squash. `5ce9d1c`'s content is in `f88989d`
+("Baseline: commit the 2026-07-29/30 review + Simulator-verification work"). Rows are kept as the
+record; do not cite these SHAs as checkable.*
 
-Verification (as of 2026-07-30; counts are point-in-time): clean tree, all 6 box binaries build, 266 Rust tests pass (five new regression tests),
-`xcodebuild` clean.
+Verification (2026-07-30; point-in-time counts): clean tree, all 6 box binaries build, 266 Rust tests
+pass (five new regression tests), `xcodebuild` clean.
 
-Note: the ocbmd and receiver areas were double-dispatched by the harness (duplicate agents on the same
-files); they converged on identical verified state and the union was committed.
+The harness dispatched duplicate agents on the ocbmd and receiver areas; both converged on identical
+verified state and the union was committed.
 
 ### Phase 2 — ~~planned (not done)~~ **LANDED (corrected 2026-08-16)**
 
-> **⚠️ EVERYTHING IN THIS SECTION SHIPPED — do not treat any item below as outstanding work.**
-> The desk-side batch, the `SendOutcome` enum, the `OCBMSessionCoordinator.swift` split and the
-> `Protocol/`-layer deletion all landed; the text below is kept only as the record of what was
-> planned. *(Corrected 2026-10-28: "everything" over-closes. I2 link dedupe, `CT_INPUT_NACK`, the
-> cross-language ChaCha20 known-answer test (Swift half only) and `ocbmd` `opt-level=2` have not
-> shipped; `connect_seam` numeric-only and W9 shipped 2026-09-03. `docs/ops/04_OPEN_ITEMS.md` is
-> authoritative.)* Item-by-item detail: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-50-2`.
+> **Status (corrected 2026-08-16 and 2026-10-28):** landed: the desk-side batch, the `SendOutcome`
+> enum, the `OCBMSessionCoordinator.swift` split, the `Protocol/`-layer deletion; `connect_seam`
+> numeric-only and W9 shipped 2026-09-03. Not shipped: I2 link dedupe, `CT_INPUT_NACK`, the
+> cross-language ChaCha20 known-answer test (Swift half only), `ocbmd` `opt-level=2`.
+> `docs/ops/04_OPEN_ITEMS.md` is authoritative. The text below records the plan. Item-by-item
+> detail: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-50-2`.
 
 #### Desk-side prep (unit-testable, no hardware)
 - **ocbmd OutQueue/`frame_into` refactor** (proposal B+C): convert `out_hi`/`out_lo` to the OutQueue
@@ -167,36 +168,40 @@ swiftlint config.
 ### 2026-08-01 — on-hardware validation + two new wireless findings
 
 The full Phase 1 + Phase 2-desk batch was deployed to the box (UPX 3.96, backup at
-`scratchpad/box_backup_20260801/`) and validated live: clean cold boot, ocbmd CTRL/FILE/CONSOLE/ECHO
+`scratchpad/box_backup_20260801/`) *(manual development transfer, predates Rule #1; not an install/update
+path. Such a transfer needs the owner's direct authorization. OCBM is installed only as the one complete set by
+`tools/ocbm_install.sh` / `tools/ocbm_overlay.sh`; a unit with hand-copied parts is INCOMPLETE and must not be
+distributed)* and validated live: clean cold boot, ocbmd CTRL/FILE/CONSOLE/ECHO
 (35 MB, 0 mismatches — the OutQueue refactor proven on-wire), a full **wired** CarPlay session
 (video 18,040 / audio 47,239 frames, 0 decrypt failures), and a **wireless** session (BT→WiFi handoff,
-A/V flowing, 0 failures). Also fixed a papercut: `ocbm-host`'s no-arg default PID (0x1520 → 0x2d00).
+A/V flowing, 0 failures). Also fixed: `ocbm-host`'s no-arg default PID (0x1520 → 0x2d00).
 
-Two behavioral gaps surfaced during wireless testing, both root-caused (read-only investigation):
+Wireless testing found two behavioral gaps, both root-caused by read-only investigation:
 
-> **⚠️ Finding A's proposed FIX is SUPERSEDED and was never landed.** Box-initiated paging
-> conflicts with docs/carplay/04_CAPABILITIES_AND_CONFIG.md directive 3; the mgmt-Add-Device fix below was verified NEVER LANDED in
-> code (the docs/wireless/01_BT_AND_RADIO.md Model-B loop superseded it), and radios now power on only on app command.
-> The diagnosis below — accept-only bring-up, bonds persisting via `LOAD_LINK_KEYS` — still stands.
+> **Finding A's proposed fix is superseded and never landed.** Box-initiated paging conflicts with
+> docs/carplay/04_CAPABILITIES_AND_CONFIG.md directive 3; the docs/wireless/01_BT_AND_RADIO.md
+> Model-B loop superseded the mgmt-Add-Device fix below, and radios now power on only on app command.
+> The diagnosis (accept-only bring-up; bonds persist via `LOAD_LINK_KEYS`) stands.
 > Full reasoning: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-50-1`.
 
-**A. The box never BT-autoconnects a known device (accept-only).** Bonds *do* persist — link keys are
+**A. The box never BT-autoconnects a known device (accept-only).** Bonds persist: link keys are
 written to `/etc/carplay/bt_link_keys` (JFFS2) and reloaded via `LOAD_LINK_KEYS` on bring-up, so bond
-loss is NOT the cause. The gap is initiation: bring-up ends at `hciconfig hci0 piscan` (connectable+
+loss is not the cause. The gap is initiation: bring-up ends at `hciconfig hci0 piscan` (connectable+
 discoverable) and ssp_agent's mgmt setup does only POWERED/BONDABLE/CONNECTABLE/SSP — no mgmt Add
 Device / accept-list / auto-connect, and RFCOMM is listen/accept-only (never `connect`). Apple's model
-is head-unit-anchored (`docs/wireless/00_WIRELESS_CARPLAY.md` once listed an accessory-initiated "BT connect → raise AP → hand off" as a
-supervisor job; the old `:292` cite no longer matches any text there); that page-the-known-device step was never built. **Fix:** mgmt Add Device (0x0021,
-action=0x02 auto-connect) for each stored bond right after `LOAD_LINK_KEYS` in `ssp_agent::run` — the
-store already has each BD_ADDR; no persistence change needed.
+is head-unit-anchored. `docs/wireless/00_WIRELESS_CARPLAY.md` once listed an accessory-initiated "BT connect → raise AP → hand off" as a
+supervisor job (the old `:292` cite no longer matches any text there); the page-the-known-device step was never built. **Fix:** mgmt Add Device (0x0021,
+action=0x02 auto-connect) for each stored bond right after `LOAD_LINK_KEYS` in `ssp_agent::run`; the
+store already has each BD_ADDR, so no persistence change is needed.
 
-**B. Wired↔wireless can't switch without a reboot.** *(**FIXED 2026-08-16 note:** this was resolved
-**43 minutes** after the section was written — `9f67f0d` 08:14 → `91e9a07` 08:57 on 2026-08-01.
-`phone_on_bus()` now runs `wired_iphone_on_usb && return 0` FIRST, refuting the "short-circuits before
-checking the USB bus" diagnosis; `preempt_wireless_for_wired()` exists; and the `pkill -x rx-connect`
-reap landed. Only fix direction 3 is unlanded, deliberately. Text kept as the record.)* The
+**B. Wired↔wireless can't switch without a reboot.** *(Fixed 2026-08-01, `9f67f0d` 08:14 →
+`91e9a07` 08:57, 43 minutes after this section was written; noted 2026-08-16. `phone_on_bus()` now
+runs `wired_iphone_on_usb && return 0` first, refuting the "short-circuits before checking the USB
+bus" diagnosis; `preempt_wireless_for_wired()` exists; the `pkill -x rx-connect` reap landed. Only fix
+direction 2 is unlanded, deliberately: `ensure_av_layer` still writes the transport flag at entry, to close
+the supervisor `arm()` race. Text below is the record.)* The
 dual-transport design assumed a session
-arbiter that preempts the loser; that arbiter *server was never implemented* (`crates/vendor/wireless/src/main.rs`, module header),
+arbiter that preempts the loser; that arbiter server was never implemented (`crates/vendor/wireless/src/main.rs`, module header),
 so `btd` runs `GrantedStandalone` and only tears down on SIGTERM (host-app-absent or the
 CCPA "restart wireless" button) — never on a USB plug. Concrete stale-state:
   1. `/tmp/carplay_transport` sticks at `"wireless"`: `crates/vendor/wireless/src/av.rs` `ensure_av_layer` writes it at entry
@@ -219,20 +224,20 @@ CCPA "restart wireless" button) — never on a USB plug. Concrete stale-state:
 
 <!-- absorbed: ../ops/05_AUDITS.md -->
 
-Twelve independent reviewers across the box daemons, the host app, the tests and the docs. Every
-finding was then put to additional reviewers before being acted on; deterministic claims (a parameter
-id, a parser's output, a build timestamp) were settled by execution instead, which is stronger.
+Twelve independent reviewers across the box daemons, the host app, the tests and the docs. Each
+finding went to additional reviewers before action; deterministic claims (a parameter id, a parser's
+output, a build timestamp) were settled by execution instead.
 
-Reviewers were told explicitly that "no findings" was an acceptable result and that a finding required
-an exact file, line, concrete triggering input, and the resulting wrong behaviour. Three returned
-NO FINDINGS on their primary surface. Two claims were refuted outright.
+Acceptance rule: "no findings" was an acceptable result; a finding required an exact file, line,
+concrete triggering input, and the resulting wrong behaviour. Three reviewers returned NO FINDINGS on
+their primary surface. Two claims were refuted.
 
 ---
 
 ### 1. The empty panes were a stale binary, not a defect
 
-Telephony, Power and Device read empty during the 2026-07-25 session. Three sessions of hypotheses —
-JSON key mismatch, parser bugs, a mid-session reset — were all wrong.
+Telephony, Power and Device read empty during the 2026-07-25 session. Hypotheses tested over three
+sessions and rejected: JSON key mismatch, parser bugs, a mid-session reset.
 
 Xcode's `LogStoreManifest.plist` records exactly two Release builds of the host app:
 `Jul 25 17:57:16` and `Jul 29 16:40:24`. The session log began at **17:52:42**, before either. A
@@ -241,9 +246,9 @@ string probe of the binaries that existed at that moment confirms `batteryCharge
 
 The `power` and `device` records reached the app, hit `default:`, and were filed under **Other**.
 
-docs/carplay/04_CAPABILITIES_AND_CONFIG.md already warned that `host/MacHost/build/` is stale and that `strings` is unreliable for
-confirming a change landed. Both traps fired. The app's session log prints only `Version: 1.0`; a
-build stamp would have made this a one-minute diagnosis and is the cheapest fix here.
+docs/carplay/04_CAPABILITIES_AND_CONFIG.md already warns that `host/MacHost/build/` is stale and that `strings` is unreliable for
+confirming a change landed; both applied here. The app's session log prints only `Version: 1.0`.
+Cheapest fix: add a build stamp to the session log.
 
 **Live gap, separate from the above:** `communications` (0x4158) emits 17 keys and the host reads 8.
 The nine unread are the capability half — `cellularSupported`, `faceTimeAudioEnabled`,
@@ -257,7 +262,7 @@ hardware time to settle.
 ### 2. Repeated groups are encoded flat — `list_update` and `app_discovery` are wrong
 
 `countExpressionEnum` in Apple's spec archive has four values. The legend in `tools/i2mspec_dump.py`
-was hand-guessed and **wrong**. The real mapping:
+was hand-guessed and wrong. Correct mapping:
 
 | value | meaning |
 |---|---|
@@ -278,32 +283,31 @@ Both 0 and 2 repeat; they differ only in minimum. Three independent lines agree:
    `getLaneAngleHighlightValid/Value` for the count-3 one.
 
 So a repeated group is emitted once per entry at the parent level, its value holding the entry fields
-directly. `list_update` and `app_discovery` walk one level deeper than that and emit **zero** records —
-confirmed by execution against spec-conformant bodies. `lane_guidance` in the same file parses the
-identical shape correctly, so the file contradicts itself.
+directly. `list_update` and `app_discovery` walk one level deeper than that and emit zero records
+(confirmed by execution against spec-conformant bodies). `lane_guidance` in the same file parses the
+identical shape correctly, so the file is internally inconsistent.
 
-`app_discovery_emits_one_record_per_app` bakes the wrong wire shape into its fixture, which is why it
-passes. It must be rewritten with the code or it will lock the bug back in.
+`app_discovery_emits_one_record_per_app` bakes the wrong wire shape into its fixture, so it passes
+against the bug. Rewrite it together with the code, or it locks the bug back in.
 
 Also confirmed by execution: `device_update` parses 0x4E0E's two `<utf8>` identifiers with `uint()`
 under wrong key names, and `media_library` applies 0x4C04's field layout to 0x4C01, whose single
 top-level param is a group.
 
-**Settled by disassembly.** CINEMO's `libNmeIAP.so` (`NmeIAP2Interfaces.cpp`) decides it outright.
-`OnListUpdate` iterates the top-level parameter array; **each occurrence of param 1 calls
-`OnRecentsListItem` once and appends exactly one entry** to a realloc-grown array. That function then
+**Settled by disassembly** of CINEMO's `libNmeIAP.so` (`NmeIAP2Interfaces.cpp`).
+`OnListUpdate` iterates the top-level parameter array; each occurrence of param 1 calls
+`OnRecentsListItem` once and appends exactly one entry to a realloc-grown array. That function then
 runs the generic iAP2 TLV walker directly on the group's value, and the ids it finds are the fields —
 Index, RemoteID, DisplayName, Label, AddressBookID, Service, Type, UnixTimestamp, Duration,
 Occurrences — at one level, matching our field map exactly. `OnAppDiscoveryUpdate` has the identical
 shape for params 1 and 4. Confirmed across two independent builds (aarch64 CT5 and x86-64 reference),
 same source, two toolchains.
 
-The two-level reading is not merely unattested — it is **incompatible with the shipping decoder
-working at all**: CINEMO enforces strict lengths (Index exactly 2 bytes, UnixTimestamp 8, Duration 4),
+The two-level reading is incompatible with the shipping decoder: CINEMO enforces strict lengths (Index exactly 2 bytes, UnixTimestamp 8, Duration 4),
 so entry-sized nested blobs would fail every check and a GM head unit would show an empty Recents list.
 
 Apple's own parser vocabulary agrees: `accessoryd`'s strings top out at `Param ID` / `Subparam ID`
-with **no third-level term anywhere** in the iOS 27 extract.
+with no third-level term in the iOS 27 extract.
 
 **Confirmed on the wire, 2026-07-29.** A live iPhone sent this accessory a `0x4171` whose body is:
 
@@ -312,15 +316,15 @@ with **no third-level term anywhere** in the iOS 27 extract.
  \____ iAP2 ____/   \_ id 6 _/   \_ id 0 Index _/   \__ id 1 RemoteID __/
 ```
 
-The entry's fields sit directly inside the `FavoritesList` group — no per-entry wrapper. The flat
-encoding is no longer an inference. Archived at
+The entry's fields sit directly inside the `FavoritesList` group, with no per-entry wrapper. This
+confirms the flat encoding on the wire. Archived at
 `docs/ops/captures/2026-07-29_iphone_0x4171_listupdate.txt` and pinned as
 `real_iphone_favorites_entry_parses`.
 
-Scope, precisely: the frame is 126 bytes and the log caps its hex dump at 48, so what is archived is
-the header plus the first two entry fields — 28 of the group's declared 106 bytes. The remaining 78
-were never dumped. That prefix is what the encoding question turns on, but the fixture is the visible
-prefix, not the whole frame, and the doc comment on the test says so.
+Scope: the frame is 126 bytes and the log caps its hex dump at 48, so the archive holds the header
+plus the first two entry fields — 28 of the group's declared 106 bytes. The remaining 78 were never
+dumped. The encoding question turns on that prefix; the fixture is the visible prefix, not the whole
+frame, and the test's doc comment says so.
 The phone declared `FavoritesListCount = 1` and exactly one record was emitted; the pre-fix parser
 emitted zero from this frame.
 
@@ -345,8 +349,8 @@ that baked the wrong shape into their fixtures were rewritten, and
   `0xFFFFFFFF` wraps `i + len` below `au.len()`, the guard passes, and `&au[4..3]` aborts the daemon
   under `panic = "abort"`. Confirmed by execution on the target; invisible on a 64-bit host, which is
   why the suite never caught it. Now `checked_add`, with a regression test. Not reachable in the
-  deployed config — both launchers set `OCBM_FWD_ENC=1` and the unsafe dev script is not on the box —
-  but it was one environment variable away.
+  deployed config (both launchers set `OCBM_FWD_ENC=1` and the unsafe dev script is not on the box),
+  but one environment-variable change from reachable.
 - **`skip=` dropped tokens after a space.** `skip=power, destination` skipped only `power`, so an
   operator bisecting a rejected declaration would misattribute the next unrecoverable reject.
 - **`media_library` declared `0x4C02` without `0x4C00`** — a Stop with no Start, the exact asymmetry
@@ -354,17 +358,16 @@ that baked the wrong shape into their fixtures were rewritten, and
 - **Five host-app key gaps** (`appIcon.iconTransferId`, destination coordinates/address/source,
   `laneGuidance.laneStatus`, `mediaLibrary.revision`) — emitted by the box, read by nothing.
 - **Stale comments in `features.rs` and `message.rs`** claiming `extended` was device-rejected and that
-  iOS "has never named param 7". Both were true when written and refuted within hours by the sessions
-  that followed. Left alone they would have sent the next session backwards.
+  iOS "has never named param 7". Both were true when written and were refuted within hours by later
+  sessions.
   **Correction, 2026-07-29:** this entry was written before the fix was complete. Two of the comments
-  survived in `message.rs` (the Extended-tier pin and the `rx-only` rationale) and were only removed
-  after a later verification pass caught the discrepancy between this document and the tree. A review
-  document asserting a fix that did not land is the same failure it exists to prevent.
+  survived in `message.rs` (the Extended-tier pin and the `rx-only` rationale); a later verification
+  pass found the discrepancy between this document and the tree, and they were then removed.
 - **Correction, 2026-08-01:** this entry originally claimed docs/ops/02_TESTING.md's grep string `key probe exhausted`
-  "could never match" the emitted `EXHAUSTED`. That claim was itself wrong: docs/ops/02_TESTING.md (Negative checks list) already quotes
+  "could never match" the emitted `EXHAUSTED`. That claim was wrong: docs/ops/02_TESTING.md (Negative checks list) quotes
   `key probe EXHAUSTED` (uppercase), which matches the string emitted in `crates/vendor/receiver/src/session.rs` verbatim.
-  There is a separate, differently-worded lowercase message, `key probe exhausted with no match —
-  closing the undecryptable connection`, in the same file — but docs/ops/02_TESTING.md never quoted that one, so
+  A separate lowercase message, `key probe exhausted with no match —
+  closing the undecryptable connection`, exists in the same file; docs/ops/02_TESTING.md never quoted it, so
   there was no mismatch to fix.
 - Stale md5s, test counts and line references across the docs.
 
@@ -374,22 +377,22 @@ that baked the wrong shape into their fixtures were rewritten, and
 
 `datastream::send` dropped the sink on **any** write error, and `register` has exactly one call site
 (`session.rs`, inside `if chan.is_none() && !probed`), which runs once per accepted RCS connection.
-Nothing could ever re-register. The reader half kept working, so a single transient
-`WouldBlock`/`TimedOut` — a full kernel send buffer during a 4K video burst on the same wireless link
-— left the tunnel **one-way** for the rest of the session: every ACK, Identify step and subscribe
-silently fell back to `POST /command`, which the phone does not route into its iAP2 stack. The same
-silent-one-way shape as the original `'comm'`/`'cmnd'` blocker.
+Nothing could re-register. The reader half kept working, so a single transient
+`WouldBlock`/`TimedOut` (a full kernel send buffer during a 4K video burst on the same wireless link)
+left the tunnel one-way for the rest of the session: every ACK, Identify step and subscribe
+silently fell back to `POST /command`, which the phone does not route into its iAP2 stack. This is the
+same silent-one-way shape as the original `'comm'`/`'cmnd'` blocker.
 
-The reviewer's proposed fix — keep the sink on a transient error — would have been **wrong**.
-`ControlChannel::encrypt_frame` calls `seal_one`, which advances the ChaCha write counter *before* the
+The reviewer's proposed fix (keep the sink on a transient error) is wrong.
+`ControlChannel::encrypt_frame` calls `seal_one`, which advances the ChaCha write counter before the
 write is attempted. Once a counter value is burned, those exact bytes are the only ones the peer can
 decrypt at that position. "Keep the sink, drop this frame" leaves the phone permanently one frame
-behind — a silently desynced channel, worse than the fallback it replaces.
+behind: a silently desynced channel, worse than the fallback it replaces.
 
-Fixed instead by **retrying the already-encrypted bytes**: `write_all_retrying` loops on `write`,
+Fix applied: **retry the already-encrypted bytes**. `write_all_retrying` loops on `write`,
 tracking progress, tolerating `WouldBlock`/`TimedOut`/`Interrupted` for up to 6 s (3× the socket's own
-write timeout). Either the bytes go out or the channel really is finished — and in that case the
-socket is now `shutdown`, so the phone sees a clean close rather than a frame it can never parse.
+write timeout). If the bytes cannot go out in that window, the socket is `shutdown`, so the phone sees
+a clean close rather than a frame it can never parse.
 Regression test `transient_write_stall_does_not_lose_bytes` drives a real socket pair with a slow
 reader so the stall is a genuine kernel condition, and asserts every byte arrives in order.
 
@@ -404,20 +407,20 @@ emitted bytes: `artwork id=0x81 4 B = [ff, d8, ff, d8]`, two SOI markers, no EOI
 Not fixed, on the third reviewer's recommendation:
 
 - The proposed fix was self-defeating. Clamping the append to the declared size makes the
-  `len != size` rejection unreachable; the two halves cancel and you ship "truncate and emit" while
-  believing you shipped "drop and don't acknowledge".
+  `len != size` rejection unreachable; the two halves cancel, and the result is "truncate and emit",
+  not the intended "drop and don't acknowledge".
 - Truncation salvages nothing: completion is evaluated after every fragment, so an over-length buffer
   only arises when the boundary-crossing fragment overshoots — the excess is inserted mid-stream, not
   appended after EOI. `&buf[..size]` is corrupt from the duplication point either way.
 - The proven wireless path negotiates Zero-Ack and so cannot retransmit. All four transfers on record
-  are byte-exact. When it does fire the delta is a garbled cover rather than a missing one, both
-  self-healing on the next track.
+  are byte-exact. When the bug fires, the difference is a garbled cover instead of a missing one; both
+  self-heal on the next track.
 - `len != size` is the only branch capable of dropping an image that renders today.
 
-Taken instead: an explicit `[art] OVERLONG …` line so the condition is unmistakable in a capture
-rather than two numbers to compare. The root cause belongs in the link layer — `link::parse` has no
+Applied instead: an explicit `[art] OVERLONG …` log line, so a capture shows the condition directly
+instead of two numbers to compare. The root cause is in the link layer: `link::parse` has no
 duplicate-sequence suppression, so under the retransmitting SYN profiles any re-sent frame is
-re-dispatched. Artwork is simply the one payload where that is not idempotent.
+re-dispatched. Artwork is the one payload where re-dispatch is not idempotent.
 
 ---
 
@@ -436,17 +439,17 @@ re-dispatched. Artwork is simply the one payload where that is not idempotent.
 
 Verified by mutation — each change below left the whole suite green:
 
-- `EMITTED_KEYS` is an allowlist, not a contract. The host reads 69 keys; the list covers 27. *(**CORRECTED 2026-08-16:** `EMITTED_KEYS` is now 36 and `MetadataWindow.swift` reads 76 distinct keys (77 on 2026-10-19 by the same grep) — §9 of this doc records the additions, §6 was never restated. The finding itself, that an allowlist is not a contract, still stands.)* Renaming
+- `EMITTED_KEYS` is an allowlist, not a contract. The host reads 69 keys; the list covers 27. *(Corrected 2026-08-16: `EMITTED_KEYS` is now 36 and `MetadataWindow.swift` reads 76 distinct keys (77 on 2026-10-19, same grep); §9 records the additions. The finding — an allowlist is not a contract — stands.)* Renaming
   `currentRoadName` and `destinationName` in `route_guidance` blanks the Navigation pane and passes.
 - `host_app_reads_every_emitted_key` scans the whole Swift file unscoped, so `("voiceOver","enabled")`
-  is satisfied by an unrelated telephony display literal. It reports a contract satisfied that is not.
-- ~~`proven_tier_reproduces_the_wired_and_tunnel_baselines` compares `SENT_MSG_IDS` to itself~~ —
-  FIXED in §8: literal id lists plus an anchor to the captured 290-byte accepted Identify. Appending `0x4157` to the wired floor — growth on a hardware-proven surface —
-  passes all tests.
-- ~~`datastream::outbound_message_type_is_cmnd_not_comm` asserts the constant against itself~~ —
-  FIXED in §8: the expected value is reconstructed from the two ARM64 immediates quoted in the module
-  docs, so falsifying it means editing quoted disassembly. Changing `MSGTYPE_CMND` to `b"cmdn"` passes, reinstating the
-  exact shipped blocker.
+  is satisfied by an unrelated telephony display literal. It reports a contract as satisfied when it is not.
+- ~~`proven_tier_reproduces_the_wired_and_tunnel_baselines` compares `SENT_MSG_IDS` to itself; appending
+  `0x4157` to the wired floor (growth on a hardware-proven surface) passes all tests.~~ FIXED in §8:
+  literal id lists plus an anchor to the captured 290-byte accepted Identify.
+- ~~`datastream::outbound_message_type_is_cmnd_not_comm` asserts the constant against itself; changing
+  `MSGTYPE_CMND` to `b"cmdn"` passes, reinstating the exact shipped blocker.~~ FIXED in §8: the expected
+  value is reconstructed from the two ARM64 immediates quoted in the module docs, so falsifying it
+  means editing quoted disassembly.
 - `skip_list_narrows_the_declaration` never calls `active()` or `file_setting()`; it asserts that
   `Iterator::filter` works. The field lever it nominally covers has no real coverage.
 - `stream.rs` encrypt/decrypt are exact inverses tested only for determinism, so the HKDF salt, the
@@ -468,17 +471,19 @@ unauthenticated root shell.
 
 ### 8. Follow-up pass, 2026-07-29 — six proposals verified, three refuted
 
-> **⚠️ THE `/tmp/carplay_metadata` LEVER IS NOT THE CANONICAL CONTROL.** Per docs/carplay/04_CAPABILITIES_AND_CONFIG.md the levers are
-> interim, box-side scaffolding. *(Corrected 2026-10-19: the migration to app-pushed config landed
-> 2026-08-10 in `f3fa61d` — `iap2-core/src/config.rs`, but for the metadata `tier` and `skip` list
-> ONLY (`config.rs:105-116`); the other levers remain box-side.)* The app-pushed path also removes the
-> orphaned-rider footgun class "The live hazard" below documents, since the app validates before
-> pushing. The verified/refuted proposals and the landed fixes themselves stand. Full reasoning:
+> **The `/tmp/carplay_metadata` lever is not the canonical control.** Per docs/carplay/04_CAPABILITIES_AND_CONFIG.md the levers are
+> interim, box-side scaffolding. App-pushed config landed 2026-08-10 in `f3fa61d`
+> (`iap2-core/src/config.rs`) for the metadata `tier` and `skip` list only (`config.rs:112-118`);
+> the other levers remain box-side (as of 2026-10-19). (superseded: `config.rs` also parses app-pushed
+> `iapConfig.vehicleInfo`/`vehicleStatus` (C-1/C-2, `11ccbbf`/`d1190e5`, 2026-08-10), and since C-3 the wired
+> Identify's param 20 comes from that config; see docs/carplay/04_CAPABILITIES_AND_CONFIG.md workstream C.) The app validates before pushing, which
+> removes the orphaned-rider hazard class documented in "The live hazard" below. The verified/refuted
+> proposals and the landed fixes stand. Full reasoning:
 > [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-48-1`.
 
-Each proposed fix was put to a dedicated verifier told that refuting it was equally valuable. One
-survived intact, two were confirmed but materially improved, three were wrong — two of those would
-have made things worse.
+Each proposed fix went to a dedicated verifier, instructed that a refutation was an equally valid
+result. Outcome: one survived intact, two were confirmed with material improvements, three were
+wrong (two of those would have made things worse).
 
 #### Landed
 
@@ -502,21 +507,21 @@ have made things worse.
 `lane_guidance` declares `0x5204` in param 7 but has no subscribe — it rides `route_guidance`, a
 dependency recorded only in a comment. `echo "extended skip=route_guidance" > /tmp/carplay_metadata`
 therefore declared an update whose trigger was absent from param 6: exactly
-`OptionalMsgNotValidWithoutRequiredMsgs`, an unrecoverable `0x1D03` — produced by the very lever an
-operator reaches for to narrow a *failing* declaration, and attributed to the wrong feature.
+`OptionalMsgNotValidWithoutRequiredMsgs`, an unrecoverable `0x1D03`, produced by the lever an
+operator uses to narrow a failing declaration, and attributed to the wrong feature.
 `Trigger::RidesOn` makes the dependency real and `active()` now drops orphaned riders.
 
 #### Refuted, and why it matters that they were
 
-- **Gating the event capture.** There *is* a 4 MiB cap; the file is 224 bytes over a full session
-  because the event channel receives almost nothing inbound; and `docs/wireless/00_WIRELESS_CARPLAY.md`/`docs/wireless/00_WIRELESS_CARPLAY.md` both instruct the
+- **Gating the event capture.** A 4 MiB cap exists; the file is 224 bytes over a full session
+  because the event channel receives almost nothing inbound; and `docs/wireless/00_WIRELESS_CARPLAY.md` instructs the
   operator that it needs no env var. The severity claim was wrong by three to four orders of
   magnitude, and the fix would have broken two documented procedures and conflated two wire formats.
-  Truncate-per-session was taken instead — it also automates a step `docs/wireless/00_WIRELESS_CARPLAY.md` does by hand.
+  Truncate-per-session was applied instead; it also automates a step `docs/wireless/00_WIRELESS_CARPLAY.md` does by hand.
 - **Hoisting the MFi lock outside the retry loop.** The real worst case is ~51 s, not 30 s. The
   proposal delivers ~31 s while converting ~21 s of lock-*wait* into lock-*held* time, breaking the
   invariant the 10 s ceilings were sized against and spuriously failing `carplayd`'s own
-  `LocalMfiSigner` — i.e. no session at all. It also cannot be written: `MfiLock` is private and
+  `LocalMfiSigner`, so no session starts. It also cannot be written: `MfiLock` is private and
   `receiver` is `#![forbid(unsafe_code)]`.
 - **Deferring the `stream_flag` fix.** The reachability argument held, the cost argument did not:
   `session.rs` has an in-file `mod tests` with `AvSession::new()`, so the two-channel case is a plain
@@ -538,14 +543,14 @@ operator reaches for to narrow a *failing* declaration, and attributed to the wr
 
 ### 9. Second pass, 2026-07-29 evening — six verifiers on the pending changes
 
-Three of the four pending changes were verified correct; each verifier also found something real.
+Three of the four pending changes were verified correct; each verifier also found a real defect.
 
 | Change | Verdict | What the verifier caught |
 |---|---|---|
 | Unify the two `:9004` writers | CORRECT, framing byte-identical, no deadlock | `reset_sink()` at teardown rested on a false premise — ocbmd's producer slot is CONNECTION-lifetime, not session-lifetime, so a held socket stays valid and the forced reconnect could discard an unread frame tail. Removed. Three comments in `session.rs` still described `META_SINK` carrying command plists on the control thread; corrected. |
-| `callListStatus` scalars | CORRECT — ids 0/2/5/7 verified against Apple's dump, disjoint from the group ids, all three captured bodies decode as expected | `EMITTED_KEYS` — the cross-language contract that exists to fail on a rename — had NO entries for `callListStatus`, `recentCall` or `favorite`. They worked by coincidence. Added, which immediately exposed that the emitter half never exercised `list_update` at all. |
-| Host app | Compiles, main-actor isolation compiler-proven under Swift 6 | The `(first)` marker was INVISIBLE: `os_log`'s `.auto` privacy is public for scalars but private for strings, so the unannotated ternary rendered as `<private>` and stamped that onto every sampled line. Also, routing status into `favorites` inflated the badge (5 for one favorite) and permanently suppressed the absence note. Split into its own `callLists` dict, rendered in both panes. |
-| Docs vs code | — | docs/ops/05_AUDITS.md §3 claimed a fix that had not landed; docs/ops/02_TESTING.md carried two grep strings that can never match; docs/carplay/05_METADATA_AND_CONTROLS.md §5.6 overclaimed "structural" for all four rules; the "read at Identify time" lever description was wrong after policy caching. All corrected above. |
+| `callListStatus` scalars | CORRECT — ids 0/2/5/7 verified against Apple's dump, disjoint from the group ids, all three captured bodies decode as expected | `EMITTED_KEYS` — the cross-language contract that exists to fail on a rename — had no entries for `callListStatus`, `recentCall` or `favorite`. They worked by coincidence. Added, which immediately exposed that the emitter half never exercised `list_update` at all. |
+| Host app | Compiles, main-actor isolation compiler-proven under Swift 6 | The `(first)` marker was not visible: `os_log`'s `.auto` privacy is public for scalars but private for strings, so the unannotated ternary rendered as `<private>` and stamped that onto every sampled line. Also, routing status into `favorites` inflated the badge (5 for one favorite) and permanently suppressed the absence note. Split into its own `callLists` dict, rendered in both panes. |
+| Docs vs code | — | docs/ops/05_AUDITS.md §3 claimed a fix that had not landed; docs/ops/02_TESTING.md carried two grep strings that can never match (see the 2026-08-01 correction in §3); docs/carplay/05_METADATA_AND_CONTROLS.md §5.6 overclaimed "structural" for all four rules; the "read at Identify time" lever description was wrong after policy caching. All corrected above. |
 
 #### The seam-eviction bug, recorded
 
@@ -559,7 +564,7 @@ side discarded `forward_to_sink`'s return, so its drops were silent. Both now sh
 
 Accepted trade-off, now documented in the code: the RTSP control thread is coupled to the metadata
 plane through that one mutex, so a control command can wait behind an artwork write. Bounded at two
-contending threads, against certain observed loss.
+contending threads; the alternative is certain, observed loss.
 
 #### `0x5204` confirmed via `RidesOn`
 
@@ -567,19 +572,19 @@ The 2026-07-29 session delivered `0x5204 LaneGuidanceInformation` x12 alongside 
 first live confirmation that a subscribe-less `Trigger::RidesOn` feature receives data. Lane guidance
 has no `Start*` of its own; it is declared in param 7 and rides `route_guidance`'s subscribe.
 
-**Corrected 2026-10-19: the x12 / x574 counts are UNVERIFIED (no archived evidence)** — the paragraph
+**Corrected 2026-10-19: the x12 / x574 counts are UNVERIFIED (no archived evidence).** The paragraph
 above is a recorded claim, not a checkable fact. No file in
 `docs/ops/captures/` contains a `0x5204` record (`rg -c '5204|LaneGuidance' docs/ops/captures` → only
 `2026-07-25_SUCCESS_metadata_declaration_accepted.txt:22`, which shows `lane_guidance` in the
 ACCEPTED DECLARATION, not data received). Archived and checkable: `0x5201`/`0x5202` RX in
 `2026-07-24_iap2d_wired_metadata_session.log` (wired). The code design (`features.rs:496-499`,
-`Trigger::RidesOn("route_guidance")`) is verified; the "first live confirmation" heading is not. Note
-the Identify still declares param 30 with subs 0/1 only (`message.rs:800-808`), unchanged.
+`Trigger::RidesOn("route_guidance")`) is verified; the "first live confirmation" heading is not. The
+Identify still declares param 30 with subs 0/1 only (`message.rs:821-829`), unchanged.
 
 **Update 2026-10-19 (live session, ledger `R-49-10`, `R-49-9`):** on the tunnel arm at tier `extended`, with Identify param 30 still
-subs 0/1 only (no sub 8), `0x5204` WAS delivered (9 and 16 messages in two bursts; the macOS Lanes card populated). This is
-live-observed and **not archived** (no raw capture filed; route data kept out of the repo), so the heading's "confirmed" now
-has one fresh unarchived observation behind it; the x12 / x574 counts above remain UNVERIFIED (no archived evidence).
+subs 0/1 only (no sub 8), `0x5204` WAS delivered (9 and 16 messages in two bursts; the macOS Lanes card populated). Live-observed,
+**not archived** (no raw capture filed; route data kept out of the repo): the heading's "confirmed" rests on this one
+unarchived observation. The x12 / x574 counts above remain UNVERIFIED (no archived evidence).
 In the same session ExitInfo (`0x5202` id 13) was VERIFIED gated by `0x5200` selector 3: with selectors 1,2 only the `0x5202`
 burst carried ids 0..11; after adding selector 3 the app's Exit Info (raw) card showed `exitInfo: Exit 9` on a Change Highway
 Right maneuver (one route, one exit; id 13 as raw wire bytes UNVERIFIED on this OCBM box — the iPhone-side capture dropped the burst frames; seen as raw wire bytes on a stock CPC200 with patched ARMiPhoneIAP2 v6, ledger `R-49-13`, also unarchived).
@@ -613,8 +618,8 @@ The read-gate `if matches!(ch, CH_VIDEO|CH_ALT_VIDEO) && !out_av.is_empty() { co
 **single shared FIFO** (`out_av`) carrying CH_VIDEO + CH_ALT_VIDEO + CH_MEDIA_AUDIO + CH_ALT_AUDIO.
 So the main 4K video seam is not read whenever ANY byte from the cluster or audio is still queued. The
 low-bitrate cluster (:9005) + audio keep `out_av` almost continuously non-empty → 4K starves (~2fps,
-8s stalls). Backpressure was designed for audio-vs-video, never video-vs-video. **This is the live
-"video cuts in and out" bug.** Fix: per-stream queues + per-stream gates + fair drain. Compounded by
+8s stalls). Backpressure was designed for audio-vs-video, never video-vs-video. This is the live
+"video cuts in and out" bug. Fix: per-stream queues + per-stream gates + fair drain. Compounded by
 **M-a** below (`:1077` av_conns index-shift can misroute bytes onto the wrong channel during :9005
 reconnects the toggle triggers).
 
@@ -629,8 +634,8 @@ serialized (detach precedes attach), but a duplicate `usbDeviceDidConnect` would
 - **NowPlayingManager.swift** — no Control Center / `MPNowPlayingInfoCenter` / media-key handling.
 - **CallManager.swift** — no incoming-call notifications / Accept-Reject / caller-ID / call-duration.
 These are the legacy carlink-USB path, superseded by OCBM + MetadataStore. Flagged HIGH for magnitude
-(whole advertised subsystems inert), not memory-safety. **Decision needed: intentionally retired, or to
-be re-wired?** (Live call state IS shown in the MetadataStore Phone pane; Now-Playing is not surfaced.)
+(whole advertised subsystems inert), not memory-safety. **Decision needed: retire, or re-wire.**
+(Live call state IS shown in the MetadataStore Phone pane; Now-Playing is not surfaced.)
 
 ---
 
@@ -704,7 +709,7 @@ naviScreenInfo binary builders), `SessionTokenDecryptor` (only the dead adapter 
 non-`_aad` crypto + `RtpHeader` (test-only); iap2d `group()` (test-only); Communications 0x4158 + List
 0x4171 subscribe/parse paths (*corrected 2026-10-19: NOT unreachable — the ids are absent from the
 static `RCV_MSG_IDS` (`message.rs:148`), but `communications` and `call_history` are `Tier::Extended`
-features (`features.rs:455-468`) and `message.rs:543` unions `received_ids()` into param 7, so they are
+features (`features.rs:455-468`) and `message.rs:564` unions `received_ids()` into param 7, so they are
 declared/subscribed at tier `extended`/`all`; unreachable only at the default `proven` tier*).
 
 **Stale comments (code correct):** ocbm-proto `INPUT_MEDIA_BTN` (claims no 3rd HID device; there is a
@@ -768,9 +773,13 @@ pass; Swift app builds. Fixes, grounded in the audit:
   `MessageSerializer.swift`, the `AdapterProtocolDelegate` extension + `adapter`/hot-ref properties):
   ~600 lines of confirmed-dead but deeply-interconnected code. Removal is behaviorally safe (dead) but
   large; recommend a dedicated pass.
-- **MicCapture / NowPlayingManager / CallManager** (H3–H5): dead, but they are FEATURES (Siri mic
-  uplink, Control Center, call notifications). **Retire (delete) or re-wire?** — user decision.
-- **Box deploy of the video fix**: staged (`ocbmd a2a770c8`, `carplayd e7ae805`) but NOT deployed — the
+- **MicCapture / NowPlayingManager / CallManager** (H3–H5): dead, but they are features (Siri mic
+  uplink, Control Center, call notifications). **Retire (delete) or re-wire?** Owner decision.
+- **Box deploy of the video fix**: staged (`ocbmd a2a770c8`, `carplayd e7ae805`) but NOT deployed; the
   UART serial adapter was disconnected mid-session. Deploy + on-hardware video-stability test pending.
+  *(Historical, predates Rule #1: a two-binary UART push is a manual development transfer, only with the
+  owner's direct authorization, not an install/update. A unit with hand-copied parts is INCOMPLETE and
+  must not be distributed; ship any fix by installing the complete set with `tools/ocbm_install.sh` /
+  `tools/ocbm_overlay.sh`.)*
 - Minor: FileLogger in-session size rotation; stereo-PCM uplink timestamp (unreachable today);
   OCBMAVDecrypt write-only `videoCounter`/`altVideoCounter`/`bits` fields.

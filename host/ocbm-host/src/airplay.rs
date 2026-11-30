@@ -539,7 +539,7 @@ pub fn run(link: &mut super::Link, o: &Opts) -> i32 {
                         return 1;
                     }
                     other => {
-                        eprintln!("airplay: box cannot run AirPlay-only mode (status {other}): airplayd / airplay_mode.sh not installed");
+                        eprintln!("airplay: box cannot run AirPlay-only mode (status {other}): airplayd / airplay_mode.sh missing: an INCOMPLETE OCBM install, must not be distributed — reinstall the complete set");
                         return 1;
                     }
                 }

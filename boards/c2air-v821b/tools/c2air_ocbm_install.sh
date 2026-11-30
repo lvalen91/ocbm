@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# c2air_ocbm_install.sh — install/trial OCBM on the C2Air (Allwinner V821, riscv32) over ADB.
+# c2air_ocbm_install.sh — C2Air (Allwinner V821, riscv32) OCBM build + bench tooling over ADB. `push` and `trial`
+# REFUSE until a complete riscv32 OCBM set exists (Rule #1: OCBM installs only as the full ocbm-set).
 #
 # This is a SEPARATE script from tools/ocbm_install.sh, not a --variant of it. The two boxes differ
 # in the three things that script is built around — the control channel, the gadget model, and what
@@ -86,6 +87,8 @@ A() { adb -s "$SERIAL" "$@"; }
 ash() { adb -s "$SERIAL" shell "$*"; }
 say() { printf '\n\033[1m== %s\033[0m\n' "$*"; }
 die() { printf '\033[31mFATAL: %s\033[0m\n' "$*" >&2; exit 1; }
+# Rule #1 gate (owner, 2026-11-30): refuse until this target has the complete OCBM set.
+rule1_refuse() { die "REFUSED (Rule #1): no complete OCBM set exists for the C2Air (riscv32) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed."; }
 
 need_dev() {
   A get-state >/dev/null 2>&1 || die "no ADB device '$SERIAL' (power-cycle the box; ADB is up ~4 s after power-on)"
@@ -143,7 +146,8 @@ EOF
   export CARGO_TARGET_RISCV32GC_UNKNOWN_LINUX_MUSL_LINKER="$wrap"
   export CC_riscv32gc_unknown_linux_musl="$wrap"
 
-  # The whole box-side set builds for riscv32 from the SHARED sources. ocbmd needed no changes at
+  # These daemons build for riscv32 from the SHARED sources (NOT the complete OCBM set: no aa-bridge,
+  # airplayd, iap_role_switch or set scripts yet, so push/trial refuse — Rule #1). ocbmd needed no changes at
   # all; iap2d/carplayd needed only the shared `portable-atomic` fix (rv32 has no 64-bit atomics, so
   # core provides no AtomicU64/AtomicI64) — that fix lives in the vendored crates, NOT here, because
   # it is an arch fix rather than a C2Air one and armv7 must keep working. See boards/c2air-v821b/README.md.
@@ -182,6 +186,7 @@ EOF
 
 # ---------------------------------------------------------------------------------------
 push() {
+  rule1_refuse
   need_dev
   local b="$REPO/target/$TARGET/release/ocbmd"
   [ -f "$b" ] || die "no binary — run 'build' first"
@@ -326,6 +331,7 @@ wait_for_accessory() {
 # POLLHUP, the loop restarts it, and whichever attempt coincides with the host's enumeration is the
 # one that sticks. Without this the trial is a race it usually loses.
 trial() {
+  rule1_refuse
   need_dev
   local secs="${1:-120}"
   [ -f "$REPO/target/$TARGET/release/ocbmd" ] || die "run 'build' && 'push' first"
@@ -433,7 +439,7 @@ Deliberately not implemented here. Unlike the CCPA — where OCBM install is a f
 writable rootfs plus a flag file — the C2Air rootfs is a READ-ONLY SQUASHFS. Persistence means:
 
   1. unsquashfs the baseline (flash_dumps/c2air_v821_2026-08-17_ocbm_baseline/partitions/
-     rootfs_0x370000.bin), add ocbmd + an rc hook, re-mksquashfs (xz, 262144, DUPLICATES|EXPORTABLE)
+     rootfs_0x370000.bin), add the COMPLETE OCBM set (baseline/common/shared/ocbm-set) + an rc hook, re-mksquashfs (xz, 262144, DUPLICATES|EXPORTABLE)
   2. it must fit the 11,456 K mtd2 slot — the baseline leaves 9,416 K free, so there is room
   3. flash it. NOT with flashcp: you cannot overwrite the squashfs you are executing from, because
      its pages are read on demand. That means FEL (`xfel spinor write 0x370000 ...`) via the hidden
@@ -441,7 +447,7 @@ writable rootfs plus a flag file — the C2Air rootfs is a READ-ONLY SQUASHFS. P
   4. readback-verify (`xfel spinor read` + cmp). Large writes intermittently abort with
      "usb bulk send error"; retry the whole write.
 
-Until then /tmp staging + `trial` is the whole story, and it is enough to prove the protocol.
+Until a complete riscv32 set exists, `push` and `trial` refuse (Rule #1: a partial OCBM is INCOMPLETE).
 
 BLOCKER FOR THE FULL STACK: rv32 HAS NO 64-BIT ATOMICS
 ======================================================
@@ -461,8 +467,8 @@ where that is harmless, but receiver/session.rs uses 64-bit values for timestamp
 numbers, where truncation is a real bug.
 
 carplayd has a SECOND blocker beyond atomics: `mic-uplink-eld` statically links a cross-built
-libfdk-aac and needs FDK_AAC_PREFIX for the SAME ABI. Only armv7 and android-x86_64 prefixes exist,
-so a riscv32 fdk-aac must be cross-built or the feature dropped (--no-default-features).
+libfdk-aac and needs FDK_AAC_PREFIX for the SAME ABI. Only armv7, android-x86_64 and android-arm64
+prefixes exist, so a riscv32 fdk-aac must be cross-built or the feature dropped (--no-default-features).
 EOF
 }
 

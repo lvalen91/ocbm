@@ -1,23 +1,23 @@
 # Session Capture Binary Format
 
-> **⚠️ SUPERSEDED 2026-07-12 — HISTORICAL RECORD ONLY. The Session Capture feature described below no
-> longer exists in this app, and no file in this repo produces or consumes this format.** The Capture
-> menu and its ⌘⇧R shortcut went out with the rest of the menu-driven config (`main.swift`: "Capture /
-> Resolution / Navigation menus removed 2026-07-12"), and every type this document names is gone from
-> the tree: `SessionRecorder`, `ProtocolLogger`, `AdapterProtocol`, `MessageSerializer`, `MessageParser`,
-> `MessageTypes`, `SessionTokenDecryptor`, `IAP2CallStateDecoder`, and the entire `Protocol/` directory.
-> That takes with it the riddlebox `0x55AA55AA` message-type numbering the record layout is built on and
-> the AES-128-CBC adapter-info decode under "Device Information Blob" below. The committed model is OCBM
-> + forward-encrypted ChaCha20-Poly1305 A/V (see `../../HOSTAPP.md`); live diagnostics are `FileLogger`
-> (OSLogStore → the app's `Library/Logs/Carlink/`) plus `StreamMetrics` / `StreamMetricsMonitor`. Retained as the
-> specification of already-captured `.clnk` files and as the starting point for anyone re-adding a
-> recorder against the OCBM path — do NOT read any of it as current app behaviour.
+> **⚠️ SUPERSEDED 2026-07-12 — HISTORICAL RECORD ONLY.** The Session Capture feature no longer exists
+> in this app; no file in this repo produces or consumes this format.
+> - Removed: the Capture menu and its ⌘⇧R shortcut, with the rest of the menu-driven config (`main.swift`:
+>   "Capture / Resolution / Navigation menus removed 2026-07-12").
+> - Removed types: `SessionRecorder`, `ProtocolLogger`, `AdapterProtocol`, `MessageSerializer`,
+>   `MessageParser`, `MessageTypes`, `SessionTokenDecryptor`, `IAP2CallStateDecoder`, and the entire
+>   `Protocol/` directory. With them went the riddlebox `0x55AA55AA` message-type numbering the record
+>   layout is built on, and the AES-128-CBC adapter-info decode under "Device Information Blob" below.
+> - Current model: OCBM + forward-encrypted ChaCha20-Poly1305 A/V (`../../HOSTAPP.md`). Live diagnostics:
+>   `FileLogger` (OSLogStore → the app's `Library/Logs/Carlink/`) plus `StreamMetrics` / `StreamMetricsMonitor`.
+> - Retained as the specification of already-captured `.clnk` files and as the starting point for
+>   re-adding a recorder on the OCBM path. Nothing below describes current app behaviour.
 
 ## Overview
 
-The Session Capture feature logs the protocol messages that the CarLink app itself sends to and receives from the CPC200-CCPA adapter, for its own diagnostics. Audio and video payloads are sampled (headers + partial data) to reduce file size while preserving format identification information. All other messages are captured in full.
+The Session Capture feature logs the protocol messages the CarLink app sends to and receives from the CPC200-CCPA adapter, for its own diagnostics. Audio and video payloads are sampled (headers + partial data) to reduce file size while keeping format-identification data. All other messages are captured in full.
 
-**Device metadata** including the adapter's reported firmware version and device-info record are stored in the session-log header to aid debugging and interoperability support.
+**Device metadata** (the adapter's reported firmware version in the session header, and the device-info record) is stored for debugging and interoperability support.
 
 ## File Format Specification
 
@@ -43,7 +43,7 @@ truncating any final partial record.
 
 ### Message Records (Variable length) — format v2 (17-byte fixed part)
 
-Each message record follows this structure:
+Record structure:
 
 | Offset | Size     | Type   | Description                                  |
 |--------|----------|--------|----------------------------------------------|
@@ -54,8 +54,8 @@ Each message record follows this structure:
 | 0x0D   | 4        | uint32 | Sampled payload length in bytes (LE) — the number of payload bytes that follow |
 | 0x11   | variable | bytes  | Payload data (sampled or full)               |
 
-`originalLen` is the true on-wire payload size before audio/video sampling, so
-captures stay analyzable for frame size / bitrate even though large payloads
+`originalLen` is the on-wire payload size before audio/video sampling, so
+captures remain usable for frame-size / bitrate analysis although large payloads
 are stored sampled. For unsampled messages `originalLen == sampledLen`.
 
 ## Payload Sampling Strategy
@@ -111,7 +111,7 @@ The adapter sends encrypted device information via one of these messages:
 - **vendorSessionInfo** (`0xA3`) — Vendor-specific session data
 - **manufacturerInfo** (`0x14`) — Manufacturer identification data
 
-This data is captured as a body record in the message stream (the 128-byte header slot at `0x5C` is reserved/zero-filled — see the header table). The blob typically contains:
+This data is captured as a body record in the message stream; the 128-byte header slot at `0x5C` is reserved and zero-filled (see the header table). The blob typically contains:
 - Device serial number (encrypted)
 - Hardware version
 - Manufacturing date
@@ -120,18 +120,18 @@ This data is captured as a body record in the message stream (the 128-byte heade
 
 **Note:** The device info blob is encrypted by the adapter firmware. Decryption requires vendor-specific keys and is outside the scope of this tool. The record is stored verbatim for later vendor-support diagnostics.
 
-The full `vendorSessionInfo` (0xA3) payload is captured as a body record in the stream, not in the header. `AdapterProtocol` also caches the last-seen payload and decodes the adapter vendor's diagnostic info record using the documented AES-128-CBC diagnostic parameters (key `W2EC1X1NbZ58TXtn`, IV = first 16 bytes of the base64-decoded payload), purely to display firmware/model info in the Help > Adapter Info panel.
+The full `vendorSessionInfo` (0xA3) payload is a body record in the stream, not in the header. `AdapterProtocol` also cached the last-seen payload and decoded the adapter vendor's diagnostic info record with the documented AES-128-CBC diagnostic parameters (key `W2EC1X1NbZ58TXtn`, IV = first 16 bytes of the base64-decoded payload), only to display firmware/model info in the Help > Adapter Info panel.
 
-The 128-byte slot at header offset `0x5C` is reserved for future use and left zero-filled; decoders should rely on the body record and ignore the header slot.
+Decoders should read the blob from the body record and ignore the header slot at `0x5C` (reserved for future use).
 
 ## Sample Sizes
 
-The sampling sizes were chosen based on the existing logging implementation in `ProtocolLogger.swift`:
+Sampling sizes follow the logging implementation in `ProtocolLogger.swift`:
 
 - **Audio sample:** 256 bytes (sufficient for format identification and initial waveform analysis)
 - **Video sample:** 512 bytes (sufficient to capture SPS/PPS/I-frame headers for codec detection)
 
-These sizes balance file size reduction with debugging utility.
+These sizes trade file size against debugging value.
 
 ## Usage
 
@@ -152,7 +152,7 @@ These sizes balance file size reduction with debugging utility.
 
 ## File Size Estimates
 
-Based on typical CarPlay/Android Auto sessions:
+Typical CarPlay/Android Auto sessions:
 
 - **Control messages:** ~100-500 bytes each (full capture)
 - **Audio frames:** ~280 bytes each (sampled: 12 + 256 + overhead)
@@ -166,7 +166,7 @@ Based on typical CarPlay/Android Auto sessions:
 
 ## Analysis Tools
 
-The binary format is designed for easy parsing with standard tools:
+The format parses with standard tools.
 
 ### Python Example
 
@@ -324,7 +324,7 @@ The session recorder:
 
 ## Future Enhancements
 
-Potential improvements for future versions:
+Candidate improvements:
 
 1. **Compression:** LZ4/ZSTD compression for sampled payloads
 2. **Resolution/video-mode tags in header** (firmware + device-info are already captured)

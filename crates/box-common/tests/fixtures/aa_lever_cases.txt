@@ -5,7 +5,7 @@
 #   document: `\n` separates lines; `\t` `\v` `\f` `\r` are tab / vertical tab / form feed / CR
 #   (decoded by printf '%b' in tools/run_tests.sh and by the Rust test
 #   `box_common::cfg::tests::aa_lever_matches_the_shared_shell_fixture`).
-# Both sides assert this column, so a drift in EITHER matcher fails the suite. Do not put `|` in a document.
+# Both sides assert this column, so a drift in either matcher fails the suite. Do not put `|` in a document.
 1|android_auto: true
 1|name: "CarLink"\nwireless: true\nandroid_auto: true\nwifi_ap: true
 1|  android_auto:true

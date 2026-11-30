@@ -3,9 +3,10 @@
 Self-managed Telecom `ConnectionService` (`PhoneAccount` with `CAPABILITY_SELF_MANAGED`).
 Telecom, the dialer and Android Auto (gearhead) treat its calls as real calls: call screen,
 answer/hang-up, audio routing including Bluetooth HFP/SCO. No SIM / cellular service needed.
-Everything is driven from adb; the phone never needs to be touched.
+Driven entirely from adb; no on-phone interaction needed.
 
-Package `com.carlink.callsim`, minSdk 31, no third-party dependencies. Logcat tag: `CallSim`.
+Package `com.carlink.callsim`, minSdk 31, one dependency (`androidx.core:core`, used only by the
+notification test). Logcat tag: `CallSim`.
 
 ## Build
 
@@ -35,9 +36,9 @@ adb shell am start -n com.carlink.callsim/.MainActivity
 adb logcat -s CallSim
 ```
 
-`MANAGE_OWN_CALLS` and the `FOREGROUND_SERVICE_*` permissions are install-time; nothing to grant.
+`MANAGE_OWN_CALLS` and the `FOREGROUND_SERVICE_*` permissions are install-time; no grant needed.
 
-**PhoneAccount enablement:** none needed. Self-managed accounts are registered by the app
+**PhoneAccount enablement:** not required. Self-managed accounts are registered by the app
 (`Accounts.register`, run on every process start and before every command) and are not
 user-enableable; `TelecomManager.getPhoneAccount()` reports them enabled. Check with
 `adb shell dumpsys telecom | grep -A3 callsim`. The account carries
@@ -151,7 +152,7 @@ adb shell am broadcast -n com.carlink.callsim/.AdbReceiver -a com.carlink.callsi
 ```
 
 Posts a `MessagingStyle` notification on a HIGH-importance channel with the default notification
-sound and reply / mark-as-read semantic actions — the shape Android Auto shows on the car screen.
-Used to learn whether the chime is projected (system audio sink) or stays on the phone; a
-shell-posted notification (`cmd notification post`) has no sound channel and cannot answer that.
+sound and reply / mark-as-read semantic actions (the shape Android Auto shows on the car screen).
+Purpose: determine whether the chime is projected (system audio sink) or stays on the phone. A
+shell-posted notification (`cmd notification post`) has no sound channel and cannot test this.
 

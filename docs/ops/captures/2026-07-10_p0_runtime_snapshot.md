@@ -1,17 +1,20 @@
 # Runtime State Snapshot — 2026-07-10 (P0 lifecycle hardening deployed)
 
-Point-in-time capture of the full CCPA + host-app runtime after deploying and validating P0 of the
-lifecycle-hardening plan (docs/carplay/02_SESSION_LIFECYCLE.md). Captured over the UART console + the Mac host logs while a live
-CarPlay session was streaming. All figures are as-observed; box wall-clock is unreliable (no RTC), so
+Point-in-time capture of the CCPA + host-app runtime after deploying and validating P0 of the
+lifecycle-hardening plan (docs/carplay/02_SESSION_LIFECYCLE.md). Source: UART console + Mac host logs,
+during a live streaming CarPlay session. Figures are as observed. Box wall-clock is unreliable (no RTC);
 uptime is the reference clock.
 
 ## 0. Headline
-Clean cold session established under the new P0 supervisor and is streaming with **0 decrypt failures**.
+Clean cold session established under the new P0 supervisor, streaming with **0 decrypt failures**.
 Lifecycle state = `STREAMING`, `session_healthy=1`. P0 tasks #22/#23/#25/#26 validated on hardware; #24
 (phone_reset ladder) deployed but its escalation actions are not yet fault-injected and have a known gap
 (projection-failure loop not wired to the ladder — see §10).
 
 ## 1. Deployed P0 artifacts (box `/script`, md5-verified against repo `tools/`)
+*(Incomplete install — these four scripts were hand-copied onto the unit; predates Rule #1; not a
+supported configuration. OCBM is installed and updated only as the complete set, `tools/ocbm_install.sh`.)*
+
 | File | md5 | role |
 |---|---|---|
 | session_supervisor.sh | `54ad0c198fde84cc33baa3ff1ed23376` | health gate, flap/stall detect, escalation ladder, state file, deferred-op apply |
@@ -73,8 +76,8 @@ host_present=1   session_healthy=1
 **iap2d.log:** `SYN-ACK — link up` → `AuthSuccess` → `RX 0x1D02 Identified` → `RX 0x4E0A/0x4E0B Identified` (stable; no "host gone").
 **airplayd.log (milestones):** pair established → `SETUP phase2 screen(110)` + `SETUP phase2 audio(100) fmt=0x8000 48000Hz 2ch Pcm audioType="media"` → `fwd-enc: handed video/media key` → `forwarding ENCRYPTED frames/RTP`. `/command` channel receiving `disableBluetooth` (115 B) + `modesChanged` (287 B) — logged, not yet handled (task #19).
 **rx_connect.log:** `resolved _carplay-ctrl … -> fe80::… , 169.254.208.240 scope=ncm0(3)`; the trailing IPv4
-`169.254…` `connect-out failed: Network unreachable (os error 101)` — **harmless** (IPv6 link-local path
-already carries the control connection; documented behavior).
+`169.254…` `connect-out failed: Network unreachable (os error 101)` is **harmless** (the IPv6 link-local
+path carries the control connection; documented behavior).
 
 ## 8. Host (Mac) app
 - process pid 85127; window "CarLink" size **1200×482**
@@ -96,17 +99,31 @@ already carries the control connection; documented behavior).
 ## 10. Known open items / gaps
 1. **#24 ladder blind spot (found during deploy):** a pre-ARM `projection_up.sh` failure (e.g. iPhone not
    enumerating as `05ac` after a mid-session disturbance) loops `projection failed — retry` forever with
-   **no escalation** — the ladder triggers on establishment-stall (needs `armed=1`) and presence-flap,
-   neither of which a projection failure hits, even though `phone_reset` would fix it. This limbo forced a
+   **no escalation**. The ladder triggers on establishment-stall (needs `armed=1`) and presence-flap;
+   a projection failure hits neither, although `phone_reset` would fix it. This state required a
    manual reboot during the P0 deploy. Fix: count consecutive projection failures → L1 phone_reset.
-2. **#24 escalation actions unproven on hardware** — L1/L2 need a controlled fault-injection to validate.
-3. **Deploying under a live session is disruptive** — the warm supervisor-restart left the USB/projection
-   state in limbo; a clean reboot was required. Future supervisor swaps should happen at idle (present=0).
+   *(Superseded: implemented — `tools/session_supervisor.sh` counts `proj_fails` and escalates
+   `projection-failure` into the ladder after `PROJ_AT` consecutive failures.)*
+2. **#24 escalation actions unproven on hardware**: L1/L2 need a controlled fault-injection to validate.
+3. **Deploying under a live session is disruptive**: the warm supervisor-restart left the USB/projection
+   state stuck; a clean reboot was required. Recorded at the time: swap the supervisor only at idle
+   (present=0). *(Under Rule #1 any update is a complete-set reinstall, `tools/ocbm_install.sh`. A
+   single-script swap is a hand-copied part: manual, only with the owner's direct authorization, and the
+   unit is INCOMPLETE and must not be distributed until the complete set is reinstalled.)*
 4. **Resolution pinned at 800×480** — task #21 (`updateDisplayPanels`) outstanding.
+   *(Superseded: resolution now comes from the host-pushed config and is adopted on the next connect;
+   only live mid-session re-negotiation via `updateDisplayPanels` remains open, see
+   `docs/carplay/06_AV_PIPELINE.md` and `docs/ops/04_OPEN_ITEMS.md`.)*
 5. **`/command` not handled** — `disableBluetooth`/`modesChanged` logged only (task #19).
+   *(Superseded: `modesChanged` is parsed and drives screen/MainAudio state; `disableBluetooth` is
+   recognised and logged by design, `crates/vendor/receiver/src/events.rs`.)*
 6. Cosmetic: `carplay-status` ncm0 line shows a trailing `\` from `ip -o` output; harmless.
 
 ## 11. Rollback procedure
+*(Historical record of the 2026-07-10 hand deploy; predates Rule #1; do not follow. Removing or
+swapping individual parts leaves an INCOMPLETE install that must not be distributed; a rollback today
+reinstalls a complete earlier set with `tools/ocbm_install.sh`.)*
+
 `cp /script/session_supervisor.sh.p0bak /script/session_supervisor.sh` then restart the supervisor (or
 reboot). phone_reset.sh / peer_store.sh / carplay-status.sh are additive (new files); removing them and
 reverting the supervisor fully restores the pre-P0 behavior.

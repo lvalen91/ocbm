@@ -4,12 +4,12 @@
 wireless-CarPlay receiver — the iPhone streaming CarPlay to the app directly over the vehicle Wi-Fi
 hotspot, with a Carlinkit CPC200-CCPA adapter (USB/OCBM) doing only Bluetooth + MFi?
 
-**Answer: Yes, device-proven end to end.** The feasibility probe (2026-07-31) proved every access boundary
+**Answer: Yes, device-proven end to end.** The feasibility probe (2026-07-31) proved each access boundary
 individually. Full A/V (pairing, HEVC video, AAC-LC audio, alongside GM's own unmodified CarPlay service) is
-a working, repeatable session as of 2026-08-12. Current session mechanics, failure points and log
-signatures are in the living document [`12_OBSERVED_FLOW.md`](12_OBSERVED_FLOW.md). This document is the
-static findings record: the access boundaries, the codec inventory, two resolved protocol investigations and
-the debloat keep list.
+a working, repeatable session as of 2026-08-12; one daily-use failure (handoff succeeds, no stream follows)
+is open. Current session mechanics, failure points and log
+signatures: [`12_OBSERVED_FLOW.md`](12_OBSERVED_FLOW.md). This document is the static findings record:
+access boundaries, codec inventory, two resolved protocol investigations, debloat keep list.
 
 Target: `gm/full_gminfo37_gb/gminfo37:12/W231E-Y181.3.2-SIHM22B-499.3/231:user/release-keys`,
 Android 12 / API 32 (the Y181B truck; the bench radio is a Y175), SELinux Enforcing, verified-boot green, `ro.debuggable=0`, GAS build (Play Store +
@@ -33,7 +33,7 @@ GMS present at the factory; the debloat script uninstalls both per-user, see §8
 | App reaches MFi / i2c | no | `/dev/i2c-{0,1}` → `EACCES` (untrusted_app SELinux domain) |
 | No OS blocker on the AirPlay path | yes | iPhone: discover → connect → `GET /info` → `POST /pair-setup` M1, against an ordinary app UID |
 
-The two "no" rows are design inputs, not blockers: the passphrase is entered by the user from the OS hotspot GUI (§4), and the MFi
+The two "no" rows are design inputs, not blockers: the user enters the passphrase from the OS hotspot GUI (§4), and the MFi
 coprocessor stays behind the CCPA, reached over USB/OCBM (§4). Both are current architecture
 (`12_OBSERVED_FLOW.md` Phases 0–3).
 
@@ -60,8 +60,8 @@ Evidence index: §9.
 
 ## 2. Network topology
 
-The head unit **hosts** the hotspot; it is not a Wi-Fi station. That explains several "blank" readings and
-shapes the whole design.
+The head unit **hosts** the hotspot; it is not a Wi-Fi station. This explains several "blank" readings and
+shapes the design.
 
 ```
               iPhone  ── Wi-Fi 5GHz ──►  br0 (SoftAP "<vehicle SSID>", 192.168.5.1/24, HEAD UNIT)
@@ -79,15 +79,15 @@ shapes the whole design.
 - Client isolation is moot: it blocks client↔client, never host↔client.
 
 > **Methodology trap — `/system/etc/iptables.rules` alone (2026-09-10).** That file is IPv4 only. Its `INPUT`
-> chain is default-`DROP` with no unicast allow for `:7011` or any other app port on `br0`, so read alone it
-> suggests the control session can never reach the app. The phone's control connection arrives over its
+> chain is default-`DROP` with no unicast allow for `:7011` or any other app port on `br0`; read alone, it
+> suggests the control session cannot reach the app. The phone's control connection arrives over its
 > **IPv6 link-local** address (`fe80::…%br0`; `CarPlayRx.kt`: "The phone is ALWAYS IPv6 link-local on this
 > rig"), governed by the separate `/system/etc/ip6tables.rules`. Its `INPUT` chain has one blanket rule,
 > `-A INPUT -i br0 -s fe80::/64 -j ACCEPT`, which passes any link-local-sourced packet on `br0` regardless of
 > port. Confirmed by a 2026-09-09 session capture (`>>> INBOUND CONTROL CONNECTION from fe80::…%br0:50341`,
 > then pair-verify → `/auth-setup` → encrypted control channel). Check both rule files before concluding a
-> port is unreachable. `netd` also logs `OemIptablesHook: OEM iptable hook installed` at boot, a GM-native
-> hook beyond the two static files, so even both together are not guaranteed to be the full runtime picture.
+> port is unreachable. `netd` also logs `OemIptablesHook: OEM iptable hook installed` at boot (a GM-native
+> hook beyond the two static files), so the two files together may not be the full runtime rule set.
 
 ---
 
@@ -98,15 +98,14 @@ shapes the whole design.
   apps does not free it (proven: disabled, `:7000` still listened).
 - `com.gm.domain.server.delayed` also holds REBOOT / SECURE_SETTINGS / OTA and manages GM's Bluetooth. It is not in
   our data path: the CCPA uses its own BT radio and GM's stack is bypassed. GM's CarPlay service can be left running
-  or disabled; both work with this app (owner, 2026-11-29). An earlier statement here that losing it costs ADB access
-  is wrong (same source).
+  or disabled; both work with this app, and disabling it does not cost ADB access (owner, 2026-11-29).
 - A receiver does not need `:7000` freed: it advertises its own RTSP port in its own Bonjour SRV record and
   the iPhone dials whatever is advertised.
 - GM's `CarplayService` advertises `CarPlay._airplay._tcp` on br0, a competing `_airplay` surface. Both
   records target the platform hostname `Android.local`. The app adds a self-hosted advert on a hostname it owns
-  (`12_OBSERVED_FLOW.md` Phase 5). Leaving GM's service running is the normal setup. Earlier concerns that GM's
-  service took ports or addresses, or that the iPhone connected to the wrong service, were traced to another cause
-  (owner, 2026-11-29).
+  (`12_OBSERVED_FLOW.md` Phase 5). Leaving GM's service running is the normal setup. Problems once
+  attributed to GM's service (taking ports or addresses, the iPhone connecting to the wrong service) were
+  traced to another cause (owner, 2026-11-29).
 - Re-confirmed end to end 2026-09-09: with every other GM CarPlay/projection component disabled or
   uninstalled (of all `com.gm.hmi.*` only `com.gm.hmi.settings` survives on user 0), OE GM CarPlay still
   latched to its port and `com.gm.domain.server.delayed` present and untouched, a full A/V session ran on our
@@ -114,7 +113,7 @@ shapes the whole design.
 
 > **Methodology trap — `packages.txt` from the 2026-09-09 probe bundle.** That bundle's recon ran
 > `adb shell pm list packages -f` with no `--user`, so it enumerated **user 0 only**. This app installs to
-> user 10 and is absent from its own probe's list. Do not conclude "package X was removed" from that file: on
+> user 10 and is absent from that list. Do not conclude "package X was removed" from that file: on
 > the 2026-09-09 bundle `com.android.vending`, `com.gm.hmi.connection`, `com.gm.updater` and others look
 > uninstalled when they are only absent from user 0. Use `pm list packages --user 10` and `--user 0`
 > explicitly, or read the per-`User N: installed=` lines of `dumpsys package <pkg>` (as `pkg_detail.txt`
@@ -149,7 +148,7 @@ shapes the whole design.
 | Codec | HW decode | HW encode | Note |
 |---|---|---|---|
 | H.264 / AVC | yes, `OMX.Intel.hw_vd.h264` | yes, `hw_ve.h264` | CarPlay baseline video |
-| HEVC / H.265 | yes, `OMX.Intel.hw_vd.h265` | yes, `hw_ve.h265` | halves Wi-Fi bitrate — the codec actually negotiated (§6) |
+| HEVC / H.265 | yes, `OMX.Intel.hw_vd.h265` | yes, `hw_ve.h265` | halves Wi-Fi bitrate; the codec negotiated in practice (§6) |
 | VP8 / VP9 | yes | VP9 sw only | |
 | VC-1 / WMV | yes | — | |
 | AV1 | no, software only (`c2.android.av1`) | — | not used by CarPlay |
@@ -157,7 +156,7 @@ shapes the whole design.
 `blocks-per-second` 972000 ⇒ 1080p60 with headroom, 4K30. The render target is the panel's 2400×960@60, so
 the decoders are never the bottleneck.
 
-**Audio — there is NO hardware audio codec on this unit, for any format.** A full `dumpsys media.player`
+**Audio — no hardware audio codec on this unit, for any format.** A full `dumpsys media.player`
 enumeration (`gmccpa_probe_20260909_225421/codecs.txt`) lists every audio decoder and encoder as the AOSP
 software set (`c2.android.{aac,mp3,flac,opus,vorbis,amrnb,amrwb,g711,raw}.decoder` plus `OMX.google.*` twins).
 The only vendor codec XMLs are `media_codecs_google_audio.xml` and `media_codecs_google_video.xml`; the
@@ -171,10 +170,10 @@ session both AAC-LC media and AAC-ELD Siri decoded on `c2.android.aac.decoder`. 
 - The hardware that does exist is the **Harman DSP behind the audio HAL, strictly post-PCM**: bus summing, HAL
   ducking (`Use hal ducking signals true`), EQ. It never sees a codec frame.
 - The mic uplink's AAC-ELD **encoder** cannot come from the platform (`c2.android.aac.encoder` has no ELD
-  profile), so the JNI `.so` cross-builds and statically links libfdk-aac (`13_AUDIO_ROUTING.md` §4); this is
-  a requirement, not an optimisation.
+  profile), so the JNI `.so` cross-builds and statically links libfdk-aac (`13_AUDIO_ROUTING.md` §4). This is
+  required, not an optimisation.
 
-There is **no ALAC and no Dolby decoder of any kind**; neither matters. CarPlay's audio ceiling is stereo
+No ALAC and no Dolby decoder exists; neither is needed. CarPlay's audio ceiling is stereo
 AAC-LC 48 kHz, a wire-format limit set by Apple's `kAirPlayAudioFormat_*` bitmask (flat codec × rate ×
 channels; no entry above 2ch, no ALAC/AC-3/E-AC-3/object-based). Across all five CarPlay WWDC sessions (2016
 ×2, 2017, 2019, 2023) there is no mention of Atmos, spatial, surround, multichannel, lossless or bit depth;
@@ -183,7 +182,7 @@ the codec story is three sentences in `wwdc2016-722.txt:80-82`.
 Two levers concern delivery, not fidelity: stream type 102 for high-latency media (keeps Apple Music off the
 low-latency voice path), and `mainBuffered`, a head-unit-side 2-minute buffer fed faster than real time that
 survives a Wi-Fi glitch (`wwdc2023-10150.txt:136-142`). For media over 5 GHz to a moving vehicle
-`mainBuffered` would be the more valuable, but it is not built, negotiated or advertised
+`mainBuffered` would be the more valuable of the two; it is not built, negotiated or advertised
 (`05_SESSION_FLOW.md` §5-§6, `13_AUDIO_ROUTING.md` §5).
 
 Full enum, WWDC quotes and Simulator symbol evidence: `ocbm/docs/carplay/06_AV_PIPELINE.md`; stream types in
@@ -197,8 +196,8 @@ framing detail in §6b.
 
 ## 6. Two resolved protocol investigations (settled facts)
 
-Both were multi-hour investigations against a session that otherwise looked healthy; both are fixed and
-confirmed live since 2026-08-12. Kept because the root causes are non-obvious protocol facts.
+Both failures occurred in sessions that otherwise looked healthy. Both are fixed and confirmed live since
+2026-08-12. Recorded because the root causes are non-obvious protocol facts.
 
 ### 6a. `sessionManagement` — SETUP rejected with `-16720 kFigEndpointError_InvalidParameter`
 
@@ -213,8 +212,8 @@ streaming `hvc1`), and the first two were already satisfied.
 
 **Fix, confirmed on hardware:** `CARPLAY_SESSION_MGMT=1` set unconditionally in `JNI_OnLoad` (the
 `std::env::set_var("CARPLAY_SESSION_MGMT", "1")` call, `native/carplay-jni/src/lib.rs`), with `/info`
-regenerated under that same env. A static asset built under a different env than the running server is
-exactly the hazard this bug was.
+regenerated under that same env. Root hazard: a static asset built under a different env than the
+running server.
 
 **Structural gaps on the Kotlin/Android path** (reference `carplayd` implements all of them): HID input
 listener on `127.0.0.1:9110` and per-connection `build_info(&load_device_config())` are not implemented here
@@ -224,7 +223,7 @@ N14 and N15 in [`11_HARDENING_PLAN.md`](11_HARDENING_PLAN.md), which owns their 
 ### 6b. Wireless VideoConfig is a QuickTime sample-description box, not a bare `avcC`/`hvcC` record
 
 On the wired path the opcode-1 VideoConfig frame is a bare configuration record (`configurationVersion == 1`
-as the first byte). On WIRELESS it is wrapped in a sample-description box (`size, 'hvc1'/'avc1', reserved...,
+as the first byte). On wireless it is wrapped in a sample-description box (`size, 'hvc1'/'avc1', reserved...,
 <nested hvcC/avcC atom>`). Parsing it as a bare record extracts no parameter sets, decodes to 0 bytes and
 produces a healthy-looking session with a permanently black screen. Fix: `unwrap_sample_description()` scans
 for the nested atom; bare records (`body[0] == 1`) pass through, so the wired path is unaffected.
@@ -233,9 +232,9 @@ The code is not under `host/gm_ccpa`: it is in the shared `receiver` crate
 (`crates/vendor/receiver/src/session.rs`, `fn unwrap_sample_description`), reached via the
 `receiver = { path = "../../../../crates/vendor/receiver", … }` dependency in `native/carplay-jni/Cargo.toml`.
 
-The bug is latent in `ocbm`'s own reference implementation too: its proven wireless capture runs
-`OCBM_FWD_ENC` and forwards encrypted frames without parsing the config, so that branch is never exercised
-there. This project is the first to decrypt on-box over wireless and so the first to hit it.
+The bug is also latent in `ocbm`'s own reference implementation: its proven wireless capture runs
+`OCBM_FWD_ENC` and forwards encrypted frames without parsing the config, so that branch is not exercised
+there. This project decrypts on-box over wireless, which is what exposed it.
 
 **Codec confirmed by decoded NAL stream, not by negotiation:** HEVC (`hvc1`) — VPS (type 32), SPS (33), PPS
 (34), then IDR (`IDR_N_LP`, type 20). Per `ocbm/docs/carplay/03_SDK_GROUND_TRUTH.md` §5 the codec is never
@@ -249,8 +248,9 @@ VPS+SPS+PPS concatenated (not the SPS/PPS pair H.264 uses); live-confirmed in `1
 > Canonical version: [`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md); phase-by-phase flow:
 > [`12_OBSERVED_FLOW.md`](12_OBSERVED_FLOW.md).
 
-The CCPA is reduced to the Bluetooth radio + the MFi coprocessor, reached over USB/OCBM. It raises no access
-point and carries no media; the iPhone is never wired to it.
+In this design the CCPA's role is reduced to the Bluetooth radio + the MFi coprocessor, reached over USB/OCBM.
+It raises no access point and carries no media; the iPhone is never wired to it. This is a runtime role, not an
+install choice: the CCPA still carries the complete OCBM set.
 
 ```
  iPhone ──BT──► CCPA (own BT, NOT vehicle BT) ──USB/OCBM──► head-unit APP
@@ -295,8 +295,8 @@ original entries (`com.google.android.gms`, `com.google.android.gsf`, `com.gm.vm
 `com.gm.domain.server.delayed`) were already commented out of, or never in, the script; GMS and GSF have since
 left the keep list.
 
-**Current script behaviour.** The hotspot section and the Play Store force-stop are deleted outright, not
-flag-gated: the script re-runs every boot, the settings persist, and one accidental run poisons the unit until
+**Current script behaviour.** The hotspot section and the Play Store force-stop are deleted, not
+flag-gated: the script re-runs every boot, the settings persist, and one accidental run disables the hotspot until
 the settings are reverted by hand (six were written, five differ from stock; recipe below). A pre-flight guard (`KEEP_FILE` / `is_kept`, placed after the arrays so
 `--status` is guarded too) reads `kept_packages.txt` and exits 1 if any keep-list package appears in
 `BLOAT_PACKAGES` or `DISABLE_PACKAGES`; `remove_package`/`disable_package` refuse kept packages a second

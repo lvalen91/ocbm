@@ -39,6 +39,12 @@ class VideoRenderer(
     private val height: Int,
     private val surface: Surface,
     private val onKeyframeNeeded: () -> Unit = {},
+    /**
+     * Android Auto with margins: the codec frame is larger than the visible rect, the margins are split
+     * evenly and the visible rect has the panel's aspect, so SCALE_TO_FIT_WITH_CROPPING on a panel-sized
+     * surface crops exactly the margins away. CarPlay keeps the default (its frame IS the panel).
+     */
+    private val cropToFill: Boolean = false,
 ) {
     private val log = ProbeLog.sub("video")
     private val running = AtomicBoolean(false)
@@ -212,6 +218,7 @@ class VideoRenderer(
             val mc = MediaCodec.createDecoderByType(vc.mime)
             c = mc
             mc.configure(fmt, surface, null, 0)
+            if (cropToFill) mc.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
             mc.start()
             codec = mc
             configuredCsd = csd

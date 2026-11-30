@@ -2,106 +2,103 @@
 
 > **STATUS:** HISTORICAL RECORD · **`R-<doc>-<n>` ids key to the PRE-CONSOLIDATION doc numbers**
 > (docs/carplay/00_ARCHITECTURE.md, flat). On 2026-08-31 the corpus was consolidated into `carplay/`, `wireless/`,
-> `host/` and `ops/`; those originals live in git history and in the 2026-08-31 backup. This ledger
-> is kept for provenance — *new* corrections are made in place in the owning document, not appended
-> here, and the split-signal scheme it describes below is retired. `tools/docs_status_check.py`, which
-> enforced that scheme, no longer exists; `tools/docs_check.py` (per-category cap, STATUS lines, links)
-> replaced it and does NOT check that backticked SHAs or `R-` ids resolve. *(Corrected 2026-10-28: entries
-> `R-49-9` to `R-49-13` were appended on 2026-10-19, after this header said appending had stopped, and
-> sit after `R-57-1`, out of document order.)*
+> `host/` and `ops/`; the originals are in git history and the 2026-08-31 backup. This ledger is kept
+> for provenance. New corrections are made in place in the owning document, not appended here; the
+> split-signal scheme described below is retired. `tools/docs_status_check.py`, which enforced it, no
+> longer exists; `tools/docs_check.py` (per-category cap, STATUS lines, links) replaced it and does NOT
+> check that backticked SHAs or `R-` ids resolve. *(Corrected 2026-10-28: entries `R-49-9` to `R-49-13`
+> were appended on 2026-10-19, after appending had stopped, and sit after `R-57-1`, out of document
+> order.)*
 
-This file holds the **reasoning** behind every correction, retraction and supersession applied
-to a document in `docs/`. The documents themselves keep only a short signal that points here.
+This file records the **reasoning** behind each correction, retraction and supersession applied to a
+document in `docs/`. The documents kept only a short signal pointing here.
 
 ## Why the split
 
-A correction block does two jobs with opposite retrieval needs:
+A correction block has two uses with opposite retrieval needs:
 
-- a **read-time** signal — "stop, this page is stale" — which must be impossible to miss while
-  reading the page, and
-- an **archival** record — "here is what we believed, why it was wrong, and what replaced it" —
-  which is looked up rarely, deliberately, and usually long afterwards.
+- **Read-time signal:** "this page is stale". Must be visible while reading the page.
+- **Archival record:** what was believed, why it was wrong, what replaced it. Looked up rarely,
+  usually long afterwards.
 
-Keeping both in the document served the second badly and eventually broke the first. A
-blockquote-block scan on 2026-08-16 measured **875 lines of correction apparatus in 76 blocks
-across 47 documents**, and several files were past the point of linear readability — docs/carplay/03_SDK_GROUND_TRUTH.md
-was ~22% correction by volume. (An earlier estimate of ~816 lines / 5.3% with per-file
-percentages for docs/ops/04_OPEN_ITEMS.md and docs/wireless/01_BT_AND_RADIO.md came from a differently-drawn measure that also counted
-inline strikethrough; the block scan above is the reproducible one, via the worklist query in
-this file's commit history.) Worse, the in-doc blocks became a drift surface of their own — docs/wireless/00_WIRELESS_CARPLAY.md's banner asserted a thing
-docs/carplay/03_SDK_GROUND_TRUTH.md had already retracted, and the 2026-08-16 QC produced three corrections-of-corrections
-in a single session, one of which reversed a "fix" whose original text had been right.
+Keeping both in the document served the archival use badly and eventually broke the read-time
+signal. A blockquote-block scan on 2026-08-16 measured **875 lines of correction apparatus in 76
+blocks across 47 documents**; docs/carplay/03_SDK_GROUND_TRUTH.md was ~22% correction by volume. (An
+earlier estimate of ~816 lines / 5.3%, with per-file percentages for docs/ops/04_OPEN_ITEMS.md and
+docs/wireless/01_BT_AND_RADIO.md, used a different measure that also counted inline strikethrough; the
+block scan is the reproducible one, via the worklist query in this file's commit history.) The in-doc
+blocks also drifted: docs/wireless/00_WIRELESS_CARPLAY.md's banner asserted a claim
+docs/carplay/03_SDK_GROUND_TRUTH.md had already retracted, and the 2026-08-16 QC produced three
+corrections-of-corrections in one session, one of which reversed a "fix" whose original text had been
+right.
 
-Git already records who changed what and when, better than a hand-written date ever will. So
-the reasoning moves here and the signal stays there.
+Git records who changed what and when. The reasoning moved here; the signal stayed in the document.
 
-**What must NOT move: the read-time signal.** The rule every migrated document has to satisfy:
-a `STATUS:` line at the top, AND a one-line marker at every corrected section naming its `R-`
-entry. Losing that is the one failure mode this reorganisation must not cause — docs/carplay/05_METADATA_AND_CONTROLS.md §7
-records docs/wireless/00_WIRELESS_CARPLAY.md naming a bug correctly on 2026-07-17 and the finding going unactioned for eight
-days, because nothing on the page said "act on this".
+**The read-time signal does not move.** Every migrated document needed a `STATUS:` line at the top
+and a one-line marker at every corrected section naming its `R-` entry. Reason:
+docs/carplay/05_METADATA_AND_CONTROLS.md §7 records docs/wireless/00_WIRELESS_CARPLAY.md naming a bug
+correctly on 2026-07-17 and the finding going unactioned for eight days, because nothing on the page
+said "act on this".
 
-This is stated as a rule, not as a description: the migration is in flight, and
-`tools/docs_status_check.py` reports how far it has got. A section marker that merely says "the
-material below still stands" is not sufficient where only *part* of it stands — enumerate what
-survives, or name the exceptions.
+While the migration ran, `tools/docs_status_check.py` (since retired) reported its progress. A section
+marker saying "the material below still stands" is not sufficient where only *part* of it stands:
+enumerate what survives, or name the exceptions.
 
 ## How entries are keyed
 
-Each entry is identified by a stable ID — `R-<doc>-<n>`, e.g. `R-49-2` — which is what the
-document cites. Grep the ID to jump between the two.
+Each entry has a stable ID, `R-<doc>-<n>` (e.g. `R-49-2`), which the document cites. Grep the ID to
+jump between the two.
 
-`<doc>` is the document number where that is unambiguous, and alphanumeric where it is not.
-Two cases exist: `docs/20` is a **filename collision** — two unrelated documents share the
-number — so they key as `R-20M-n` (`../carplay/05_METADATA_AND_CONTROLS.md`) and `R-20W-n`
-(`../wireless/00_WIRELESS_CARPLAY.md`); and two documents have no number at all, keying as
-`R-PLAN-n` and `R-HANDOFF-n`. The `M`/`W` suffixes are what disambiguates the docs/20 collision
-(the renumbering once planned for it was never scheduled).
+`<doc>` is the document number where unambiguous, alphanumeric otherwise. Two cases:
 
-A citation may name a range — `` `R-49-2` ``–`` `R-49-6` ``. The checker expands ranges and
-requires every interior ID to exist, so a range cannot silently exempt its middle.
+- `docs/20` is a **filename collision** (two unrelated documents share the number): `R-20M-n`
+  (`../carplay/05_METADATA_AND_CONTROLS.md`) and `R-20W-n` (`../wireless/00_WIRELESS_CARPLAY.md`). The
+  `M`/`W` suffixes disambiguate the docs/20 collision; the renumbering once planned for it was never
+  scheduled.
+- Two documents have no number: `R-PLAN-n` and `R-HANDOFF-n`.
 
-Each entry names the commit that landed the change as **commit subject + short SHA**. The
-subject is primary and the SHA is the fast path, because *subjects survive a history rewrite and
-SHAs do not*: this repo has already had one rewrite (2026-08-16, stripping session-link
-trailers), which changed every SHA above the rewrite point while leaving subjects untouched. If
-a SHA below does not resolve, search by subject:
+A citation may name a range: `` `R-49-2` ``–`` `R-49-6` ``. The checker expanded ranges and required
+every interior ID to exist, so a range could not silently exempt its middle.
+
+Each entry names the commit that landed the change as **commit subject + short SHA**. The subject is
+primary because *subjects survive a history rewrite and SHAs do not*. This repo has had one rewrite
+(2026-08-16, stripping session-link trailers), which changed every SHA above the rewrite point and left
+subjects untouched. If a SHA below does not resolve, search by subject:
 
     git log --all --format='%h %s' | grep -F '<subject>'
 
-A SHA in backticks MUST resolve (no tool enforces this since `tools/docs_status_check.py` was retired; check by hand with `git cat-file -t`). A SHA
-known to be dead (squashed away, or rewritten out) is written bare, without backticks, together
-with whatever replaced it. That way the checker stays strict without forcing the record to
-pretend a lost commit never existed.
+A SHA in backticks MUST resolve (no tool enforces this since `tools/docs_status_check.py` was retired;
+check by hand with `git cat-file -t`). A SHA known to be dead (squashed away, or rewritten out) is
+written bare, without backticks, together with whatever replaced it, so the record keeps the lost
+commit without breaking the check.
 
 ## Conventions
 
-- **Append-only.** A later reversal is a NEW entry that references the earlier one; entries are
-  not edited to hide that we changed our minds. The sequence *is* the record.
+- **Append-only.** A later reversal is a NEW entry that references the earlier one; entries are not
+  edited to hide a change of mind.
 - Entries are ordered by document number, then by ID.
 - `Verdict` uses one of: `REFUTED`, `PARTIALLY SUPERSEDED`, `SUPERSEDED`, `CORRECTED`,
   `STALE`, `SHIPPED`, `REVERSED`.
-- Text moved here from a document is preserved as it was written, not paraphrased. Where a
-  claim in the moved text has since been re-verified or re-dated, that is recorded as its own
-  entry rather than by rewriting the original.
-- **Do not rewrite code anchors while moving text.** Move first, verify anchors as a separate
-  pass. The pilot migration (docs/carplay/03_SDK_GROUND_TRUTH.md) ignored this and fabricated three anchors out of about
-  sixteen rewritten — a directory that did not exist, a symbol absent from the file named, and
-  a cross-reference to a section that did not exist. All three read as plausible. `R-49-6`
-  exists because a fourth error was carried in the same way. `tools/docs_status_check.py` now
-  checks that every backticked repo path resolves, but it cannot check that a *symbol* anchor
-  points at the right thing — only a human or a verifier reading the code can.
-- **Two documented deviations from verbatim, both formatting-only.** (1) Two moved blocks opened
-  with their own markdown heading — an `## ⚠️ CORRECTED 2026-07-30 …` in `R-20M-2` and a
-  `# RETRACTION REVERSED — 2026-07-25 …` in `R-32-6`. Dropped into this file unchanged they would
-  have registered as ledger-level section breaks and fragmented it, so both were demoted to bold.
-  No characters of the text itself were changed. (2) Four commit hashes in `R-55-1`/`R-55-2` had
-  their backticks stripped, per the dead-SHA convention above; the hashes themselves are untouched.
-  Nothing else in any entry was reformatted.
-- `Landed:` names the commit that made the *substantive* change — usually the code fix, not the
-  commit that wrote the prose. Where a correction is documentation-only, the docs commit is the
-  substantive one and is named. If you need the commit that authored an entry's wording, use
-  `git log -S` on a distinctive phrase from it.
+- Text moved here from a document is preserved as written, not paraphrased. A later re-verification
+  or re-dating of a claim is recorded as its own entry, not by rewriting the original.
+- **Do not rewrite code anchors while moving text.** Move first; verify anchors as a separate pass.
+  The pilot migration (docs/carplay/03_SDK_GROUND_TRUTH.md) broke this rule and fabricated three of
+  about sixteen rewritten anchors: a directory that did not exist, a symbol absent from the named file,
+  and a cross-reference to a nonexistent section. All three read as plausible. `R-49-6` records a fourth
+  error carried the same way. `tools/docs_status_check.py` checked that every backticked repo path
+  resolves; no tool checks that a *symbol* anchor points at the right thing. Only a human or a verifier
+  reading the code can.
+- **Documented deviations from verbatim.** Formatting-only: (1) Two moved blocks opened with
+  their own markdown heading: an `## ⚠️ CORRECTED 2026-07-30 …` in `R-20M-2` and a
+  `# RETRACTION REVERSED — 2026-07-25 …` in `R-32-6`. Unchanged, they would have registered as
+  ledger-level section breaks, so both were demoted to bold. No characters of the text were changed.
+  (2) Four commit hashes in `R-55-1`/`R-55-2` had their backticks stripped, per the dead-SHA convention
+  above; the hashes are untouched. Editorial: (3) later passes tightened entry wording and added
+  italic `*(…)*` Rule #1 annotations; no technical fact was changed, and `git log -p` on this file
+  shows each edit.
+- `Landed:` names the commit that made the *substantive* change, usually the code fix, not the commit
+  that wrote the prose. For a documentation-only correction, the docs commit is named. To find the
+  commit that authored an entry's wording, use `git log -S` on a distinctive phrase from it.
 
 ---
 
@@ -126,7 +123,7 @@ repo `README.md` §Architecture for the canonical statement; this is the archite
 
 **The idea.** A host holding a live wireless CarPlay session over Wi-Fi loses the box (USB bumped, box
 power-cycled) and reattaches. CarPlay does not depend on Bluetooth once it is streaming, so bringing
-the BT stack up underneath it is pure disturbance. Make the `CT_SUBSCRIBE` handler clear
+the BT stack up underneath it only disturbs it. Make the `CT_SUBSCRIBE` handler clear
 `RADIO_OFF_FLAG` only when `cfg_changed || replaced`, and a same-host/same-cfg reattach then keeps its
 inhibit.
 
@@ -147,7 +144,7 @@ inhibit.
 Correspondingly, an inhibit a host sets is an inhibit that host must release — the GM head-unit app
 now ties its release to the session ending rather than to a timer.
 
-**General lesson worth keeping:** the box deliberately forgets session state at `go_idle`, so any
+**Lesson:** the box deliberately forgets session state at `go_idle`, so any
 "remember this across a reattach" design has to survive a 10 s heartbeat grace it almost certainly does
 not. Cross-session intent belongs to the host.
 
@@ -171,20 +168,20 @@ never worked.
 
 `acquire()` now returns `Result` and reports `LockUnavailable` distinctly, with the errno.
 
-**The trap this is meant to stop.** "Lock path unopenable" invites repointing the lock somewhere
-writable. That would not help: the next step is `/dev/i2c-1`, which is SELinux-blocked for an ordinary
-Android app UID (gm_ccpa `evidence/03`) — and note the DAC bits are `crw-rw-rw-`, so checking the
-node's permissions looks fine and tells you nothing. The path is not the problem; doing local chip
+**Do not repoint the lock.** "Lock path unopenable" invites moving the lock somewhere writable.
+That does not help: the next step is `/dev/i2c-1`, which is SELinux-blocked for an ordinary
+Android app UID (gm_ccpa `evidence/03`); the DAC bits are `crw-rw-rw-`, so the node's permissions
+look fine and prove nothing. The path is not the problem; doing local chip
 access on Android at all is. The fix is gm_ccpa `11_HARDENING_PLAN.md` T5.3 — route the tunnel's two
 chip call sites through the `MfiSigner` the `ControlServer` already holds, which on Android is the OCBM
-`CH_MFI` relay that `/auth-setup` uses successfully in the very same session.
+`CH_MFI` relay that `/auth-setup` uses successfully in the same session.
 
 **Wire compatibility:** `mfid` maps the new variant onto the existing `Status::LockBusy` rather than
 spending a new discriminant. On the box the condition means a broken rootfs and should not occur; the
 distinction is kept where it is diagnostic — in `MfiError`, which is what the in-process callers match.
 
-**General lesson:** an error type that merges "cannot try" with "tried and lost" will be read as the
-second, and the difference between permanent and transient is exactly what a reader needs.
+**Lesson:** an error type that merges "cannot try" with "tried and lost" is read as the second;
+the permanent/transient difference is what the reader needs.
 
 ### R-02-3 · The CTRL table was split by a blank line, `CT_PROJ_MODE` had no row, and the opcode range was stale
 
@@ -198,10 +195,11 @@ the single place a third implementation reads.
 
 - A blank line sat between the `0x18` and `0x1A` rows, so a markdown renderer ended the table at
   `0x18` and left the `0x1A` `CT_BOX_HEALTH` row as an orphaned line of pipes. The gap is exactly
-  where the missing `0x19` row belonged — the blank line is the fossil of the omission.
+  where the missing `0x19` row belonged.
 - The `0x19` row is now written from `crates/ocbm-proto/src/lib.rs` (`CT_PROJ_MODE`, `PM_*`) and
   docs/androidauto/02_ARBITRATION.md, including the reserved `PM_WIRELESS_AA`.
-- "Self-describing streams" described the `CT_*` space as `0x01`-`0x18`; it is `0x01`-`0x1A`.
+- "Self-describing streams" described the `CT_*` space as `0x01`-`0x18`; it is `0x01`-`0x1A`. (superseded: now
+  `0x01`-`0x1E`, see docs/ocbm/00_PROTOCOL.md "Self-describing streams".)
 
 **5.13(d) was examined and dropped, not overlooked.** The audit also flagged the `CT_SETTIME` ack in
 the `0x05` row as undocumented behaviour. It is not: `ocbmd` does send the ack exactly as the row
@@ -229,13 +227,13 @@ phone dropping RFCOMM during bring-up takes — so the latch survived exactly th
 real single funnel. `run_active_session`'s own idle publish stays: it covers the preempt/go-quiet case
 where `bt_driver::run` is never entered at all.
 
-**General lesson:** "every path funnels here" is a claim about control flow, and a bottom-of-function
-statement only funnels the paths that reach the bottom. Early returns are paths.
+**Lesson:** "every path funnels here" is a control-flow claim; a bottom-of-function statement only
+funnels the paths that reach the bottom. Early returns are paths.
 
 `F_REPLAY` is the defense-in-depth half, and it is what generalises the fix: it is set on ANY box→host
 state-mirror frame the box emits because it held no prior value, so a host can tell a replayed state
 from a change on all six mirrors (`bt_phase`, phone presence, pairing code, phone identity, box
-health, projection mode) rather than only on the one that was caught lying.
+health, projection mode) rather than only on the one found wrong.
 
 **Why the predicate is "the box had no prior value" and not "the host just resubscribed."** The first
 read after an `ocbmd` restart is also a first read, and a resubscribe marker would miss it. Both cases
@@ -256,14 +254,20 @@ not know the bit is unaffected and the two sides may adopt it in either order.
 now taken to the owned NCM base by `tools/ncm_base_install.sh` (preflight → full NOR backup →
 owned boot path → cold test → strip → audit → cold test again), and OCBM is installed onto that
 base by `tools/ocbm_install.sh` (place → verify → reboot → reversible `trial` behind a dead-man
-timer → `finalize`). `ocbm_install.sh`'s `manifest()` is the authoritative file set: minimal is
-`ocbmd` + `ocbm_boot.sh` + `run_ocbmd.sh`, and `--full` adds `iap2d`, `carplayd`, `rx-connect`,
-`btd`, `session_supervisor.sh`, `projection_up.sh`, `phone_reset.sh`,
+timer → `finalize`). `ocbm_install.sh`'s `manifest()` was then the authoritative file set, split
+into a "minimal" set (`ocbmd` + `ocbm_boot.sh` + `run_ocbmd.sh`) and a `--full` set adding `iap2d`,
+`carplayd`, `rx-connect`, `btd`, `session_supervisor.sh`, `projection_up.sh`, `phone_reset.sh`,
 `run_supervisor.sh` and the radio seam (`radio_detect.sh` / `radio_hal.sh` / `radio_ap_up.sh`,
-see docs/wireless/01_BT_AND_RADIO.md). It installs the boot hook from **`ccpa/rootfs/script/ocbm_boot.sh`** — the copy
+see docs/wireless/01_BT_AND_RADIO.md). *(That minimal/`--full` split is REMOVED — it predates Rule #1 and a
+"minimal" install was INCOMPLETE, never a supported configuration. `ocbm_install.sh` now has no modes and
+always installs every line of `baseline/common/shared/ocbm-set` plus its boot glue.)* It installs the boot hook from **`ccpa/rootfs/script/ocbm_boot.sh`** — the copy
 under `tools/` is a stale 34-line duplicate with no `/script/ocbm_trial` dead-man, and `finalize`
-refuses to run against a box whose `ocbm_boot.sh` lacks it. `install_fhs.sh` remains useful as the
-quick live-overlay refresh of an already-commissioned box.
+refuses to run against a box whose `ocbm_boot.sh` lacks it. (superseded: `tools/ocbm_boot.sh` was deleted
+2026-11-02 in `dd1dfad`; `ccpa/rootfs` is now `boards/ccpa-imx6ul/rootfs`, and
+`boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh` is the only copy.) *(This entry originally went on to call
+`install_fhs.sh` useful as the quick live-overlay refresh of an already-commissioned box. It installed a subset of OCBM and has been
+DELETED; it is not a refresh or update path. Install or update only with `tools/ocbm_install.sh` (stock
+firmware) or `tools/ocbm_overlay.sh` (baseline image), both of which install the complete set.)*
 
 ## docs/ops/00_BUILD_AND_DEPLOY.md — Build toolchain & storage footprint
 
@@ -354,7 +358,8 @@ material crosses it: the genuine coprocessor signs, the socket only relays reque
 host app is DONE and hardware-validated: `host/MacHost/carlink_macOS` (VideoToolbox decode,
 audio, touch/media-key uplink, mic, Settings/YAML config push over OCBM) — README.md §Architecture,
 docs/carplay/00_ARCHITECTURE.md §"The host app owns the EVOLVING session". What remains is tracked in the current
-`docs/SESSION_HANDOFF_*.md`, not here.
+`docs/SESSION_HANDOFF_*.md`, not here. *(Superseded: no `docs/SESSION_HANDOFF_*.md` exists; open work is
+`docs/ops/04_OPEN_ITEMS.md`.)*
 
 ## docs/carplay/02_SESSION_LIFECYCLE.md — Session Lifecycle & Host-Presence Management
 
@@ -384,9 +389,8 @@ scenario `STOP_GRACE` exists to protect.
 
 **Why it had never been seen.** The GM head-unit host sent a **zero** instance nonce until 2026-08-27.
 The box reads 0 as "not supplied", so replacement detection had never fired for that host at all.
-Enabling the nonce is what made the path reachable — and first-reachability is exactly when a wrong
-guard bites. Worth generalising: turning on a dormant code path is a behaviour change, not a
-no-op, and deserves the review a new one would get.
+Enabling the nonce made the path reachable and exposed the wrong guard. Lesson: turning on a
+dormant code path is a behaviour change, not a no-op, and needs the review a new path would get.
 
 **Also corrected:** `host_replaced` is now cleared in `go_idle()`. It is latched at `CT_HELLO` and
 consumed only by the `CT_SUBSCRIBE` handler, and a host may legitimately send `CT_HELLO` without ever
@@ -526,8 +530,7 @@ as of 2026-08-16 those are `:663`, `:514`/`:530`, `:577`, `:582-583`, `:825`.) N
 - **Scope:** §10 — "Mapping to ccpa_custom + prioritized gaps"
 
 **⚠️ CORRECTED 2026-08-10 — this table had SEVEN of ten rows stale in the "we have not built this"
-direction.** That is the failure mode that matters most here: under-reporting our own capability is
-what produced a wrong status report to the owner (see docs/ops/04_OPEN_ITEMS.md item 6 and the process note in the
+direction.** Under-reporting our own capability produced a wrong status report to the owner (see docs/ops/04_OPEN_ITEMS.md item 6 and the process note in the
 session task list). Every ✅ above is cited to code. Note the bias direction — a doc that
 under-reports wastes effort and misdirects planning; a doc that OVER-reports hides outages. Both are
 defects; audit for both.
@@ -551,12 +554,12 @@ emitted AAC-ELD **v2**, whose ASC is the 7-byte `f8f0312c00bc00` rather than the
 correctly and then dropped. No error surfaced anywhere, which is why the hardware confirmation
 looked clean.
 
-Two things make this worth recording beyond the fix itself:
+Two further findings:
 
-- **The bug was already caught and nobody saw it.** `eld-codec`'s own test
+- **An existing test caught the bug but never ran.** `eld-codec`'s own test
   `eld_16k_mono_asc_matches_iphone` (`crates/vendor/eld-codec/src/lib.rs`) asserts the 4-byte
   ASC and *was failing* — but it sits behind the `mic-uplink-eld` feature and needs fdk-aac
-  present, so it never ran. A test that cannot run is not a test.
+  present, so it never ran.
 - **"Owner-confirmed on hardware" confirmed the wrong layer.** What was observed was that the
   uplink path carried data, not that Siri responded to it. This is the same shape as `R-49-7`,
   where A/V health was read as whole-session health: two planes fail independently, and the
@@ -598,7 +601,7 @@ stamps a per-frame `seq` and the host resyncs from it, with no implicit incremen
 multi-touch landed box-side and is driven by the **Android** host (hardware-verified 2026-08-15).
 `CH_INPUT` + `INPUT_TOUCH` live in `crates/ocbm-proto`, ocbmd relays to `127.0.0.1:9110`, carplayd owns
 that listener and drives `hid::touch_report_normalized` → `events::send_hid_report`, and the macOS host
-sends via `OCBMClient.sendTouch`. **The one real remaining gap:** the macOS host's two-finger delegate
+sends via `OCBMClient.sendTouch`. **Remaining gap:** the macOS host's two-finger delegate
 `AppDelegate.carPlayView(_:didMultiTouchTwo:)` is an empty stub, so the box's two-finger descriptor is
 exercised from `CarlinkAndroid` but never from macOS. §2's claim that carplayd builds without
 `mic-uplink` was true when written and is FALSE today — see the correction there.
@@ -713,9 +716,9 @@ Everything below is retained for provenance. Do not build on it.
 - **Scope:** §1.4 "Bring-up scripts"; `ccpa/rootfs/script/radio_hal.sh`; `ccpa/rootfs/script/attach_bluetooth.sh`
 
 **The failure.** A GM head-unit session had a healthy OCBM link, a proven MFi relay and a successful
-`CT_SUBSCRIBE`, and no Bluetooth whatsoever — no `hci0`, no pairing, nothing on the iPhone. The only
-visible symptom was `hciattach` reporting `Can't set line discipline: Invalid argument`, sitting
-directly beneath a flawless firmware download (`ChipID 7201`, 160,900 bytes, `Download Complete`).
+`CT_SUBSCRIBE`, and no Bluetooth: no `hci0`, no pairing, nothing on the iPhone. The only visible
+symptom was `hciattach` reporting `Can't set line discipline: Invalid argument`, directly below a
+successful firmware download (`ChipID 7201`, 160,900 bytes, `Download Complete`).
 
 **Root cause.** `/script/radio_hal.sh` and `/script/radio_detect.sh` were NOT INSTALLED on the unit.
 The supervisor invokes the seam as `sh /script/radio_hal.sh bt_on >/tmp/bt.log 2>&1`, inside a
@@ -724,32 +727,34 @@ anywhere. `hci_uart` is a loadable module on this box; without the seam nothing 
 `/lib/firmware/nxp/iw416_ko.tar.gz`, so the `n_hci` line discipline is never registered and
 `hciattach` cannot create `hci0`. Every layer above reported success.
 
-`ocbm_install.sh --full` ships the seam and §"The file set" already warns that a box getting
+`ocbm_install.sh` ships the seam (at the time only under its since-removed `--full` mode; it now always
+installs the complete set) and §"The file set" already warns that a box getting
 `session_supervisor.sh` without it "has no radio bring-up at all ... a total failure, not a degraded
 one". This unit had the supervisor and not the seam — the exact state that comment predicts, reached
-by targeted pushes (`ocbm_push.sh` defaults to `ocbmd` + `btd` and nothing else) rather
-than an install.
+by targeted pushes (`ocbm_push.sh`, a since-deleted subset tool, defaulted to `ocbmd` + `btd` and
+nothing else) rather than an install. *(Incomplete install — predates Rule #1; not a supported
+configuration. A unit with hand-pushed parts is INCOMPLETE and must not be distributed; the fix is the
+complete install, `tools/ocbm_install.sh` or, on the baseline image, `tools/ocbm_overlay.sh`.)*
 
 **Why the doc mattered.** §1.4 presents `bt_on.sh -> attach_bluetooth.sh -> insmod hci_uart.ko` as
 the bring-up sequence. It was read as current, and `attach_bluetooth.sh` was patched first. That
-patch is correct in isolation and was verified working — and changed nothing, because the supervisor
-does not call it. A stale "how it works" section is not harmless background; it is an active
-misdirection at exactly the moment someone is debugging.
+patch is correct in isolation and was verified working, but changed nothing, because the supervisor
+does not call it. A stale "how it works" section misdirects debugging.
 
 **What changed.**
 - §1.4 now carries a supersession note pointing at docs/wireless/01_BT_AND_RADIO.md and this entry.
 - `radio_hal.sh` gained a descriptor-independent recovery: if the descriptor names no line
-  discipline it finds `*hci_uart*.ko` in the tarball itself. A recovery path that depends on the
-  thing that failed (`radio_detect.sh` writing `/tmp/radio_caps`) is not a recovery path.
+  discipline it finds `*hci_uart*.ko` in the tarball itself, so recovery no longer depends on the
+  step that failed (`radio_detect.sh` writing `/tmp/radio_caps`).
 - `radio_hal.sh` now logs `FATAL` naming both `RADIO_BT_LDISC_KO` and the tarball when `n_hci` is
   still unregistered, so the fault is reported where it happens instead of three steps downstream.
 - `attach_bluetooth.sh` self-extracts the module too, for the legacy path.
 
-**General lessons worth keeping.**
+**Lessons.**
 1. `/tmp` is a tmpfs and the box is USB-powered, so *unplugging it to move it between bench and head
    unit is a power loss*. Both `/tmp/radio_caps` and the extracted `.ko`s vanish on every move. Any
    bring-up step that caches into `/tmp` must be able to rebuild from persistent storage, every boot.
-2. A call whose exit status is unread will eventually be a call to something that is not there.
+2. An unread exit status hides a call to something that is not there.
 3. When behaviour and a document disagree, the document is a hypothesis. Confirm who actually calls
    a script before fixing it.
 
@@ -770,6 +775,7 @@ analysis is largely closed. The §7 `carlink_linux` C reference drove the implem
 12-agent code study (2026-07-13) pinned the identify fix that unlocked the handoff. **For the current
 state, deployed-vs-pending binaries, remaining work, gotchas, and the exact test procedure, see
 the most recent `docs/SESSION_HANDOFF_*.md` (there is no root `HANDOFF.md` — corrected 2026-08-10).**
+*(Superseded: no `docs/SESSION_HANDOFF_*.md` exists; open work is `docs/ops/04_OPEN_ITEMS.md`.)*
 
 ### R-20W-2 · §1.6's "`session_supervisor.sh` has zero wireless references" is a 2026-07-13 snapshot
 
@@ -932,7 +938,7 @@ maps:/car/instrumentcluster/map`**, so iOS registers the cluster panel; `altDisp
 Cluster Show-flags, lane guidance and the full maneuver list remain open.
 
 **Re-checked 2026-10-19:** two of those three have since landed (history above kept). *Cluster Show-flags:* the
-`CMD_NAV_APPEARANCE` input command (`crates/ocbm-proto/src/lib.rs:467`, `0x0B`, flags `NAV_APPEARANCE_SPEED_LIMIT/COMPASS/ETA`)
+`CMD_NAV_APPEARANCE` input command (`crates/ocbm-proto/src/lib.rs:467`, now `:733`, `0x0B`, flags `NAV_APPEARANCE_SPEED_LIMIT/COMPASS/ETA`)
 is held in `NAV_APPEARANCE` and rebuilt into the `showUI` query (`showSpeedLimit`/`showCompass`/`showETA`) by `cluster_url()`
 (`ccpa/carplayd/src/main.rs:43-72`); the host sends it as `cmdNavAppearance`
 (`host/MacHost/carlink_macOS/OCBM/OCBMFraming.swift:263`, `OCBMClient.swift:531-542`). *Lane guidance:* `0x5204` is parsed
@@ -1146,22 +1152,21 @@ carrier (docs/carplay/05_METADATA_AND_CONTROLS.md §1.1).
 - **Verdict:** REVERSED
 - **Landed:** `Baseline: commit the 2026-07-29/30 review + Simulator-verification work` (`f88989d`, 2026-07-31)
 - **Scope:** §4 — "Resolved (2026-07-23): Apple does NOT use a second socket"
-- **Migration note:** Three layers deep: a 2026-07-23 first pass named the mechanism; a 2026-07-23 second pass retracted it as "dead code"; 2026-07-25 hardware reversed the retraction. The retracted original text is still in the document under the marker, prefaced by its own "do not act on the 'dead code' claim" note. NOTE FOR THE MERGE PASS: the moved text opens with a literal `# ` H1 — that is how the block was written, and it is left as written rather than downgraded, per the move-verbatim rule. It will render as a heading inside the ledger unless someone deliberately demotes it.
+- **Migration note:** Three layers deep: a 2026-07-23 first pass named the mechanism; a 2026-07-23 second pass retracted it as "dead code"; 2026-07-25 hardware reversed the retraction. The retracted original text is still in the document under the marker, prefaced by its own "do not act on the 'dead code' claim" note. The moved text opened with a literal `# ` H1; it has since been demoted to bold (see §Conventions).
 
 **RETRACTION REVERSED — 2026-07-25. THE FIRST PASS WAS RIGHT.**
 
 The paragraph below declared `carEndpoint_createiAPChannelIfNeeded` and
 `carEndpoint_sendCommandOverRCSChannel` "dead code at the call-site level". **That retraction was
-wrong, and it is the most expensive single error in this repo.** Those two functions ARE the
-mechanism: modern iOS creates a RemoteControlSession DataStream (SETUP stream type 130) for iAP and
+wrong.** Those two functions ARE the mechanism: modern iOS creates a RemoteControlSession DataStream (SETUP stream type 130) for iAP and
 carries the entire iAP2 link inside it. Confirmed 2026-07-25 from both ends — the phone opens the
 stream, we answer it, and iAP2 frames flow. See `docs/carplay/05_METADATA_AND_CONTROLS.md`.
 
 **What went wrong:** a static caller search (`axt`) found no direct callers, and the absence was
 recorded as "dead code" rather than as "no callers found *by this method*". The call is made
 indirectly, through the endpoint-activation path. **Absence of an observed caller is not evidence of
-absence of a caller.** A correct mechanism, already identified on 2026-07-23, was argued away — and
-the project then spent two days searching elsewhere.
+absence of a caller.** The correct mechanism, identified on 2026-07-23, was dropped, and two days
+went to searching elsewhere.
 
 The `iAPSendMessage`/`APAccTransportClientEndpointForwardData` path described below is real; it is
 the **outbound** carrier, and it still works on iOS 27. What was wrong is the conclusion that the RCS
@@ -1188,9 +1193,8 @@ the unanswered stream-130 SETUP. Use the phone's own `accessoryd` iAP2 packet tr
 - **Landed:** `Docs QC: batch-fix the remaining audit findings across 51 files` (`a08b0eb`, 2026-08-16)
 - **Scope:** §Artifacts — and, through it, the evidence base for §5–§7
 
-**GONE, verified 2026-08-16.** The nine decompilation dumps below were written to per-session
-temporary per-session scratchpad space, which is not
-preserved; the session directory no longer exists. **They are the entire primary evidence base for
+**GONE, verified 2026-08-16.** The nine decompilation dumps below were written to temporary per-session
+scratchpad space, which is not preserved; the session directory no longer exists. **They are the entire primary evidence base for
 §5-§7** — the `accessoryd` `processIncomingData` chain, the two silent-drop dictionary lookups, and the
 hard-coded `type=5`/`transportType=4` literals rest on them and cannot now be re-read. The conclusions
 below stand as written, but treat them as a secondary record: re-derive before relying on a detail, by
@@ -1257,7 +1261,7 @@ never existed.** Note `POST /command` is NOT removed — it remains the working 
 - **Scope:** §III.6, and §III.5's inference (its observations stand)
 - **Migration note:** The capture anchor inside this text was itself corrected on 2026-08-16 (`:53-56`, was `:55-58`) in `Docs QC: batch-fix the remaining audit findings across 51 files` (`a08b0eb`); that correction is carried inline in the moved text rather than as its own entry, being an anchor fix rather than a change of claim.
 
-**⚠️ DO NOT DO THIS AS WRITTEN (docs/carplay/05_METADATA_AND_CONTROLS.md, 2026-07-25). The impulse was right, the target wrong.**
+**⚠️ DO NOT DO THIS AS WRITTEN (docs/carplay/05_METADATA_AND_CONTROLS.md, 2026-07-25). Wrong target.**
 (a) `iAPSendMessage` is no longer the carrier: `events.rs::send_iap_message` (`:516-538`) prefers
 `datastream::send` and falls back to `POST /command` only before the RCS channel exists, so
 instrumenting it captures one DETECT and one SYN and nothing else — already recorded in docs/carplay/05_METADATA_AND_CONTROLS.md
@@ -1271,7 +1275,7 @@ our SYN reaching `iAP2PacketParseBuffer`. (§III.5's *observations* of `accessor
 "silently dropped for want of registration" inference falls. Which carrier delivered those bytes is
 a separate question `receiver/src/datastream.rs:256-260` still records as unresolved.)
 **What to do instead:** the phone's own `accessoryd` iAP2 packet trace over USB (docs/carplay/05_METADATA_AND_CONTROLS.md §6). The
-arm that genuinely needs hardware hours is the stream-130 accept path, key probe and RCS reassembly
+arm that needs hardware hours is the stream-130 accept path, key probe and RCS reassembly
 — docs/carplay/05_METADATA_AND_CONTROLS.md §8 records ZERO hardware hours on it. Beware: a run with `CARPLAY_WIRELESS_METADATA`
 unset reproduces the 07-31→08-10 outage signature (`session.rs:1000`) and will look like
 confirmation of the theory above.
@@ -1309,8 +1313,7 @@ findings below stand in full** — they describe GM's own implementation, not Ap
 - **Landed:** `Docs QC: fix regressions the correction pass itself introduced` (`5cc08dc`, 2026-08-16)
 - **Scope:** §Bottom line's closing paragraph; qualifies `R-34-1`
 
-Note only that
-where this file contrasts GM's dedicated socket with Apple "needing none", Apple's type-130 SETUP
+Where this file contrasts GM's dedicated socket with Apple "needing none", Apple's type-130 SETUP
 does carry `wantsDedicatedSocket = true` (mandatory; `-6714` otherwise, docs/carplay/05_METADATA_AND_CONTROLS.md §1.3) — a dedicated
 DataStream socket negotiated inside the AirPlay session, not a separate GM-style iAP2 link.
 
@@ -1418,7 +1421,7 @@ corrected there were derived by inference. Where the two disagree, docs/carplay/
 - **Verdict:** CORRECTED
 - **Landed:** `Docs QC: fix regressions the correction pass itself introduced` (`5cc08dc`, 2026-08-16)
 - **Scope:** §2.5; corrects `R-36-2`'s original wording
-- **Migration note:** A correction of a correction: `R-36-2`'s banner asserted a thing docs/carplay/03_SDK_GROUND_TRUTH.md had already retracted. ../ops/06_CORRECTIONS_LEDGER.md cites this specific case as one of the reasons the in-document blocks became a drift surface of their own.
+- **Migration note:** A correction of a correction: `R-36-2`'s banner asserted a thing docs/carplay/03_SDK_GROUND_TRUTH.md had already retracted. §"Why the split" above cites this case as one reason the in-document blocks drifted.
 
 **CORRECTED 2026-08-16: this banner previously said "§2.5 is wrong AND misattributed to the SDK source". docs/carplay/03_SDK_GROUND_TRUTH.md itself retracted that** — see docs/carplay/03_SDK_GROUND_TRUTH.md's §2.5 note: *"Both of those were wrong — the source says exactly what §2.5 says."* §2.5 concerns the **event** channel, where the reference writes no reply (still true: `crates/vendor/receiver/src/events.rs`, the event-channel reader emits none); docs/carplay/03_SDK_GROUND_TRUTH.md §2's "200 + empty-dict plist" finding concerns the **control** `POST /command` channel. The two were conflated. What docs/carplay/03_SDK_GROUND_TRUTH.md does supersede here is listed below.
 
@@ -1439,7 +1442,7 @@ inside `POST /command`. Message-shape and link-layer content here remains valid.
 - **Scope:** §Results — the Phase 5.1/5.2/5.3 conclusion; also the same conclusion restated in §Phase 5
 - **Migration note:** Two independent defects in one conclusion: (a) the scope (BT-time Identify only, not the tunnel arm) and (b) the mechanism (the reject payload is a generic marker, so what iOS objected to was never established). The two device reverts themselves are untouched — see `R-38-4`, the same correction applied to docs/wireless/00_WIRELESS_CARPLAY.md's copy of the conclusion.
 
-**SCOPED AND PARTLY REFUTED 2026-08-16 — "as a class" is wrong twice over.** (a) **Scope:** every
+**SCOPED AND PARTLY REFUTED 2026-08-16 — "as a class" is wrong in two ways.** (a) **Scope:** every
 reject above, and Phase 5.2's "not content-specific" reading, was measured on the **Bluetooth-time**
 Identify. It says nothing about the Identify sent on the tunnel: the `TransportComponent::AirPlayTunnel`
 arm in `crates/vendor/iap2-core/src/message.rs` declares the full metadata id set and iOS **accepted**
@@ -1512,7 +1515,7 @@ params-6/7 conclusion here is scoped to the Bluetooth Identify only (see §Concl
 - **Verdict:** CORRECTED
 - **Landed:** `Docs QC: batch-fix the remaining audit findings across 51 files` (`a08b0eb`, 2026-08-16)
 - **Scope:** §Conclusion and remaining path — "rejected regardless of which ids"
-- **Migration note:** The distinction is the whole point of this entry: the two device reverts are untouched and the BT-time Identify stays byte-pinned because of them. What falls is the READING of why iOS rejected. The same correction was applied to docs/wireless/00_WIRELESS_CARPLAY.md's copy of the conclusion — `R-36-5`.
+- **Migration note:** The two device reverts are untouched and the BT-time Identify stays byte-pinned because of them. What falls is the READING of why iOS rejected. The same correction was applied to docs/wireless/00_WIRELESS_CARPLAY.md's copy of the conclusion — `R-36-5`.
 
 **CORRECTED 2026-08-16 — the MECHANISM claim, not the outcome.** "Rejected regardless of which ids"
 was read off the `[len=0x0004][pid=0x0006]` payload decoded in §5.2. That payload is a **generic**
@@ -1573,7 +1576,7 @@ inside `POST /command`. Message-shape and link-layer content here remains valid.
 - **Scope:** §Deployed — the `attach_bluetooth.sh` md5 only; `bt_on.sh`'s is still current
 
 **SUPERSEDED 2026-08-16 (`attach_bluetooth.sh` only).** That md5 was correct on 2026-07-24 and is
-kept as the record of what this fix deployed. The file changed the very next day — docs/wireless/01_BT_AND_RADIO.md removed
+kept as the record of what this fix deployed. The file changed the next day: docs/wireless/01_BT_AND_RADIO.md removed
 the trailing raw `HCI_Reset` and added the `down`/`up` after the MAC-programming `reset` (shipped in
 `6425a7a`, the only commit to touch it since) — so a box still matching `642b9a27…` is running the
 **pre-docs/wireless/01_BT_AND_RADIO.md** script. That box is not necessarily unable to pair: `btd`'s
@@ -1581,8 +1584,10 @@ the trailing raw `HCI_Reset` and added the `down`/`up` after the MAC-programming
 kernel's init-time `Set_Event_Mask` and restores the SSP events the stray reset wiped, and the
 supervisor starts it immediately after BT attach. What the stale script still costs is the vendor
 commands the reset undoes (`scomtu`, SCO routing, BLE power) and any attach path that is *not*
-followed by `btd` coming up behind it. Push the current file rather than reason about
-which. `bt_on.sh`'s md5 is still current at HEAD.
+followed by `btd` coming up behind it. Replace it with the current file (a manual change to that
+unit's legacy IW416 script, made only with the owner's direct authorization; it is not an OCBM install
+or update, which is always the complete set, and a unit with hand-copied files is INCOMPLETE and must
+not be distributed). `bt_on.sh`'s md5 is still current at HEAD.
 
 ## docs/wireless/01_BT_AND_RADIO.md — The "Pairing Unsuccessful" regression: a raw HCI_Reset wiping the SSP event mask, 2026-07-25
 
@@ -1600,7 +1605,7 @@ address is its own Realtek efuse (docs/wireless/01_BT_AND_RADIO.md §6c) — an 
 the session almost certainly included a **fresh SSP pairing**, the exact case this document says
 was broken. That is inference from a working session, not a logged pairing: §6b captured no mgmt
 events. What would close it outright is one `IO_Capability_Request` observed on a first pair.
-Scope it honestly either way: that unit runs the mapped Realtek path in `radio_hal.sh`, which
+Scope: that unit runs the mapped Realtek path in `radio_hal.sh`, which
 never calls `attach_bluetooth.sh`, so what was exercised is the **daemon-side** half of the fix
 (`bt_bringup.rs`) — by design the half that makes the behaviour independent of script history.
 The `attach_bluetooth.sh` half remains reviewed-not-retested on IW416.
@@ -1664,7 +1669,7 @@ The **reference authority order (§1) stands**, with one amendment: §1's SpeedP
 broad (docs/carplay/05_METADATA_AND_CONTROLS.md §8). The **transport premise throughout is refuted** — wireless iAP2 rides a
 RemoteControlSession DataStream (SETUP stream type 130), not `iAPSendMessage` in `POST /command`.
 §2's ordering change is conformant and was verified on hardware, but it did **not** fix metadata;
-ordering was never the blocker. **§4's Zero-Ack row is actively wrong and cost a deploy cycle** — see
+ordering was never the blocker. **§4's Zero-Ack row is wrong and cost a deploy cycle** — see
 the inline correction. §7.1 is now answered. §3.1 (`disableBluetooth`) and §5 (`AdvancedFeatures`)
 stand.
 
@@ -1677,8 +1682,8 @@ stand.
 **⚠️ SUPERSEDED 2026-08-10 by a further owner directive — see the REORDERED list below.** The
 2026-07-25 order (kept here for provenance) read:
 *1. R14G17 + the Simulator (normative) · 2. CT5 CINEMO · 3. everything else.*
-It bundled the 2017 source with the current Simulator as one tier, and that bundling is exactly what
-let a 2017 drop's SILENCE be read as an answer about features added after it.
+It bundled the 2017 source with the current Simulator as one tier, which let a 2017 drop's SILENCE
+be read as an answer about features added after it.
 
 ---
 
@@ -1694,7 +1699,7 @@ let a 2017 drop's SILENCE be read as an answer about features added after it.
 service" claim in this document as **"proven once on 2026-07-25, then regressed on 2026-07-31"**.
 The channel was dead from 2026-07-31 to 2026-08-10 (§8). The protocol facts below are unaffected and
 remain correct — they are what made the diagnosis possible. What is stale is the *operational
-status*, and, importantly, the implementation: the code that produced the 07-25 result was never
+status* and the implementation: the code that produced the 07-25 result was never
 committed in that form. See §8 before trusting any claim here about what currently runs.
 
 ---
@@ -1775,14 +1780,14 @@ first time.
 Three consequences. (1) Only ONE feature is refused, not the tier as a class: those three ids are
 exactly `features.rs`'s `voice_over_cursor`, so `tier: all` + `skip: [voice_over_cursor]` should
 pass — the existing lever, no code change, rollback by config push. NOT yet device-verified; it is
-the obvious next experiment — **TRIED THE SAME NIGHT AND REFUTED: the skip removed the ids (372 B
+the next experiment — **TRIED THE SAME NIGHT AND REFUTED: the skip removed the ids (372 B
 -> 366 B, exactly three ids) but iOS rejected anyway with a GENERIC `param 6 (no detail)`. So `all`
 is refused for more than `voice_over_cursor`, and because the phone stops enumerating once its
 specific objection is satisfied, iterative skipping is a dead end. Treat `all` as REFUTED on this
 arm.** (2) This says nothing against `extended`, which CLAUDE.md records as
 accepted on this arm 2026-07-25. (3) It was only VISIBLE because the type-130 DataStream fix
 restored the inbound path the same day — before that the tunnel sat at `Init` and the reject never
-arrived, which is how a declaration problem spent ten days looking like a transport problem.
+arrived, so for ten days a declaration problem looked like a transport problem.
 Full capture: `docs/ops/captures/2026-08-10_TUNNEL_IDENT_REJECT_tier_all_voiceover_cursor.txt`.
 
 ### R-47-4 · "Arrives" / "works" describe the 2026-07-25 session only; the tunnel was dead 07-31 → 08-10
@@ -1825,7 +1830,7 @@ The historical record below is unchanged.
 box-side are superseded: `/info` content and capacity values are app-authored and pushed,
 box-framed, per docs/carplay/04_CAPABILITIES_AND_CONFIG.md.
 
-Note that §4's finding — the app already writes `rightHandDrive`/`nightMode` but the box drops
+§4's finding — the app already writes `rightHandDrive`/`nightMode` but the box drops
 them — is doctrine-SUPPORTING: the doctrine's fix is to parse and honor the app's values. The
 historical record in the document is unchanged.
 
@@ -1873,7 +1878,7 @@ was itself an over-claim. Corrected to:
 - The SENDERS exist (`events.rs` `mapAppearanceUpdate` / `changeMapZoomLevel` /
   `uiAppearanceUpdate`) and `/info` emits the appearance keys (`info.rs`) — but it emits them
   UNCONDITIONALLY.
-- `enablesMapAppearance` is genuinely NOT PARSED. Verified: `AccessoryConfig` parses exactly SIX
+- `enablesMapAppearance` is NOT PARSED. Verified: `AccessoryConfig` parses exactly SIX
   keys (`enablesHEVC`, `enablesViewAreas`, `enablesCornerMasks`, `enablesLogTransfer`,
   `enablesMainBufferedAudio`, `appDrivenSetup`) while the app emits SIXTEEN. **Ten are
   discarded.** So the capability is BOX-decided, which is the docs/carplay/04_CAPABILITIES_AND_CONFIG.md directive-2 violation —
@@ -1910,7 +1915,7 @@ What changed:
   would buy nothing. The set is pinned by the drift guard
   `every_emitted_key_is_parsed_or_knowingly_ignored` (`vehicle_config.rs`), so it cannot
   silently drift again.
-- **What the doctrine complaint should name INSTEAD, and still should:** the display `features`
+- **What the doctrine complaint should name instead:** the display `features`
   word. `info.rs` is a hardcoded `if levers::dpad() { 0x1A } else { 0x0A }` while the box parses
   `touchpadSupport`, `steeringWheelSupport`, `mediaButtonsSupport` and `touchScreenMode`
   (`vehicle_config.rs`) and acts on none of them; `mediaButtonsSupport` cannot suppress the
@@ -1932,7 +1937,7 @@ What changed:
   `uiContext*URLs` keys"; CarPlaySDK carries THREE — `uiContextURLs`,
   `uiContextNowOnDisplayURLs`, `uiContextLastOnDisplayURLs`.
 
-Mitigating, and worth stating so the gap is not overstated: the app marks six of the seven
+Mitigating: the app marks six of the seven
 discarded keys inert in its own tooltips, so the owner is warned rather than misled. The
 doctrine problem is the unconditional box-side emission, not silent deception.
 
@@ -1960,11 +1965,11 @@ this toggle has no effect"* — added in `ca5193a1` (2026-08-07), well before th
 
 The accurate statement is narrower: `enablesEnhancedSiri` is absent from the `inertKeys` set, so
 it gets no *automatic* inert marker, and is warned about only by hand-written prose. That is
-still a real defect — the file's own comment says the hand-written route is the one that gets
+still a defect — the file's own comment says the hand-written route is the one that gets
 missed — but it is "warned by the fragile mechanism", not "not warned at all".
 
 The false half was inherited verbatim from `28f9fdd` and then promoted into this ledger without
-re-verification, which is precisely the drift the split exists to prevent. Caught by the
+re-verification: the drift the split was meant to prevent. Caught by the
 independent validation of the pilot migration. Tracked as Phase-4 defect 4 in
 `../ops/04_OPEN_ITEMS.md`, which stated it correctly throughout.
 
@@ -1981,7 +1986,7 @@ EVERY stream type.
 
 *(The original annotation cited that commit as 5ce9d1c — written here WITHOUT backticks
 because it **resolves in no ref**, and the backtick form is reserved for SHAs that must
-resolve (`tools/docs_status_check.py` enforces exactly that): it
+resolve (enforced at the time by `tools/docs_status_check.py`, since retired): it
 predates the `18ba44b` squash and did not survive it. The guard reaches current history inside
 `Baseline: commit the 2026-07-29/30 review + Simulator-verification work` (`f88989d`,
 2026-07-31), and the fix is `fix(wireless): stop refusing iOS's type-130 DataStream SETUP — the
@@ -1992,8 +1997,8 @@ arm, no `streamID` transport token was returned, and the phone's outbound iAP2 p
 existed. The tunnel sat at `Init` and NOT ONE metadata record arrived.
 
 §10's "A/V and metadata flow" was true of A/V only. The wireless metadata check was not actually
-performed; A/V health was read as whole-session health. That is the specific mistake — the two
-planes fail independently, and this one fails silently.
+performed; A/V health was read as whole-session health. The two planes fail independently, and
+this one fails silently.
 
 Evidence and fix: `docs/ops/captures/2026-08-10_REGRESSION_datastream130_scid_rejected.txt`; the
 guard is now an allowlist (`crates/vendor/receiver/src/session.rs`), regression-tested at
@@ -2021,18 +2026,17 @@ guidance has no `Start*` of its own: it is declared in param 7 and rides `route_
 subscribe.
 
 So the feature is **not** inert and sub 8 is not the gate it was read as. **What sub 8 actually
-controls is not established.** Do not substitute a replacement theory without a capture — reading
-a documented sentence as a mechanism, with no wire evidence, is what produced the wrong claim in
-the first place.
+controls is not established.** Do not substitute a replacement theory without a capture: reading
+a documented sentence as a mechanism, with no wire evidence, produced the wrong claim.
 
-Two notes on scope. The **param-30 expansion is still genuinely open** (see
+Two notes on scope. The **param-30 expansion is still open** (see
 [../ops/04_OPEN_ITEMS.md](../ops/04_OPEN_ITEMS.md)); only the reason given for it here is wrong. And the adjacent
 claim about `metadata.rs` parsing `CurrentRoadName`/`DestinationName` while subs 2 and 3 are
 absent is **not** refuted by this capture — it was not tested by it.
 
 The claim had propagated into a source comment (`message.rs`, the param-30 block), which is why
 this entry exists rather than a silent edit: the document and the code asserted it in the same
-words, and the capture refuting it had been sitting in docs/ops/05_AUDITS.md since the day after it was written.
+words, and the capture refuting it had been in docs/ops/05_AUDITS.md since the day after it was written.
 
 
 **Re-checked 2026-10-19 — the REFUTED verdict stands as a code-structure verdict; its "capture" half is UNVERIFIED provenance.**
@@ -2132,7 +2136,10 @@ whose spawn trigger IS the app-presence edge). Deploy + hardware validation pend
 The deployed box was audited live 2026-08-10 (read-only, OCBM console): supervisor md5 matches
 repo HEAD (zero drift) and radios are fully down at idle — the deployed box already exhibits
 the app-gated behavior; only the new gap fixes (hci0-down teardown, CT_RADIO, reconciliation)
-remain to deploy.
+remain to deploy. *(Per-file deploy status like this predates Rule #1 and is not a supported update
+path: a unit with individually pushed parts is INCOMPLETE and must not be distributed. A unit is
+brought current only by the complete install, `tools/ocbm_install.sh` or, on the baseline image,
+`tools/ocbm_overlay.sh`.)*
 
 ### R-51-3 · The re-gating is CLOSED — the guard sits on `wireless_up` itself, and the two call-site strategies that failed must not be retried
 
@@ -2148,7 +2155,8 @@ choke point, the teardown and the supervisor's startup reconciliation — all in
 `tools/session_supervisor.sh`. `../ops/04_OPEN_ITEMS.md` §2 records
 `/script/session_supervisor.sh` deployed and matching HEAD **as of 2026-08-11**; that file has
 changed since (the radio seam moved its four radio call sites on 2026-08-15), so re-check drift
-before assuming the box is current. §3 records the suppression observed live (`SUPPRESSED=1`,
+before assuming the box is current (and bring it current only with the complete install,
+`tools/ocbm_install.sh` or, on the baseline image, `tools/ocbm_overlay.sh`, never a per-file push). §3 records the suppression observed live (`SUPPRESSED=1`,
 `hostapd=0`, `btd=0`, `hci0` reporting "No such device"). **Read that §3 before
 touching the gating**: gating on `wired_iphone_on_usb` was tried and made it worse (that predicate
 goes false at the `08e4` role switch, so the guard became a self-cancelling oscillator), and
@@ -2262,7 +2270,7 @@ whether a doc claims box ownership of something that should be app-driven. It di
 true". Same-day counter-example: docs/carplay/05_METADATA_AND_CONTROLS.md and the handoffs are listed clean here while asserting a
 working wireless metadata plane that had been dead since 2026-07-31 (docs/carplay/05_METADATA_AND_CONTROLS.md §8), and docs/carplay/05_METADATA_AND_CONTROLS.md is
 listed clean while saying "one defect remains". Those were corrected separately. A doctrine sweep is
-not a status audit; the two need to be run as different passes with different questions.
+not a status audit; run them as separate passes with different questions.
 
 
 ## docs/wireless/01_BT_AND_RADIO.md — The radio HAL: making OCBM chipset-agnostic (2026-08-15)
@@ -2285,7 +2293,9 @@ are its only readers. Three other derivations run beside them and none consults 
   `hci::native_selected()`, which is true only when `BT_HCI_BACKEND=native`. That variable is set
   by **`pi/tools/start_stack.sh` alone**, so the **Raspberry Pi** takes the raw-HCI path
   (`hci::write_local_name` + `hci::write_eir`) while the **CCPA takes the `hciconfig <dev> name` path**
-  — the default, since the env is unset there.
+  — the default, since the env is unset there. *(Superseded: the Pi script is now
+  `boards/rpi4-aaos/tools/start_stack.sh`, and the C2Air supervisors also set `BT_HCI_BACKEND=native`; the CCPA
+  still leaves it unset.)*
 
   > *Correction history, kept because both errors are instructive: this line originally said
   > `hciconfig`, which is right for the CCPA. On 2026-08-16 an audit "corrected" it to raw-HCI on the
@@ -2407,12 +2417,12 @@ written.
 - **Landed:** uncommitted, same session (2026-10-19)
 - **Scope:** docs/ops/03_REFERENCE_INDEX.md §A/§B/§C/§D/§E/§F; docs/carplay/02_SESSION_LIFECYCLE.md §1 and the `local_carplay_sdk/conformance` citation; README.md `ccpa_backups`
 
-the old SDK directory is now `$OCBM_CARPLAY_SDK` (the R14G17 tree, `tbox_speedplay`,
-`cinemo_*` and `conformance/` all resolve there; CLAUDE.md already used the new path). the old WWDC download directory does not
+The old SDK directory is now `$OCBM_CARPLAY_SDK` (the R14G17 tree, `tbox_speedplay`,
+`cinemo_*` and `conformance/` all resolve there; CLAUDE.md already used the new path). The old WWDC download directory does not
 exist — the surviving Simulator copy is `$OCBM_CARPLAY_SIMULATOR`, and the WWDC
-transcripts are the five files in `reference/wwdc_transcripts/`. the iOS dyld extract directory (raw dyld dumps) was
-not found (marked UNVERIFIED in the index). the old CCPA backup directory is now the CCPA backup directory.
-an external volume IS mounted and holds `rpi/aaos/docs/os-corrections-2026-08-16.md`. The index's `analysis/aa_full_session_emulator_*.txt`
+transcripts are the five files in `reference/wwdc_transcripts/`. The iOS dyld extract directory (raw dyld dumps) was
+not found (marked UNVERIFIED in the index). The old CCPA backup directory is now the CCPA backup directory.
+An external volume IS mounted and holds `rpi/aaos/docs/os-corrections-2026-08-16.md`. The index's `analysis/aa_full_session_emulator_*.txt`
 could not be located anywhere (marked UNVERIFIED). Other documents that repeat the dead paths are listed in the final report
 of this pass, not edited here.
 
@@ -2437,7 +2447,8 @@ doc comment at `:482-487`.
 - **Scope:** the `CT_BT_PHASE` `BTP_*` table
 
 `BTP_PAIR_REJECTED = 0x07` exists in `crates/ocbm-proto/src/lib.rs:179` and is published from
-`crates/vendor/wireless/src/main.rs:332`; the row was added. `python3 -I tools/proto_check.py` reports
+`crates/vendor/wireless/src/main.rs:332`; the row was added. (superseded line references: now `lib.rs:244` and
+wireless `main.rs:371`.) `python3 -I tools/proto_check.py` reports
 `OK — every client agrees with crates/ocbm-proto (34 non-core gaps)` on 2026-10-19.
 
 ## live iAP2 route-guidance session — 2026-10-19 (ops/05, README.md, CPC200 nav docs)

@@ -263,7 +263,7 @@ enum AirPlayWire {
         switch s {
         case OCBM.modeAckOk: return "ok"
         case OCBM.modeAckBadParams: return "bad parameters"
-        case OCBM.modeAckUnsupported: return "unsupported (airplayd / airplay_mode.sh not installed)"
+        case OCBM.modeAckUnsupported: return "unsupported (airplayd / airplay_mode.sh missing: INCOMPLETE OCBM install)"
         default: return "status \(s)"
         }
     }

@@ -138,7 +138,6 @@ enum AdapterInfoPresenter {
                 lines.append("  ✗ DIRTY BUILD: built with uncommitted changes")
             }
             field("Commit", b.commit)
-            field("Profile", b.profile)
             field("Built", b.built)
         } else {
             field("Bundle", "not reported (box older than bundle identity)")

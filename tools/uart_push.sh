@@ -1,8 +1,15 @@
 #!/bin/bash
-# uart_push.sh LOCAL REMOTE [mode] — deploy a file to the CCPA over the UART root console when OCBM is
+# MANUAL TOOL — NOT AN OCBM INSTALLER (Rule #1). OCBM installs only as the complete set
+# (baseline/common/shared/ocbm-set) via tools/ocbm_install.sh or tools/ocbm_overlay.sh. Copying single files with
+# this tool is a manual change made only on the owner's direct authorization; a unit changed this way is an
+# INCOMPLETE OCBM install/update and must not be distributed. (Carrying a whole ocbm-overlay-<stamp>.img to /tmp for
+# `ocbm-overlay write` is transport for the complete set, not a partial install.)
+#
+# uart_push.sh LOCAL REMOTE [mode] — copy one file to the CCPA over the UART root console when OCBM is
 # unavailable (app closed → accessory de-enumerated). gzip locally, stream base64 over the serial console
 # with XON/XOFF flow control, decode+gunzip on the box, verify md5 end-to-end. Slow but reliable.
 set -u
+printf '%s\n' "[manual] Rule #1: hand-copied OCBM parts are NOT an OCBM install/update. Owner-authorized only; such a unit is INCOMPLETE and must not be distributed (a whole overlay image for ocbm-overlay write is fine)." >&2
 PORT=/dev/cu.usbserial-0001
 LOCAL="$1"; REMOTE="$2"; MODE="${3:-755}"
 [ -f "$LOCAL" ] || { echo "no such file: $LOCAL"; exit 1; }

@@ -5,8 +5,8 @@
 #
 # NOTE ON TRUNCATION: log_datastream_frame caps its hex dump at 48 bytes. Frame 3 below is
 # 126 bytes on the wire; only its first 48 are shown. The visible prefix covers the iAP2
-# header and the first two entry fields, which is what the encoding question turns on — the
-# remaining 78 bytes (further entry fields) were not dumped and are NOT reproduced anywhere.
+# header and the first two entry fields, which settle the encoding question. The remaining
+# 78 bytes (further entry fields) were not dumped and are NOT reproduced anywhere.
 
 ## The three 0x4171 messages, in order
 242:[datastream] RX kind=asyn type=comm iAP2 27 B ctrl=0x40 hex=[ff, 5a, 00, 1b, 40, 11, 08, 01, 32, 40, 40, 00, 11, 41, 71, 00, 05, 00, 00, 01, 00, 06, 00, 02, 00, 00, af]
@@ -24,9 +24,9 @@
     00 16 00 01  "+1 (555) 010-0123\0"   TLV len 22, id 1 = RemoteID
     <78 further bytes not shown by the truncated dump>
 
-  The entry's fields sit DIRECTLY inside the FavoritesList group — there is no per-entry wrapper.
-  That is the flat repeated-group encoding (docs/ops/05_AUDITS.md §2). The pre-fix parser walked one level deeper
+  The entry's fields sit DIRECTLY inside the FavoritesList group, with no per-entry wrapper:
+  the flat repeated-group encoding (docs/ops/05_AUDITS.md §2). The pre-fix parser walked one level deeper
   and emitted ZERO records from this frame.
 
-  Corroboration from the same session: the phone declared FavoritesListCount = 1 in the preceding
+  Corroboration (same session): the phone declared FavoritesListCount = 1 in the preceding
   frame, and exactly one `favorite` record was emitted.

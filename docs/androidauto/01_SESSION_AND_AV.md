@@ -1,6 +1,6 @@
 # Android Auto — session state, A/V, input and open items
 
-> **STATUS:** CURRENT · single owner for this topic. Split out of the retired host/02 Android Auto doc on 2026-08-31 when Android Auto got its own category (provenance map: docs/README.md). Correct this file in place — do not add a sibling.
+> **STATUS:** CURRENT · single owner for this topic. Split from the retired host/02 Android Auto doc on 2026-08-31, when Android Auto got its own category (provenance map: docs/README.md). Correct this file in place; do not add a sibling.
 
 **Contents:** what works today → resolved defects and the causes worth keeping → open items.
 
@@ -11,18 +11,19 @@ Design and transport live in [`00_ARCHITECTURE.md`](00_ARCHITECTURE.md); arbitra
 
 Android Auto runs end to end over OCBM/USB: the box switches the phone into AOAP and pumps the TLS
 byte stream over `CH_IP` to `box/aa-bridge`; the macOS app terminates the AA session, decodes H.264
-through the same VideoToolbox path CarPlay uses, plays all three audio sinks through the same engine,
-and sends input back on the AA input channel. The box selects AA on its own — no env var — and
+through the same VideoToolbox path as CarPlay, plays all three audio sinks through the same engine,
+and sends input back on the AA input channel. The box selects AA itself (no env var).
 CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
 
-- **Video:** streams indefinitely. Startup FIFO deepens to 64 then shrinks to 2 after 30 decoded
-  frames, which killed the warm-up drop (slotDrops=0 through 270 frames).
+- **Video:** streams indefinitely. The decode FIFO starts at 64 to absorb the warm-up burst
+  (slotDrops=0 through 270 frames) and stays at 64 after 30 decoded frames, because a shed P-frame
+  persists until the next IDR; `AA_LEGACY_VIDEO=1` restores the old shrink to 2.
   **No media acks at protocol ≥ 6.0 (2026-09-04).** gearhead 17.5 builds its video and audio
   endpoints with ack handling disabled when the negotiated protocol is 6.0 or newer (`ivc.c` →
-  `jdk.o`): every MEDIA_ACK we sent on channels 3/4/5 fell through its dispatch and was logged as
-  `Received message with invalid type header: 32772` — 182,780 lines in one morning on the Pixel,
-  with video and audio unaffected because the phone ignores them. Since we request 6.1 (the 2 s IDR
-  interval), the session now sends no media acks when the phone answers ≥ 6.0; a phone answering
+  `jdk.o`). Every MEDIA_ACK sent on channels 3/4/5 fell through its dispatch and was logged as
+  `Received message with invalid type header: 32772` (182,780 lines in one morning on the Pixel);
+  video and audio were unaffected because the phone ignores them. The session requests 6.1 (for the
+  2 s IDR interval), so it sends no media acks when the phone answers ≥ 6.0; a phone answering
   < 6.0 still gets them. Verified: 0 drops, and the phone's count stopped growing.
   **All nine codec tiers device-verified 2026-09-04** (Pixel 10, gearhead 17.5, wireless, one at a
   time via `AA_FORCE_RES` / `AA_FORCE_FPS`; phone-side decision read from `CAR.VIDEO` "Checking
@@ -49,8 +50,8 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   lays the UI out in `codec − margins` with the margins split evenly (`iux.c`), sends touch relative
   to that visible rect (`jjd` adds dispLeft/dispTop; the touchscreen width/height fields are ignored),
   and the app locks the window to the visible aspect, centre-crops the codec frame and maps touch
-  bounds-relative. `AA_MARGINS=0` reverts to whole-tier declaration; `AA_PANEL=WxH` is the bench
-  geometry lever. `ui_config.margins` (four-sided) exists for asymmetric placement and is not used.
+  bounds-relative. The vehicle profile's `androidAuto.fitPanelWithMargins` (default on) selects this;
+  `AA_MARGINS=0` overrides it to whole-tier declaration; `AA_PANEL=WxH` is the bench geometry lever. `ui_config.margins` (four-sided) exists for asymmetric placement and is not used.
   Device result, `AA_PANEL=2400x960`: declared tier 2560×1440 (H.265) with `height_margin 416`; the
   phone answered `DisplayParams(codecWidth=2560, codecHeight=1440, fps=60, dispWidth=2560,
   dispHeight=1024, …)` — the visible rect exactly as declared — and streamed with 0 drops. Owner-confirmed: the window locks to 2.5:1, the UI fills it edge to edge, and touch is accurate
@@ -58,50 +59,51 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   physical panel size, `ui_config.margins` for asymmetric placement, a fallback configuration list)
   are in `../ops/08_FUTURE_TASKS.md`.
 
-  **AA HAS NO RUNTIME GEOMETRY CHANGE — verified 2026-09-05, negative result recorded so nobody
-  searches for it again.** CarPlay can switch the projected geometry MID-SESSION: the head unit
-  declares several `viewAreas`, the user presses a button in the CarPlay Dock, and iOS animates the
-  change while continuously reporting the new encoded rect — see `../carplay/06_AV_PIPELINE.md` §2-§3
-  (`requestViewArea` / `updateViewArea` / `ScreenStreamSetViewArea`, WWDC 2019-252). **Android Auto
-  has no counterpart.** `strings` over Google's own `desktop-head-unit` (v2.0, the AA analogue of the
-  CarPlay Simulator and this project's authority per `../ops/03_REFERENCE_INDEX.md` §F) returns no
-  `viewarea`, no `view_area` and no `reconfigure`; every `resize` hit is a macOS Cocoa symbol from the
-  DHU's own Mac window (`windowDidResize:`, `resizeLeftRightCursor`, `windowWillStartLiveResize:`),
-  not protocol. `VideoFocus` is adjacent but is screen OWNERSHIP, not geometry.
+  **AA has no runtime geometry change (verified 2026-09-05; negative result).** CarPlay can switch
+  the projected geometry mid-session: the head unit declares several `viewAreas`, the user presses a
+  button in the CarPlay Dock, and iOS animates the change while reporting the new encoded rect
+  (`../carplay/06_AV_PIPELINE.md` §2-§3: `requestViewArea` / `updateViewArea` /
+  `ScreenStreamSetViewArea`, WWDC 2019-252). **Android Auto has no counterpart.** `strings` over
+  Google's `desktop-head-unit` (v2.0, the AA analogue of the CarPlay Simulator and this project's
+  authority per `../ops/03_REFERENCE_INDEX.md` §F) returns no `viewarea`, `view_area` or
+  `reconfigure`; every `resize` hit is a macOS Cocoa symbol from the DHU's own Mac window
+  (`windowDidResize:`, `resizeLeftRightCursor`, `windowWillStartLiveResize:`), not protocol.
+  `VideoFocus` controls screen ownership, not geometry.
 
-  Everything AA has is fixed at negotiation: `width_margin`/`height_margin` and `cropmargins` above,
-  `contentinsets`/`stablecontentinsets`, and the repeated `MediaSinkService.video_configs` — of which
-  gearhead takes the first it allows, once (`../ops/08_FUTURE_TASKS.md` T4). That last one is the
-  closest structural analogue, a LIST like CarPlay's view areas, but it is selected at setup and
-  never revisited: no request, no update, no animated transition, no moving image rect. Changing AA
-  geometry means a new session.
+  All AA geometry is fixed at negotiation: `width_margin`/`height_margin` and `cropmargins` above,
+  `contentinsets`/`stablecontentinsets`, and the repeated `MediaSinkService.video_configs`, of which
+  gearhead takes the first it allows, once (`../ops/08_FUTURE_TASKS.md` T4). That list is the
+  closest analogue to CarPlay's view areas, but it is selected at setup and never revisited: no
+  request, no update, no animated transition, no moving image rect. Changing AA geometry requires a
+  new session.
 
-  Consequence for this codebase, and why `AACapability` is shaped the way it is: it computes tier,
-  margins, visible rect and density ONCE in `init` and hands a `Sendable` value to the session
-  thread. Nothing there anticipates the geometry moving, and nothing needs to. The CarPlay side would
-  need a live rect callback for the same feature — do not "unify" the two paths on the assumption
-  they are symmetric.
+  Design consequence: `AACapability` computes tier, margins, visible rect and density once in
+  `init` and hands a `Sendable` value to the session thread; nothing there anticipates the geometry
+  moving. The CarPlay side would need a live rect callback for the same feature. Do not unify the
+  two paths on the assumption that they are symmetric.
   **Density (2026-09-04):** `VideoConfiguration.density` is the DPI gearhead gives the virtual
   display it renders into (`createVirtualDisplay` with the declared value, unclamped), so UI
   elements scale by density/160 in pixels while tier, margins and the visible rect stay fixed, and
   the layout is chosen from the resulting point width. Measured on the 2400×960 case: at 160 the
   phone logs `layout rail height:80`, at 240 `rail height:120` (×1.5), same `dispWidth=2560,
   dispHeight=1024`, no "Calculated height too large" clamp. `real_density` (field 9) is only
-  logged. Bench lever `AA_DENSITY=<80…640>`; the profile setting belongs to the settings redesign. Owner-confirmed at 240: UI ×1.5, rail thicker, touch still accurate (touch is mapped in the visible
+  logged. The declared value is the vehicle profile's `display.panel.dpi` (default 160); bench lever
+  `AA_DENSITY=<80…640>` overrides it. Owner-confirmed at 240: UI ×1.5, rail thicker, touch still accurate (touch is mapped in the visible
   rect, which density does not change).
-- **Audio:** parity with CarPlay, device-verified 2026-08-27. MEDIA 48 kHz/16/stereo, SPEECH and
-  SYSTEM 16 kHz/16/mono. Each spoken prompt is its own media session with an incrementing
-  `session_id`, so ACKs must follow the current id (`audioSessions[ch]`). The sink table lives once, in
-  `AACapability.audioSinks`, read by both the service-discovery declaration and playback — they were
-  independent literals, and a mismatch is not something the phone can detect.
+- **Audio:** parity with CarPlay, device-verified 2026-08-27. MEDIA 48 kHz/16/stereo; SPEECH and
+  SYSTEM were 16 kHz/16/mono then and default to 48 kHz/16/mono since 2026-09-04 (below). Each spoken prompt is its own media session with an incrementing
+  `session_id`, so ACKs must follow the current id (`audioSessions[ch]`). The sink table is built
+  once per session, in the profile-shaped instance `AACapability.audioSinks`, and read by both the service-discovery declaration and
+  playback; the phone cannot detect a mismatch between the two.
   **Guidance/system at 48 kHz (2026-09-04):** the 16 kHz mono speech sinks came from Google's
-  reference head unit (and its 2016 integration guide) and are why prompts sounded like a phone
-  call. Declared at 48 kHz mono the phone accepted both (`audio config: 0 for channel: TTS`,
+  reference head unit (and its 2016 integration guide) and made prompts sound like a phone
+  call. Declared at 48 kHz mono, the phone accepted both (`audio config: 0 for channel: TTS`,
   `init, samplingRate: 48000 ... numberOfChannels: 1`) and streams 4096 B / 42.7 ms packets; the
-  owner confirmed navigation and Assistant audio noticeably better. Now the default
-  (`AACapability.voiceSinkRate`; `AA_VOICE_RATE=16000` restores the reference value). The voice
+  owner confirmed navigation and Assistant audio noticeably better. Now the default:
+  the vehicle profile's `audio.voiceRateHz` (default 48000); `AA_VOICE_RATE=16000` overrides it and
+  restores the reference value. The voice
   lane's queue cap went 150 → 250 ms because each prompt opens with a three-packet burst that the
-  old cap clipped by two packets. Calls stay on Bluetooth HFP regardless (see §telephony).
+  old cap clipped by two packets. Calls stay on Bluetooth HFP (see §telephony).
   **Phone-originated sounds (2026-09-04):** the incoming-call ringtone crosses the link over
   Bluetooth — the AG advertises in-band ringing (`+BSIR: 1`) and opens SCO while ringing, so it
   plays through the call lane. A Clock timer rang on the phone speaker only: zero packets on the
@@ -115,62 +117,62 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   to carry `showsUserInterface = false` (the NotificationCompat flag; a platform-built action is
   logged "semantic reply action, but getShowsUserInterface() is true" and dropped) and exactly one
   RemoteInput, plus the `com.google.android.gms.car.application` descriptor with `<uses
-  name="notification"/>`. With those in place the chime IS projected — on the **GUIDANCE sink
+  name="notification"/>`. With those in place the chime is projected on the **GUIDANCE sink
   (channel 5, stream type 1)**, 1.3 s at 48 kHz, owner-heard on the Mac; the SYSTEM sink (type 2)
-  stayed at zero, as it has in every session. There is no dedicated notification stream.
+  stayed at zero, as in every session. There is no dedicated notification stream.
 - **Input:** touch, media keys and HOME/BACK all work (device-confirmed 2026-08-27). Keycodes are
   aasdk's `ButtonCode` vocabulary, not plain Android keycodes, though most values coincide:
-  Play/Pause `0x55`, Next `0x57`, Previous `0x58`, HOME `0x03`, BACK `0x04`, ENTER `0x17`, and
-  `0x54` is **MICROPHONE_1** — the mic button that triggers the Assistant, not "search", which was
-  our name for it before the enum was checked. `scrollWheel` (65536) is a button code, not a
-  relative event. Three protocol facts established here: `button_event` is **field 4** of
-  `InputReport` (layout `timestamp=1, disp_channel=2, touch_event=3, button_event=4`) — the first cut
-  used field 2 and every key was silently discarded; `keycodes_supported` is **field 1** of
-  `InputSourceService`, with gearhead echoing the declared set back in `KEY_BINDING_REQUEST`; and key
-  timestamps are microseconds since epoch, `disp_channel` left unset (gearhead resolves the display
-  itself, per its own log).
-- **Mic:** serviced on channel 9. The SD response has always had to declare a mic source — a service
-  set without one is rejected outright (`CAR.SERVICE Critical error 2/24 "No audio/mic"`) — but for a
-  while nothing serviced it, so an Assistant tap opened the channel and waited for audio that never
-  came. `onMicStart`/`onMicStop` now drive the app's real capture and `sendMicPCM` puts frames on 9;
-  capture authorization is checked *before* answering `MicrophoneRequest`, so a denied mic is declined
-  with a status the phone understands rather than answered with silence.
+  Play/Pause `0x55`, Next `0x57`, Previous `0x58`, HOME `0x03`, BACK `0x04`, ENTER `0x17`;
+  `0x54` is **MICROPHONE_1** (the mic button that triggers the Assistant, not "search").
+  `scrollWheel` (65536) is a button code, not a relative event. Protocol facts:
+  - `button_event` is **field 4** of `InputReport` (layout `timestamp=1, disp_channel=2,
+    touch_event=3, button_event=4`); a key sent as field 2 is silently discarded.
+  - `keycodes_supported` is **field 1** of `InputSourceService`; gearhead echoes the declared set
+    back in `KEY_BINDING_REQUEST`.
+  - Key timestamps are microseconds since epoch; `disp_channel` is left unset (gearhead resolves the
+    display itself, per its own log).
+- **Mic:** serviced on channel 9. The SD response must declare a mic source; a service set without
+  one is rejected outright (`CAR.SERVICE Critical error 2/24 "No audio/mic"`). `onMicStart`/`onMicStop`
+  drive the app's capture and `sendMicPCM` puts frames on 9. Capture authorization is checked
+  *before* answering `MicrophoneRequest`, so a denied mic is declined with a status the phone
+  understands rather than answered with silence.
 - **Sensors:** night mode is live from the neutral vehicle profile's `appearance.theme`
   (`dark` → true, `light` → false, `auto` → this Mac's effective appearance, resolved at the
-  AppDelegate call site — corrected 2026-09-04, was the CarPlay model's `nightMode` boolean), Day/Night
-  device-verified.
+  AppDelegate call site; source since 2026-09-04, replacing the CarPlay model's `nightMode` boolean).
+  Day/Night device-verified.
 - **Driver position (2026-09-04):** `ServiceDiscoveryResponse.driver_position` (field 6) comes from
-  the neutral profile's `driverPosition` (`left` / `right` / `center` → 2 / 1 / 3; until 2026-09-04 it
-  was the CarPlay model's `rightHandDrive` boolean, which cannot express center — CENTER (3) is
-  declared but unverified on a device). Device-verified against gearhead 17.5: wire value **2 puts
-  the app rail on the LEFT edge, 1 on the RIGHT**, so 2 = LEFT and 1 = RIGHT (`AACapability.
-  driverPositionLeft/Right`); the response used to hardcode 1, which is why the rail sat on the right
-  for a left-hand-drive profile. aasdk's older reading of field 6 as a `left_hand_drive_vehicle` bool
-  (1 = left) is refuted by that observation. Takes effect per session. There is no head-unit field for
-  a "dock at the bottom" layout — rail side is the only placement a head unit controls; the phone's
+  the neutral profile's `driverPosition` (`left` / `right` / `center` → 2 / 1 / 3). Until 2026-09-04 it
+  was the CarPlay model's `rightHandDrive` boolean, which cannot express center. CENTER (3) is
+  declared but unverified on a device. Device-verified against gearhead 17.5: wire value **2 puts
+  the app rail on the LEFT edge, 1 on the RIGHT**, so 2 = LEFT and 1 = RIGHT
+  (`AACapability.driverPositionLeft/Right`). The response previously hardcoded 1, which put the
+  rail on the right for a left-hand-drive profile. This refutes aasdk's older reading of field 6 as a
+  `left_hand_drive_vehicle` bool (1 = left). Takes effect per session. No head-unit field exists for
+  a "dock at the bottom" layout: rail side is the only placement a head unit controls; the phone's
   own Android Auto settings ("Change layout") decide the navigation-card side.
-  Driving status is declared **unrestricted** and stays that way by design: it is a claim that the car
-  IS moving, not a capability declaration, and mapping CarPlay's `limitedUI` onto it (which the first
-  cut did) restricted the phone's UI on a stationary bench. It needs a real signal — vehicle speed or
-  parking brake — and the box sources neither yet.
-- **Observability (2026-09-03):** a whole AA session used to show as 4 lines in the app's combined
-  log despite dozens of `log()` call sites in `AASession.swift` — every one of them went through
-  `NSLog`, which carries the *process's* default subsystem rather than `com.carlink.app`, so
-  `FileLogger`'s `OSLogStore` poll (which only keeps `com.carlink.*` entries) silently dropped them
-  all. `AASession.osLog`/`AASession.defaultLog` (subsystem `com.carlink.app`, category `AA`) is now the
-  sink for every AA log line in `AASession.swift`/`AAWire.swift` and the two `AppDelegate.swift` call
-  sites that construct a session, so the same messages are captured. New lines cover CH_IP
-  transport connect/close-with-reason, service-discovery (channel ids + kinds, one line), each
-  channel-open and its negotiated config (video res/fps, audio rate/ch), the first video frame,
-  nav-focus/video-focus grants, and the session-end reason (`remote BYEBYE` / `local shutdown` /
-  `transport closed`). A throttled ~1 Hz `"AA stats"` line (video rx/decoded/dropped, per-sink audio
-  packet counts, mic frames, wire bytes in/out, write backlog) rides the existing `eventLoop` iteration
-  rather than a second timer — a live AA session is never quiet, so this lands at effectively 1 Hz
-  without a new file logger. Separately, `StreamMetricsMonitor` (`App/StreamMetricsMonitor.swift`) is
-  now rebound to the AA decoder in `startAAOverOCBM`/`stopAAOverOCBM` (`App/AppDelegate.swift`) instead
-  of staying bound to the parked CarPlay decoder, and its `AVmon` line tags the main-video field
-  `aa:v=…` while an AA decoder is bound — before this fix the monitor reported 0 fps for the whole AA
-  session because it was still sampling a decoder receiving no frames.
+  Driving status is declared **unrestricted** by design: it is a claim that the car IS moving, not a
+  capability declaration. Mapping CarPlay's `limitedUI` onto it restricts the phone's UI on a
+  stationary bench. It needs a real signal (vehicle speed or parking brake); the box sources neither
+  yet.
+- **Observability (2026-09-03):** every AA log line in `AASession.swift`/`AAWire.swift` and the two
+  `AppDelegate.swift` call sites that construct a session goes to
+  `AASession.osLog`/`AASession.defaultLog` (subsystem `com.carlink.app`, category `AA`). Cause
+  fixed: these call sites (dozens of `log()` calls in `AASession.swift`) used `NSLog`, which
+  carries the *process's* default subsystem rather than `com.carlink.app`, so `FileLogger`'s `OSLogStore` poll (which keeps only `com.carlink.*` entries)
+  dropped them, and a whole AA session showed as 4 lines in the app's combined log.
+  - Logged events: CH_IP transport connect/close-with-reason, service discovery (channel ids +
+    kinds, one line), each channel-open and its negotiated config (video res/fps, audio rate/ch),
+    the first video frame, nav-focus/video-focus grants, and the session-end reason
+    (`remote BYEBYE` / `local shutdown` / `transport closed`).
+  - A throttled ~1 Hz `"AA stats"` line (video rx/decoded/dropped, per-sink audio packet counts, mic
+    frames, wire bytes in/out, write backlog) rides the existing `eventLoop` iteration, not a second
+    timer; a live AA session is never quiet, so it lands at effectively 1 Hz without a new file
+    logger.
+  - `StreamMetricsMonitor` (`App/StreamMetricsMonitor.swift`) is rebound to the AA decoder in
+    `startAAOverOCBM`/`stopAAOverOCBM` (`App/AppDelegate.swift`) instead of staying bound to the
+    parked CarPlay decoder. Its `AVmon` line tags the main-video field `aa:v=…` while an AA decoder
+    is bound. Without the rebind the monitor reports 0 fps for the whole AA session, sampling a
+    decoder that receives no frames.
 
 **Wired baseline (2026-09-04, Pixel 10 / Android 17 / gearhead 17.5.663204, one 166 s session,
 app 449-test build, box 949112b+):** transport open → VERSION 6.1 in 167 ms → TLS 1.2 (0xc02f) in
@@ -184,28 +186,28 @@ node primed with a single packet. Not audible in this run; see §3.
 
 #### Telephony — carried by Bluetooth HFP, not by AA. This is protocol, not our gap.
 
-There are three audio sinks and not four because **Android Auto does not carry phone-call audio over
-the projection link at all.** Google's Head Unit Integration Guide is explicit:
+There are three audio sinks, not four, because **Android Auto does not carry phone-call audio over
+the projection link.** Google's Head Unit Integration Guide:
 
 > "To provide a consistent hands-free telephony experience across both the native and projection user
 > interfaces, AAP uses Bluetooth Hands-Free Profile (HFP) for voice telephony communication."
 > … "the HU MUST support Bluetooth HFP"
 
-and, on the stream that looks like it should do the job:
+and, on the voice stream:
 
 > "While future versions of AAP may use the voice stream for telephony, current implementations use
 > Bluetooth for telephony"
 
-The guide further requires the two to interlock: a head unit that supports only one HFP connection
+The guide also requires the two to interlock: a head unit that supports only one HFP connection
 MUST give it to the AA phone, and projection telephony MUST stay disabled on both ends until HFP is
 established.
 
-**This is the sharpest asymmetry with CarPlay in the whole project.** CarPlay carries call audio
-in-band as an AirPlay audio stream type, which is why our CarPlay path negotiates `audioType`
-variants and the AA path has nothing equivalent to negotiate. Apple put telephony inside the session;
-Google delegated it to HFP. For AA 1.x that is permanent.
+**Asymmetry with CarPlay:** CarPlay carries call audio in-band as an AirPlay audio stream type, so
+the CarPlay path negotiates `audioType` variants and the AA path has nothing equivalent to
+negotiate. Apple put telephony inside the session; Google delegated it to HFP. For AA 1.x that is
+permanent.
 
-What the protocol nonetheless defines, and why it misleads:
+Protocol artefacts that look like in-band telephony but are not:
 
 | Artefact | Where | Reality |
 |---|---|---|
@@ -214,12 +216,10 @@ What the protocol nonetheless defines, and why it misleads:
 | `PhoneStatusService` | its own service | call **display and acknowledgement only** — its own source note says "Hands-free profile (HFP) handles call audio routing separately" |
 | `ButtonCode` `phone 0x05` / `callEnd 0x06` | declared by us | call *control*, not audio |
 
-Reading the phone side agrees: gearhead 17.5.663204 knows the name — its stream-type-to-string helper
-returns `"AUDIO_STREAM_TELEPHONY"` for 4 — but nothing in the decompiled tree shows a telephony sink
-being opened. Knowing the enum is necessary, not sufficient.
+Phone side: gearhead 17.5.663204's stream-type-to-string helper returns `"AUDIO_STREAM_TELEPHONY"`
+for 4, but nothing in the decompiled tree opens a telephony sink.
 
-The stock Carlinkit firmware did exactly what the guide requires and nothing cleverer. From the
-2026-03-15 adapter capture:
+The stock Carlinkit firmware does what the guide requires. From the 2026-03-15 adapter capture:
 
 ```
 [RiddleBluetoothService] start hfpd in AndroidAuto or CarLife mode
@@ -229,31 +229,29 @@ hfpd add device: <phone BD_ADDR>
 ```
 
 `hfpd` is the stock nohands HFP daemon, started specifically for AA mode. The `callQuality` field in
-its `CMD_BOX_INFO` is an HFP wideband/narrowband SCO codec knob, not an AA setting. So Carlinkit was
-not restricting anything — a head unit that tried to carry call audio over the AA link would simply
-get no call audio.
+its `CMD_BOX_INFO` is an HFP wideband/narrowband SCO codec knob, not an AA setting. Carlinkit
+restricts nothing: a head unit that tried to carry call audio over the AA link would get none.
 
-**Consequence for us:** call audio arrives on an SCO link the *box* terminates, not on OCBM. Routing
-it to the host app is therefore a separate transport decision, closer in shape to `CH_MIC` than to
-the AA sinks. `hfpd` (126 KB) and `bluetoothDaemon` (173 KB) are already on the box, unused by our
-stack — we terminate SCO ourselves rather than adopt either.
+**Consequence for OCBM:** call audio arrives on an SCO link the *box* terminates, not on OCBM.
+Routing it to the host app is a separate transport decision, closer in shape to `CH_MIC` than to
+the AA sinks. `hfpd` (126 KB) and `bluetoothDaemon` (173 KB) are on the box but unused by the OCBM
+stack, which terminates SCO itself rather than adopt either.
 
 #### Telephony and the Assistant — IMPLEMENTED 2026-09-03 (was "out of scope")
 
-This section used to end "**explicitly out of scope for the wireless milestone**". It is no longer.
-Two findings forced it, and the second is the one that made it urgent:
+Implemented 2026-09-03; previously out of scope for the wireless milestone. Findings:
 
 1. Call audio is on SCO, as above.
-2. **The Assistant is NOT — REFUTED on hardware 2026-09-04.** This item used to claim that gearhead
-   routes the Assistant over the headset link too (`BluetoothHeadset.startVoiceRecognition` →
+2. **The Assistant does not use SCO (refuted on hardware 2026-09-04).** The earlier claim was that
+   gearhead routes the Assistant over the headset link (`BluetoothHeadset.startVoiceRecognition` →
    `setCommunicationDevice` → `startBluetoothSco()`, `kxr.java:118-150`) and that the `mic=0` seen
    on 2026-09-03 was the phone waiting for `+BVRA` and SCO. Measured with the SCO path live and the
    phone on the internet: an Assistant press over wireless AA opened the **AA microphone channel**
    (`<- MIC OPEN — capturing 16 kHz mono`, 174–692 frames per query) and answered on the **AA
-   guidance channel** (257 frames); the box logged no `+BVRA` and no SCO connection at all. The
-   `kxr.java` path exists in the binary but this phone does not take it for a projected Assistant
-   session; the 2026-09-03 `mic=0` had another cause (the phone had no internet on that bench, so
-   the Assistant never got as far as a microphone request). SCO is a telephony path, full stop.
+   guidance channel** (257 frames); the box logged no `+BVRA` and no SCO connection. The
+   `kxr.java` path exists in the binary, but this phone does not take it for a projected Assistant
+   session. The 2026-09-03 `mic=0` had another cause: the phone had no internet on that bench, so
+   the Assistant never reached a microphone request. SCO is a telephony path only.
 
 **What the box does now** (`crates/vendor/wireless/src/sco_audio.rs`):
 
@@ -269,57 +267,65 @@ Two findings forced it, and the second is the one that made it urgent:
 * **Uplink** (app → phone): the existing `CH_MIC` relay, unchanged. ocbmd already connects to
   carplayd's mic seam `127.0.0.1:9112` whenever a host is subscribed; during an AA session carplayd
   is not running, so `btd` LISTENS there itself, speaks the identical protocol
-  (`mic <len>\n<pcm>` in, `uplink on 8000 1` / `uplink off` out), and feeds what arrives straight
-  into the SCO socket. One write per read, so the controller's own SCO clock paces the uplink.
-* **CVSD narrowband by default; mSBC wideband behind a lever — IMPLEMENTED 2026-09-04, UNTESTED ON
-  HARDWARE.** Default is unchanged and byte-identical: `AT+BRSF=63` leaves HF bit 7 (codec
-  negotiation — *not* bit 5, as this bullet used to say) clear, so the AG never sends `+BCS` and
-  always opens CVSD / `Voice: 0x0060`. With `BT_HFP_WBS=1`, `/tmp/hfp_wbs` or `/script/hfp_wbs`
-  present, the SLC sends `AT+BRSF=191` and — only if the AG's `+BRSF` has bit 9 (this Pixel answers
-  879) — `AT+BAC=1,2` between `AT+BRSF` and `AT+CIND=?`, where HFP 1.6 §4.2 requires it. The AG then
-  drives everything with `+BCS: <id>`: we set the SCO listener's `BT_VOICE` to transparent (`0x0003`)
-  or CVSD (`0x0060`) BEFORE replying `AT+BCS=<id>`, because the AG opens (e)SCO within milliseconds
-  of that reply and the accepted socket inherits the listener's air mode. An id we never offered is
-  answered `AT+BAC=1,2`; a `setsockopt` failure is answered `AT+BAC=1` (CVSD only) — the AG is never
-  left expecting transparent audio the box cannot pass. Under mSBC the downlink stops being PCM: each
-  SCO read is forwarded VERBATIM as one `SEAM_PKT_PLAIN` under a `SEAM_FORMAT` of codec 4 / 16000 Hz,
-  no 320 B aggregation, and the app decodes (the box has no mSBC codec and grows none). The uplink
-  inverts it — `uplink on 16000 1 msbc`, and the app returns whole 60 B eSCO packets that go to the
-  socket unmodified; an underrun SKIPS the write, because there is no silent mSBC frame to synthesise.
-  **Where `BT_VOICE` may be set is a device finding, 2026-09-04 11:46Z.** The first implementation
-  set it on the LISTENER whenever a `+BCS` arrived, and the box logged
-  `BT_VOICE setsockopt(0x0060) failed: Invalid argument (os error 22)` — kernel 3.14's
-  `sco_sock_setsockopt` accepts the option only in `BT_OPEN`, `BT_BOUND` or `BT_CONNECT2`, and a
-  listening socket is `BT_LISTEN`, so it fails even for the CVSD value the socket already had. The
-  BlueZ/oFono shape, which is what ships: set it once on the listener **between `bind` and `listen`**
-  (`BT_BOUND`) as the default a child inherits, and set the real per-connection value on the
-  **accepted child** while it sits in `BT_CONNECT2`. `set_codec` therefore touches no socket at all —
-  it records the codec, and the accept path keeps that promise one connection later.
-  **`BT_DEFER_SETUP` is what creates the `BT_CONNECT2` window**, and the listener carries it for both
-  codecs: without it the kernel answers the incoming request from `hci_conn_request_evt` using the
-  HCI global `hdev->voice_setting` and never reads the socket. With it the accept is deferred to
-  `sco_conn_defer_accept(hcon, sco_pi(sk)->setting)`. The sequence after `accept()` is BlueZ's own:
-  set the child's air mode, ONE read triggers the real `Accept_Synchronous_Connection_Request` and
-  returns 0 (that zero is success, not an EOF), and `POLLOUT` is the kernel saying the link is up —
-  nothing writes before that first read. A failed child `setsockopt` closes the child and latches
-  wideband off for the link (`AT+BAC=1` on the next `+BCS`); a failed `BT_DEFER_SETUP` falls back to
-  the non-deferred accept and refuses wideband the same way, so CVSD keeps working either way. The
-  vendor's `scomtu 240:32` is 240 bytes over 32 packets and carries a 60 B uplink write with room to
-  spare. **Proven on device 2026-09-04:** the Pixel picks mSBC (`+BCS: 2`) and the CVSD fallback
+  (`mic <len>\n<pcm>` in, `uplink on 8000 1` / `uplink off` out), and feeds what arrives into the
+  SCO socket. One write per read, so the controller's own SCO clock paces the uplink.
+* **CVSD narrowband by default; mSBC wideband behind a lever (IMPLEMENTED 2026-09-04).**
+  - Default (byte-identical to the pre-lever behaviour): `AT+BRSF=63` leaves HF bit 7 (codec
+    negotiation; not bit 5) clear, so the AG never sends `+BCS` and always opens CVSD /
+    `Voice: 0x0060`.
+  - Lever: with `BT_HFP_WBS=1`, `/tmp/hfp_wbs` or `/script/hfp_wbs` present, the SLC sends
+    `AT+BRSF=191` and, only if the AG's `+BRSF` has bit 9 (this Pixel answers 879), `AT+BAC=1,2`
+    between `AT+BRSF` and `AT+CIND=?`, where HFP 1.6 §4.2 requires it.
+  - The AG then drives codec choice with `+BCS: <id>`. The box selects `BT_VOICE` transparent
+    (`0x0003`) or CVSD (`0x0060`) BEFORE replying `AT+BCS=<id>`, because the AG opens (e)SCO within
+    milliseconds of that reply; where the value is applied is described below. An id the box never
+    offered is answered `AT+BAC=1,2`; a `setsockopt` failure is answered `AT+BAC=1` (CVSD only), so
+    the AG is never left expecting transparent audio the box cannot pass.
+  - Downlink under mSBC is not PCM: each SCO read is forwarded VERBATIM as one `SEAM_PKT_PLAIN`
+    under a `SEAM_FORMAT` of codec 4 / 16000 Hz, with no 320 B aggregation, and the app decodes (the
+    box has no mSBC codec and gets none).
+  - Uplink under mSBC: `uplink on 16000 1 msbc`; the app returns whole 60 B eSCO packets that go to
+    the socket unmodified. An underrun SKIPS the write, because there is no silent mSBC frame to
+    synthesise.
+
+  **Where `BT_VOICE` may be set (device finding, 2026-09-04 11:46Z).** Setting it on the LISTENER
+  when a `+BCS` arrived failed with `BT_VOICE setsockopt(0x0060) failed: Invalid argument (os error 22)`:
+  kernel 3.14's `sco_sock_setsockopt` accepts the option only in `BT_OPEN`, `BT_BOUND` or
+  `BT_CONNECT2`, and a listening socket is `BT_LISTEN`, so it fails even for the CVSD value the
+  socket already had. What ships (the BlueZ/oFono shape): set it once on the listener **between
+  `bind` and `listen`** (`BT_BOUND`) as the default a child inherits, and set the per-connection
+  value on the **accepted child** while it is in `BT_CONNECT2`. `set_codec` touches no socket; it
+  records the codec, and the accept path applies it on the next connection.
+
+  **`BT_DEFER_SETUP` creates the `BT_CONNECT2` window**; the listener carries it for both codecs.
+  Without it the kernel answers the incoming request from `hci_conn_request_evt` using the HCI
+  global `hdev->voice_setting` and never reads the socket. With it the accept is deferred to
+  `sco_conn_defer_accept(hcon, sco_pi(sk)->setting)`. Sequence after `accept()` (BlueZ's own):
+  1. Set the child's air mode.
+  2. ONE read triggers the real `Accept_Synchronous_Connection_Request` and returns 0 (success, not
+     EOF). Nothing writes before this read.
+  3. `POLLOUT` signals that the link is up.
+
+  Failure handling: a failed child `setsockopt` closes the child and latches wideband off for the
+  link (`AT+BAC=1` on the next `+BCS`); a failed `BT_DEFER_SETUP` falls back to the non-deferred
+  accept and refuses wideband the same way, so CVSD works either way. The vendor's `scomtu 240:32`
+  is 240 bytes over 32 packets and carries a 60 B uplink write with room to spare.
+  **Proven on device 2026-09-04:** the Pixel picks mSBC (`+BCS: 2`) and the CVSD fallback
   (`AT+BAC=1` → `+BCS: 1` → call OK) works. **Still open:** a transparent channel carrying
   intelligible audio both ways.
-  **App side landed the same day** (`host/MacHost/carlink_macOS/Audio/MSBCCodec.swift` +
-  `MSBCFramer.swift`): a from-the-spec mSBC encoder/decoder — macOS has no SBC codec — plus the H2
+
+  **App side (same day)** (`host/MacHost/carlink_macOS/Audio/MSBCCodec.swift` +
+  `MSBCFramer.swift`): a from-the-spec mSBC encoder/decoder (macOS has no SBC codec) plus H2
   resync, cross-read reassembly and sequence-driven concealment, wired into the telephony lane and the
   `CT_UPLINK` codec byte. Harness-tested (round trip, CRC, framer, a decode check against an
   independent fixed-point reference); see `docs/host/00_MACOS_HOST_APP.md`.
-  **Open on hardware:** the whole path — `+BCS: 2`, a transparent channel, intelligible audio both
-  ways — has not been run on a unit.
+  **Open on hardware:** intelligible audio both ways over the transparent channel. `+BCS: 2` and
+  the transparent eSCO channel are device-proven (DEVICE RESULT, wideband, below).
 * **Call state** is read from the AG's own indicators, not from `RING`: `hfp_hf::CallTracker` maps
   `+CIEV: <n>,<v>` through the `AT+CIND=?` names (`call`, `callsetup`, `callheld`) and `+BVRA`, and
   logs named transitions. `RING` alone cannot distinguish a missed call from an answered one.
-* **We never answer.** Answer/hang-up stay on the phone and the AA screen. The single exception is
-  the bench lever `BT_HFP_AUTOANSWER=1` (or `/tmp/hfp_autoanswer`), which sends `ATA` on the
+* **The box never answers calls.** Answer/hang-up stay on the phone and the AA screen. The single
+  exception is the bench lever `BT_HFP_AUTOANSWER=1` (or `/tmp/hfp_autoanswer`), which sends `ATA` on the
   ringing edge so one person with one phone can exercise the audio path.
 * The controller's SCO setup, which `bt_bringup`'s DOWN→UP cycle resets away, is restored through
   the radio seam's new `sco_on` verb — see
@@ -358,12 +364,13 @@ CVSD with `AT+BAC=1` — the fallback path is therefore device-proven too.
 
 #### Metadata services — IMPLEMENTED 2026-09-04, device-proven the same day (Media and Navigation panes owner-confirmed against the phone)
 
-The head unit declares three more `gal.*` services in `ServiceDiscoveryResponse` (lever
-`AA_METADATA`, default on; `=0` withholds them): **MediaPlaybackStatusService** on channel 10
+The head unit declares three more `gal.*` services in `ServiceDiscoveryResponse` (each
+gated by the vehicle profile's `metadata` feeds, default on; bench lever `AA_METADATA=0` withholds
+all three): **MediaPlaybackStatusService** on channel 10
 (`ChannelDescriptor` field 9, empty config), **NavigationStatusService** on channel 11 (field 8,
 `{minimum_interval_ms 1000, type IMAGE, image_options 128×128×32}`) and **PhoneStatusService** on
 channel 12 (field 10, empty). The Pixel 10 / gearhead 17.5 accepted the set and opened all three
-channels 140 ms after discovery. What it then sent, from the wire:
+channels 140 ms after discovery. Messages observed on the wire:
 
 | Channel | id | Message | Cadence | Notes |
 |---|---|---|---|---|
@@ -376,12 +383,12 @@ channels 140 ms after discovery. What it then sent, from the wire:
 
 The deprecated `NavigationNextTurnEvent` (32772, the one that carries a rendered turn image) and
 `NavigationNextTurnDistanceEvent` (32773) were **never sent** by this phone (the 2026-09-04 session requested 6.1; not re-checked at 1.7); the
-decoders exist for older phones. So the answer to "does AA ship the maneuver icon as an image":
-only in the deprecated scheme; current gearhead sends the type and the head unit draws the glyph —
-same division of labour as CarPlay. The app maps the type to an SF Symbol in the Metadata
-window's Next Maneuver card and shows the phone's ETA string.
+decoders exist for older phones. AA ships the maneuver icon as an image only in the deprecated
+scheme; current gearhead sends the type and the head unit draws the glyph, the same division of
+labour as CarPlay. The app maps the type to an SF Symbol in the Metadata window's Next Maneuver
+card and shows the phone's ETA string.
 
-Sourcing, per the owner's rule: gearhead's decompile gave the message ids and the media layouts
+Sources (owner's sourcing rule): gearhead's decompile gave the message ids and the media layouts
 (protobuf-lite `newMessageInfo` strings decoded by hand: `xkl` = 1 str, 2 str, 3 str, 4 bytes,
 5 str, 6 u32, 7 i32; `xkm` = 1 enum, 2 str, 3 u32, 4–6 bool); aasdk's protos gave the navigation and
 phone layouts and openauto the subscribe recipe; the DHU binary confirmed the service names; the
@@ -396,11 +403,11 @@ Wired Android Auto played audio with a black screen while the decoder reported s
 `android0`; a wired Android phone is a USB *device* toward the box, so neither matches and the box
 emits `SEV_PHONE_ABSENT` ~1.3 s after it announces `pmWiredAa` (the phone re-enumerates through the
 AOAP switch). The macOS `OCBMSessionCoordinator` turned that into `onStreaming(false)` →
-`CarPlayView.setStreaming(false)` → `videoLayer.isHidden = true` — and because the AA decoder's
+`CarPlayView.setStreaming(false)` → `videoLayer.isHidden = true`. Because the AA decoder's
 `AVSampleBufferDisplayLayer` had been swapped into `videoLayer`, the *AA* layer was hidden. Frames
 kept decoding into a hidden layer; audio (not routed through the view) was unaffected. Wireless AA
-never emits ABSENT (the box stays "present" via `wireless_owns_session`), which is why the same
-2400×960 / tier-4-HEVC / margins / 240-dpi geometry rendered fine wirelessly.
+never emits ABSENT (the box stays "present" via `wireless_owns_session`), so the same
+2400×960 / tier-4-HEVC / margins / 240-dpi geometry rendered correctly wirelessly.
 
 Fix (`App/AppDelegate.swift`, `App/CarPlayView.swift`): the coordinator's `onStreaming`/`onStatus`
 callbacks are no-ops while an AA session owns the view (`aaSession != nil || parkedCarPlayDecoder
@@ -415,9 +422,9 @@ never fires during wired AA in the first place.
 Ciphertext was fed to TLS out of order: there is ONE TLS stream shared by every channel, but `recvMsg`
 reassembled a fragmented message's ciphertext **per channel** before decrypting — aasdk's shape, which
 `host/aa-headunit` copied. That withholds a FIRST fragment's bytes while feeding the next frame's, and
-the phone interleaves channels mid-message. It only bit when a >16 KB message fragmented and another
-channel interleaved before the LAST, which is why it read as a random timer. **That the phone
-interleaves at all proves encryption is per FRAME, not per message.** Fix: decrypt each frame as it
+the phone interleaves channels mid-message. It triggered only when a >16 KB message fragmented and
+another channel interleaved before the LAST fragment, so it looked like a random timer. **The
+interleaving proves encryption is per FRAME, not per message.** Fix: decrypt each frame as it
 lands and accumulate PLAINTEXT per channel. Result: 309 s / 3510 frames / zero decrypt failures,
 against a previous best of 94 s.
 
@@ -434,16 +441,17 @@ At 1.7 the phone emits an IDR once a minute, and the protocol has no keyframe re
 shed P-frame visibly persists. 6.1 is the default request (`AA_PROTO=1.7` reproduces the 60 s cadence); at 6.1 IDRs land every ~60 frames instead of at frame
 #1801. Not a codec problem — switching to H.265 would not have fixed it.
 
-**Refuted:** the "we never ACKed audio" root cause for recurring teardowns. Disproved by experiment in
-the same session — AA flow control is per-channel, and audio is the one channel we do not ACK, yet it
-runs indefinitely. Audio ACK conformance remains worth doing, but it was not the cause.
+**Refuted:** unACKed audio as the root cause of recurring teardowns. Disproved by experiment in
+the same session: AA flow control is per-channel, and audio, the one channel not ACKed, runs
+indefinitely. Audio ACK conformance is still open (§3) but was not the cause.
 
 ### 3. Open items
 
 - **`CT_SETTIME` ack unhandled in the app** — `unhandled frame ch=0x0 op=0x5 len=10` once per SUBSCRIBE;
   parse it in `OCBMClient` (status byte) and log clock-set success/failure. Cosmetic.
-- **Guidance-sink micro-underruns** — prime the 16 kHz sinks with ~40–60 ms before starting playback
-  (baseline above: 6–9 ms dry gaps at up to 8/s during prompts). App-side, `Audio/AudioPlayer.swift`.
+- **Guidance-sink micro-underruns** — prime the guidance/system sinks with ~40–60 ms before starting
+  playback (baseline above, measured at the former 16 kHz declaration: 6–9 ms dry gaps at up to 8/s
+  during prompts; voice-class AA streams are still arrival-paced). App-side, `Audio/AudioPlayer.swift`.
 - **Audio ACK conformance** — per-channel session ids for the audio sinks. Applies only when the phone answers protocol < 6.0: at 6.0+ no media acks are sent (`AASession` `mediaAcksEnabled`).
 - **Driving status needs a real signal** — vehicle speed or parking brake; the box sources neither, so
   the sensor channel declares unrestricted (see "Driving status" under §1).
@@ -458,6 +466,8 @@ runs indefinitely. Audio ACK conformance remains worth doing, but it was not the
 - **Wireless AA** — end-to-end on device 2026-09-04 (HFP hands-free link → phone-initiated bootstrap → AP →
   pump); see [`03_WIRELESS.md`](03_WIRELESS.md) §1 for the measured run and the two open nits.
 - **Transport backpressure** for the AA path.
-- **Footprint** — the box side adds an AOAP switch plus a byte pump; confirm against the rootfs budget
-  (`../ops/00_BUILD_AND_DEPLOY.md`).
+- **Footprint** — the box side is the wired AOAP switch and pump plus the wireless TCP listener, both
+  in `aa-bridge`, and the wireless Bluetooth bootstrap (`aa-wireless`, linked into `btd`: `btd` grew
+  575,448 to 599,264 B, measured 2026-09-01; see [`03_WIRELESS.md`](03_WIRELESS.md) §Footprint).
+  Confirm against the rootfs budget (`../ops/00_BUILD_AND_DEPLOY.md`).
 

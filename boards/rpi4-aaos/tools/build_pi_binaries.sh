@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Cross-build the accessory-stack binaries for the Raspberry Pi (AAOS, aarch64) and stage them.
+# Cross-build btd + carplayd for the Raspberry Pi (AAOS, aarch64). Pushing them REFUSES (Rule #1): they are
+# not the complete OCBM set, and OCBM installs only as the full baseline/common/shared/ocbm-set.
 #
 #   boards/rpi4-aaos/tools/build_pi_binaries.sh [--serial <adb-serial>] [--no-push]
 #
@@ -123,6 +124,9 @@ say "built:"
 ls -l "$OUT/btd" "$OUT/carplayd"
 
 [ "$PUSH" -eq 1 ] || { say "--no-push: stopping here"; exit 0; }
+# Rule #1 gate (owner, 2026-11-30): refuse until this target has the complete OCBM set.
+echo "REFUSED (Rule #1): no complete OCBM set exists for the Raspberry Pi 4 AAOS (aarch64) yet. OCBM installs and runs only as the full baseline/common/shared/ocbm-set; anything less is INCOMPLETE and must not be distributed." >&2
+exit 1
 
 # ---- push --------------------------------------------------------------------------------------
 

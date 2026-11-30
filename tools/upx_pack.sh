@@ -8,11 +8,8 @@
 #
 #   tools/upx_pack.sh target/armv7-unknown-linux-musleabihf/release/ocbmd [more...]
 #
-# Prints each packed artifact's path on stdout (staged under /tmp/upxout/), so it composes with
-# ocbm_push.sh:
-#
-#   P=$(tools/upx_pack.sh target/armv7-unknown-linux-musleabihf/release/ocbmd)
-#   tools/ocbm_push.sh "$P" /usr/sbin/ocbmd 755
+# Prints each packed artifact's path on stdout (staged under /tmp/upxout/). Packing changes no install rule:
+# OCBM still installs only as the complete set (Rule #1, baseline/common/shared/ocbm-set).
 #
 # Compile-time optimisation is NOT this script's job and is already in the tree: the root Cargo.toml
 # ships opt-level="z" + lto + panic=abort + codegen-units=1 + strip for the box profile (with

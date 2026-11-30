@@ -595,6 +595,9 @@ chmod +x "$O/erase.sh"
 printf '#!/bin/sh\necho launched\n' > "$O/pay/bin/ocbmd-launch"
 chmod 755 "$O/pay/bin/ocbmd-launch"
 echo ocbm-test > "$O/pay/etc/marker"
+# $O/pay is a stub that tests the image FORMAT only (write/load/verify against the stand-in MTD). It is
+# not an OCBM install: a real overlay is always the complete set (tools/ocbm_overlay.sh), and any image
+# holding less than all of it is INCOMPLETE and must not be flashed or distributed.
 mkimg() { # mkimg OUT [corrupt]: an overlay image (the tools/ocbm_overlay.sh format) of $O/pay
     (cd "$O/pay" && tar -cf - bin etc) | gzip -9 -n > "$O/p.tgz"
     _b=$(wc -c < "$O/p.tgz")

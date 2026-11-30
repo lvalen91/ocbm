@@ -5,6 +5,9 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
+/** CH_IP writes queued before the AA stream is declared stalled (~2 s of ack traffic; macOS `aaBacklogFailAt`). */
+private const val IP_BACKLOG_FAIL_AT = 96
+
 /**
  * The OCBM host client — the Kotlin equivalent of `ocbm-host`'s `Link` and the macOS
  * `OCBMClient.swift`, driving any [RawBulkTransport].
@@ -349,6 +352,7 @@ class OcbmClient(
      * Safe because `Reassembler.next()` hands out an owned copy — only the transport's own read buffer
      * is reused, and `push` copies it synchronously.
      */
+    @Suppress("CyclomaticComplexMethod") // one branch per OCBM channel
     private fun dispatch(f: OcbmFrame) {
         when (f.channel) {
             Ocbm.CH_CTRL -> handleCtrl(f.payload)
@@ -361,12 +365,122 @@ class OcbmClient(
             // No cluster display is advertised (altVideoStreams: []), so the box never encodes this.
             // Counted rather than decoded, so a surprise stream is visible instead of a log flood.
             Ocbm.CH_ALT_VIDEO -> altVideoFrames++
+            Ocbm.CH_IP -> handleIp(f.payload)
             else -> dropAv(f)
         }
     }
 
     @Volatile var altVideoFrames = 0L
         private set
+
+    // ---- CH_IP stream-mux relay (the Android Auto transport) ----------------------------------------
+    // Sub-frame = [type u8][conn id u16 LE][data], mirroring ocbmd's handle_ip and the macOS host's
+    // OCBMClient: IP_OPEN "host:port" makes the box connect() there (aa-bridge on 127.0.0.1:5277) and
+    // relay the byte stream both ways.
+
+    /** Inbound stream bytes per conn id; an EMPTY array means IP_CLOSE (EOF). Called on the read thread. */
+    @Volatile var onIpData: ((Int, ByteArray) -> Unit)? = null
+
+    /**
+     * A CH_IP write that failed to reach the wire. The AA stream is TLS: a lost frame is a hole no one
+     * can repair, so the session must end fast rather than let gearhead's watchdog bounce the phone.
+     */
+    @Volatile var onIpWriteFailed: ((Int) -> Unit)? = null
+
+    /** AA writes run on their own thread (macOS `aaWriteQueue`), off the control tx queue and its 256 cap. */
+    private val ipWriter =
+        java.util.concurrent.Executors
+            .newSingleThreadExecutor { r -> Thread(r, "ocbm-ip-tx").apply { isDaemon = true } }
+    private val ipPending =
+        java.util.concurrent.atomic
+            .AtomicInteger(0)
+
+    /** CH_IP writes queued but not yet on the wire; droppable AA traffic (mic PCM) backs off on it. */
+    val ipWriteBacklog: Int get() = ipPending.get()
+
+    private fun ipHeader(
+        type: Byte,
+        id: Int,
+        extra: Int,
+    ): ByteArray =
+        ByteArray(3 + extra).also {
+            it[0] = type
+            it[1] = id.toByte()
+            it[2] = (id ushr 8).toByte()
+        }
+
+    fun ipOpen(
+        id: Int,
+        target: String,
+    ) {
+        val t = target.toByteArray(Charsets.UTF_8)
+        val p = ipHeader(Ocbm.IP_OPEN, id, t.size)
+        System.arraycopy(t, 0, p, 3, t.size)
+        runCatching { ipWriter.execute { sendSync(Ocbm.CH_IP, p) } }
+    }
+
+    /** Write stream bytes to conn [id], split into ≤ MAX_PAYLOAD sub-frames. Fire-and-forget, ordered. */
+    fun ipWrite(
+        id: Int,
+        bytes: ByteArray,
+    ) {
+        val depth = ipPending.incrementAndGet()
+        // ~2 s of AA ack traffic: the pipe is stalling, and gearhead's ack watchdog would otherwise kill the
+        // session with no ByeBye ~10 s later (macOS `aaBacklogFailAt`). A fast clean rebuild is cheaper.
+        if (depth > IP_BACKLOG_FAIL_AT) {
+            log.e("CH_IP backlog $depth — pipe stalling, failing the AA stream")
+            ipPending.decrementAndGet()
+            onIpWriteFailed?.invoke(id)
+            return
+        }
+        val ok =
+            runCatching {
+                ipWriter.execute {
+                    try {
+                        val cap = Ocbm.MAX_PAYLOAD - 3
+                        var off = 0
+                        while (off < bytes.size) {
+                            val n = minOf(cap, bytes.size - off)
+                            val p = ipHeader(Ocbm.IP_DATA, id, n)
+                            System.arraycopy(bytes, off, p, 3, n)
+                            if (!sendSync(Ocbm.CH_IP, p)) {
+                                log.e("CH_IP write FAILED (conn $id) — stream corrupt, failing it")
+                                onIpWriteFailed?.invoke(id)
+                                return@execute
+                            }
+                            off += n
+                        }
+                    } finally {
+                        ipPending.decrementAndGet()
+                    }
+                }
+            }.isSuccess
+        if (!ok) {
+            ipPending.decrementAndGet()
+            onIpWriteFailed?.invoke(id)
+        }
+    }
+
+    fun ipClose(id: Int) {
+        runCatching { ipWriter.execute { sendSync(Ocbm.CH_IP, ipHeader(Ocbm.IP_CLOSE, id, 0)) } }
+    }
+
+    /** Wait up to [timeoutMs] for the CH_IP writes queued so far (the AA BYEBYE) to reach the wire. */
+    fun drainIpWrites(timeoutMs: Long = 500) {
+        val done = java.util.concurrent.CountDownLatch(1)
+        if (runCatching { ipWriter.execute { done.countDown() } }.isFailure) return
+        runCatching { done.await(timeoutMs, TimeUnit.MILLISECONDS) }
+    }
+
+    private fun handleIp(p: ByteArray) {
+        if (p.size < 3) return
+        val id = (p[1].toInt() and 0xFF) or ((p[2].toInt() and 0xFF) shl 8)
+        when (p[0]) {
+            Ocbm.IP_DATA -> onIpData?.invoke(id, p.copyOfRange(3, p.size))
+            Ocbm.IP_CLOSE -> onIpData?.invoke(id, ByteArray(0))
+            else -> Unit
+        }
+    }
 
     /** Count an unroutable frame and say so at most once a second — 60 fps of video is a log flood. */
     private fun dropAv(f: OcbmFrame) {
@@ -1092,6 +1206,7 @@ class OcbmClient(
             }
         }
         heartbeatThread = null
+        ipWriter.shutdown()
         txThread?.let {
             it.interrupt()
             try {

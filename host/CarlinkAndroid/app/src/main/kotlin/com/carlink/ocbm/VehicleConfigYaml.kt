@@ -37,10 +37,11 @@ package com.carlink.ocbm
  * - `wifi_ap: true` — the box raises its own SoftAP. Emitted EXPLICITLY (2026-10-19) rather than left
  *   to the box's absent-means-enabled default, so this host states what it wants; the box keeps that
  *   default only for older hosts.
- * - `android_auto: false` — this host runs no Android Auto head-unit engine. Android Auto is explicit
- *   opt-in on the box (absent = OFF since 2026-10-19, docs/androidauto/02_ARBITRATION.md), and saying
- *   `false` out loud keeps the box from AOAP-switching a plugged Android phone, advertising the AA SDP
- *   record, or holding wireless CarPlay down for it.
+ * - `android_auto:` — `true` when this build can run the app-side Android Auto engine (it carries the
+ *   head-unit credential, `com.carlink.aa`), else `false`. Android Auto is explicit opt-in on the box
+ *   (absent = OFF since 2026-10-19, docs/androidauto/02_ARBITRATION.md); `false` out loud keeps the box
+ *   from AOAP-switching a plugged Android phone, advertising the AA SDP record, or holding wireless
+ *   CarPlay down for it.
  */
 data class VehicleConfigSpec(
     val name: String = "CarLink GM 2400x960",
@@ -57,7 +58,7 @@ data class VehicleConfigSpec(
     val wireless: Boolean = true,
     /** `wifi_ap` — the box's own SoftAP. `false` is the BT-only bridge role. Always emitted. */
     val wifiAp: Boolean = true,
-    /** `android_auto` — opt-in on the box; this host has no AA engine, so the default is `false`. */
+    /** `android_auto` — opt-in on the box. Default `false`; CarlinkManager sets it when the AA engine can run. */
     val androidAuto: Boolean = false,
     val pairing: String = "just_works",
     val enablesHevc: Boolean = true,

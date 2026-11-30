@@ -13,13 +13,15 @@ Visually confirmed in the host app's Media window.
 [art] complete id=0x83 102411 B (expected 102411)
 ```
 
-Byte counts match the declared sizes exactly. Zero 'envelope did NOT parse',
-zero '[art] INCOMPLETE'.
+Byte counts match the declared sizes exactly. No 'envelope did NOT parse' and
+no '[art] INCOMPLETE' lines.
 
 ## Why this needed reassembly
 
-A 65535-byte iAP2 link packet becomes a 65567-byte RCS message. The crypto frame
-length field is u16 and the DataStream frames at 16384 bytes, so such a message
-always spans multiple frames. Parsing each frame in isolation dropped every piece:
-only Setup (42 B) and the final fragment (15852 B) fit one frame and parsed, so the
-transfer never completed. drain_rcs() now accumulates by totalLength.
+- A 65535-byte iAP2 link packet becomes a 65567-byte RCS message.
+- The crypto frame length field is u16 and the DataStream frames at 16384 bytes,
+  so such a message always spans multiple frames.
+- Before the fix, each frame was parsed in isolation. Only Setup (42 B) and the
+  final fragment (15852 B) fit one frame and parsed; every other piece was
+  dropped and the transfer never completed.
+- Fix: drain_rcs() accumulates by totalLength.

@@ -350,7 +350,6 @@ private struct BundleSection: View {
                     Text(summary.commit).font(.system(.body, design: .monospaced)).textSelection(.enabled)
                 }
             }
-            if !summary.profile.isEmpty { LabeledContent("Profile", value: summary.profile) }
             if !summary.built.isEmpty { LabeledContent("Built", value: summary.built) }
         }
     }

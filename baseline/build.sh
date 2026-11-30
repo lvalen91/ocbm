@@ -138,9 +138,10 @@ export KBUILD_BUILD_USER=baseline KBUILD_BUILD_HOST=ccpa LOCALVERSION=
 # RADIO_TOOLS=1: the binaries the rootfs step copies from $UOUT (paths relative to it and to the rootfs).
 RADIO_TOOL_BINS="usr/sbin/iw usr/sbin/wpa_supplicant usr/sbin/wpa_cli usr/sbin/wpa_passphrase usr/bin/btmgmt
 usr/bin/hciconfig usr/bin/hcitool usr/sbin/hostapd"
-# Revision 8: the names the OCBM overlay's programs have in the stock OCBM layout (/usr/sbin/<daemon>); the
-# rootfs carries only these symlinks into /opt/ocbm/bin, dangling until an overlay is loaded (README §7.0e).
-OCBM_OVERLAY_LINKS="ocbmd btd carplayd"
+# The names the OCBM set's programs have in the stock OCBM layout (/usr/sbin/<program>): every `bin` line of
+# common/shared/ocbm-set, the one OCBM set (never a subset). The rootfs carries only these symlinks into
+# /opt/ocbm/bin, dangling until an overlay is loaded (README §7.0e).
+OCBM_OVERLAY_LINKS=$(awk '$1 == "bin" { print $2 }' "$HERE/common/shared/ocbm-set" | tr '\n' ' ')
 
 RECOVERY_NEEDS="sh cat dd echo printf test hexdump ifconfig kill ln ls mkdir mount umount mv chmod nc ps rm rmdir
 setsid cttyhack sha256sum sleep stty switch_root sync telnetd udhcpd wc flashcp flash_eraseall reboot dmesg rx

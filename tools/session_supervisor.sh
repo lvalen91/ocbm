@@ -151,19 +151,25 @@ android_phone_on_bus() {
 #                  (/sys/class/android_usb/android0, ci_hdrc.0) being CONFIGURED by it.
 # Checking only the device list caused the 2026-07-12 deadlock: a projected phone read as "absent",
 # the app showed a false "waiting for phone", and after a stall the gate blocked re-arm forever.
-phone_on_bus() {
+#
+# wired_phone_present is the USB half alone (both modes) and is the ONLY thing that may lead to a wired
+# arm(); phone_on_bus adds the wireless session for the host-facing presence flag.
+wired_phone_present() {
   # (B) Check the RAW USB bus for a genuine wired iPhone FIRST, so a live-wireless flag can never MASK a
   # real cable. This ordering is what unblinds the wired preempt: previously the `wireless_owns_session`
-  # short-circuit below returned before the 05ac check ever ran, so a wired iPhone plugged in during (or
-  # after a stale) wireless was structurally invisible. Flag-independent, so it still detects the cable
-  # while the flag says "wireless".
+  # short-circuit in phone_on_bus returned before the 05ac check ever ran, so a wired iPhone plugged in
+  # during (or after a stale) wireless was structurally invisible. Flag-independent, so it still detects
+  # the cable while the flag says "wireless".
   wired_iphone_on_usb && return 0
+  [ "$(cat /sys/class/android_usb/android0/state 2>/dev/null)" = "CONFIGURED" ]
+}
+phone_on_bus() {
+  wired_phone_present && return 0
   # A live WIRELESS session means the phone IS present — just over Wi-Fi, not USB (#87). Without this,
   # the USB checks report "phone absent" during a wireless session, which ocbmd relays to the host app as
   # SEV_PHONE_ABSENT — making the app's watchdog blank the video / say "waiting for phone" on a perfectly
-  # live wireless screen. (Kept below the wired check so it can no longer mask a real cable.)
-  wireless_owns_session && return 0
-  [ "$(cat /sys/class/android_usb/android0/state 2>/dev/null)" = "CONFIGURED" ]
+  # live wireless screen. (Checked after the wired half so it can never mask a real cable.)
+  wireless_owns_session
 }
 
 # Publish the phone-presence flag atomically on transitions (ocbmd mirrors it to the host app so
@@ -333,6 +339,9 @@ preempt_wireless_for_wired() {
 # already running is a no-op; the supervisor loop calls this to (re)launch after a crash while the
 # Android phone is still present. Not an inittab respawn: launched ONLY here, gated on AA selection.
 AA_BRIDGE=${AA_BRIDGE_BIN:-/usr/sbin/aa-bridge}
+# Baseline rootfs revisions <= 10 have no /usr/sbin/aa-bridge link, so the OCBM bundle's copy is found
+# in /opt/ocbm/bin, as airplay_mode.sh finds airplayd (2026-11-30: the GM Android app gained an AA engine).
+[ -x "$AA_BRIDGE" ] || [ ! -x /opt/ocbm/bin/aa-bridge ] || AA_BRIDGE=/opt/ocbm/bin/aa-bridge
 arm_aa() {
   # NAME-based guard, and since 2026-09-04 it also covers the WIRELESS launch below: one aa-bridge
   # process serves both transports, and a resident `aa-bridge --wireless` runs the wired AOAP arm
@@ -342,7 +351,7 @@ arm_aa() {
     return 0
   fi
   if [ ! -x "$AA_BRIDGE" ]; then
-    echo "[sup] arm_aa: $AA_BRIDGE not installed — Android Auto unavailable"
+    echo "[sup] arm_aa: $AA_BRIDGE missing — INCOMPLETE OCBM install (Rule #1): reinstall the complete set"
     return 1
   fi
   echo "[sup] Android phone on bus + AA enabled -> launching aa-bridge (Android Auto)"
@@ -377,7 +386,7 @@ arm_aa_wireless() {
     return 0
   fi
   if [ ! -x "$AA_BRIDGE" ]; then
-    [ -n "$_aaw_v" ] && echo "[sup] arm_aa_wireless: $AA_BRIDGE not installed — wireless Android Auto unavailable"
+    [ -n "$_aaw_v" ] && echo "[sup] arm_aa_wireless: $AA_BRIDGE missing — INCOMPLETE OCBM install (Rule #1): reinstall the complete set"
     return 0
   fi
   # Either a wired arm_aa launch (no --wireless, so no wireless listener — but wireless_up is itself
@@ -1268,7 +1277,7 @@ airplay_tick() {
     # teardown (this tick runs before the edges), and a second one beside it would race it for the radio.
     [ "${last_p:-0}" = 1 ] && return 0
     if [ ! -f /script/airplay_mode.sh ]; then
-      [ "$airplay_warned" = 0 ] && echo "[sup] AirPlay-only mode requested but /script/airplay_mode.sh is not installed -> ignored"
+      [ "$airplay_warned" = 0 ] && echo "[sup] AirPlay-only mode requested but /script/airplay_mode.sh is missing — INCOMPLETE OCBM install (Rule #1): reinstall the complete set; request ignored"
       airplay_warned=1
       return 0
     fi
@@ -1513,7 +1522,11 @@ while :; do
           phone_waiting=0
           proj_fails=0
           backoff_until=0
-          echo "[sup] iPhone appeared on the bus — arming NOW"
+          if wired_phone_present; then
+            echo "[sup] iPhone appeared on the bus — arming NOW"
+          else
+            echo "[sup] phone present over wireless — no wired arm"
+          fi
         fi
       else
         # Debounce (3 ticks ≈ 3 s): the role-switch transition briefly reads as absent in BOTH modes
@@ -1524,7 +1537,7 @@ while :; do
           if [ "$armed" = 1 ]; then
             : # mid-session unplug: let the health/death paths handle teardown naturally
           else
-            [ "$phone_waiting" != 1 ] && echo "[sup] host PRESENT, no iPhone attached — waiting for plug (no escalation)"
+            [ "$phone_waiting" != 1 ] && echo "[sup] host PRESENT, no phone (wired or wireless) — waiting (no escalation)"
             phone_waiting=1
           fi
         fi
@@ -1688,8 +1701,14 @@ while :; do
         # scan_milestones) so `healthy=1` — and therefore the STREAMING phase below — can actually be
         # reached for a wireless session.
         scan_milestones
-      elif [ "$armed" = "0" ] && [ "$phone_waiting" = 1 ]; then
-        : # waiting for the phone — publish phase below, skip arm/escalation entirely
+      elif [ "$armed" = "0" ] && { [ "$phone_waiting" = 1 ] || ! wired_phone_present; }; then
+        # Waiting for the phone — publish phase below, skip arm/escalation entirely. A WIRED arm needs a
+        # wired iPhone actually on the bus, not merely "absent not yet debounced": `phone_waiting` only
+        # sets after 3 absent ticks, and it starts at 0 and is cleared by a live wireless session, so on
+        # the first ticks after a host-present edge, or after the wireless transport flag clears, the
+        # old gate fell through to arm() with no phone at all (projection_up -> "BOX MISCONFIGURED",
+        # 2026-11-30 box log). Role-switch transients cannot hit this: armed=1 by then.
+        :
       elif [ "$armed" = "0" ]; then
         if [ "$(now)" -ge "$backoff_until" ]; then
           arm; _armrc=$?

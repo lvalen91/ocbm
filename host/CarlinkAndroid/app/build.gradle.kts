@@ -58,6 +58,17 @@ android {
         }
     }
 
+    // Android Auto head-unit credential (docs/androidauto/00_ARCHITECTURE.md §3): the published aasdk GAL
+    // certificate + key, kept in the gitignored host/aa-headunit/certs and NEVER committed. Copied at build
+    // time into a generated assets dir inside the (out-of-tree) build directory; without it the APK builds
+    // and Android Auto reports itself unavailable. AA_CERT_DIR overrides the source folder.
+    sourceSets["main"].assets.srcDir(
+        layout.buildDirectory
+            .dir("generated/aaCredential")
+            .get()
+            .asFile,
+    )
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -196,3 +207,10 @@ dependencies {
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
+
+val copyAaCredential by tasks.registering(Copy::class) {
+    val src = System.getenv("AA_CERT_DIR")?.takeIf { it.isNotEmpty() }?.let { file(it) } ?: rootProject.file("../aa-headunit/certs")
+    from(src) { include("headunit.crt", "headunit.key") }
+    into(layout.buildDirectory.dir("generated/aaCredential/aa"))
+}
+tasks.named("preBuild") { dependsOn(copyAaCredential) }

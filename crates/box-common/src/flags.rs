@@ -14,7 +14,8 @@ use std::path::Path;
 
 /// Master app-presence gate (written by ocbmd on CT_SUBSCRIBE). Box idles until an app connects.
 pub const HOST_PRESENT: &str = "/tmp/host_present";
-/// Wired-USB phone presence (written by session_supervisor; mirrored to the host as SEV_PHONE_*).
+/// Phone presence, wired USB or a live wireless session (written by session_supervisor's
+/// `phone_on_bus`; mirrored to the host as SEV_PHONE_*). Not a wired-arm signal.
 pub const PHONE_PRESENT: &str = "/tmp/phone_present";
 /// App-commanded radio kill switch (CT_RADIO).
 pub const RADIO_OFF: &str = "/tmp/radio_off";

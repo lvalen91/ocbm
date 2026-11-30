@@ -117,8 +117,8 @@ metadata:
 
     /**
      * The box reads these two with a raw grep (`session_supervisor.sh` `aa_enabled` / `wifi_ap_enabled`,
-     * `box_common::cfg::aa_requested`). Android Auto is opt-in on the box since 2026-10-19 and this host
-     * has no AA engine, so it must say `false` explicitly; `wifi_ap` is stated rather than left to the
+     * `box_common::cfg::aa_requested`). Android Auto is opt-in on the box since 2026-10-19, so the default
+     * spec (no AA credential) must say `false` explicitly; `wifi_ap` is stated rather than left to the
      * box's absent-means-enabled default.
      */
     @Test

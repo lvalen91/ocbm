@@ -1,8 +1,23 @@
 # Open items and roadmap
 
-> **STATUS:** CURRENT · single owner for this topic. Consolidated 2026-08-31 from pre-consolidation docs OPEN, 06; the originals are in git history and in the 2026-08-31 backup. Correct this file in place — do not add a sibling.
+> **STATUS:** CURRENT · single owner for this topic. Consolidated 2026-08-31 from pre-consolidation docs OPEN, 06; the originals are in git history and in the 2026-08-31 backup. Correct this file in place; do not add a sibling.
 
 Every known-open item in one place, plus the ordered roadmap. An item leaves this file only when it is closed with evidence.
+
+## Wired CarPlay does not work on any baseline CCPA (known gap, 2026-11-30)
+
+A box on the mainline baseline (`baseline/`, revision 10 at this date) is wireless-only for CarPlay at run time.
+`iap2d` and `iap_role_switch` are installed there like every other part of the one OCBM set
+(`baseline/common/shared/ocbm-set`; `tools/ocbm_overlay.sh`, `tools/ocbm_install.sh` and the `baseline/build.sh`
+links all take the whole set), but they cannot work: mainline has no `/sys/class/android_usb` / `/dev/android_iap2`
+gadget and the phone port is a host port (`baseline/README.md` §7.0e). `projection_up.sh` reports it unsupported
+("wired CarPlay not supported on this kernel", exit 2). Closing it needs a mainline phone-port gadget path for
+`iap2d`; it is never a reason to leave a part out of an install.
+
+Related fix, same day: the supervisor ran a wired `arm()` with no phone attached on the first ticks after a
+host-present edge or a wireless session ending (its gate keyed off a 3-tick-debounced "absent", and a live wireless
+session counts as present). `arm()` now requires `wired_phone_present` (`tools/session_supervisor.sh`), and the
+presence logs say "over wireless" when the phone is not on the bus.
 
 ## SBC/Pi wired CarPlay is not fully documented (2026-11-27)
 
@@ -13,11 +28,12 @@ Current statement: [../ocbm/01_ROLES_AND_MFI_SOURCE.md](../ocbm/01_ROLES_AND_MFI
 
 ## CarlinkAndroid has no Android Auto engine (2026-11-27)
 
-Android Auto in `host/CarlinkAndroid` `:app` is unimplemented. Code check: no AA session, TLS or channel code;
-`CH_IP` and the `PM_*_AA` values appear as protocol constants and names only; `VehicleConfigYaml.kt` pushes
-`android_auto: false`. The box side hands the AA protocol to the host over `CH_IP`; the macOS client is in
-`host/MacHost/carlink_macOS/AA/`. Detail: *AA is not reachable with this app today* in
-`host/CarlinkAndroid/OCBMANDROID.md`. Implement, then test wired and wireless.
+(superseded 2026-11-30: `:app` has an Android Auto engine, package `com.carlink.aa` (`AaController`, `AaSession`,
+`AaTls`, `AaWire`, `AaCapability`, ported from `host/MacHost/carlink_macOS/AA/`); `CarlinkManager` starts it on the
+box's `PM_WIRED_AA` / `PM_WIRELESS_AA` mode event, and `VehicleConfigYaml.kt` pushes `android_auto: true` only when
+the build carries the head-unit credential (`AaTls.credentialPresent`), else `android_auto: false`. See
+[../ocbm/01_ROLES_AND_MFI_SOURCE.md](../ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).)
+Still open: no wired or wireless Android Auto run of this engine is recorded in this file.
 
 ## State at 2026-10-28
 
@@ -48,7 +64,7 @@ Open as of this date, one line each (detail stays with the owning document):
   mainline baseline it is implemented as `usb-mode default ncm|ocbm` (a `usb-mode` file in the persist archive,
   revision 8, `baseline/README.md` §2.8); `ocbmd` `MGMT_ENTER_NCM` runs `OCBM_ENTER_NCM_CMD` when set (the overlay's
   `ocbmd-launch` sets it to `usb-mode default ncm`) and still writes the sticky `/script/ncm_only` elsewhere (stock
-  firmware, C2Air). *(Corrected 2026-10-30: this said "not implemented".)*
+  firmware, C2Air).
 - musb RX-flush upstream patch, and `ocbmd` queued reads for FunctionFS.
 - Baseline OCBM mode (revision 6 kernel + revision 7 rootfs, 2026-10-30, `baseline/README.md` §2.8/§7.0c/§7.0d):
   FLASHED on the IW416 unit; the OCBM link is proven end-to-end against the GM radio's `gm_ccpa` app (HELLO/ACK, CH_MFI
@@ -56,72 +72,80 @@ Open as of this date, one line each (detail stays with the owning document):
   from the flashed revision-7 image (ECHO incl. every 512-multiple frame size up to 64 KiB, RTT, MFI, CH_CONSOLE, CH_FILE
   push + pull, CH_IP, session, a 13-minute soak; revision 6's relay lost a lone 512-byte host → device frame, fixed in 7).
   **Revision 8 (2026-10-30, `baseline/README.md` §7.0e): OCBM is the boot default**, ocbmd/btd/carplayd + the stock
-  supervisor and radio seam come from the separate OCBM overlay in the rootfs MTD's last 0x460000 B, and the GM radio
+  supervisor and radio seam came from the separate OCBM overlay in the rootfs MTD's last 0x460000 B *(that overlay
+  was an incomplete install, predating Rule #1, and is not a supported configuration; the overlay now carries the
+  whole OCBM set)*, and the GM radio
   app links automatically after every boot (8 consecutive hands-off reboots); a SUBSCRIBE brings Bluetooth up and starts `btd`
-  (`BOX_HEALTH 0x51/0x53`). Left: no iPhone was paired against it (wireless CarPlay end to end, the 0x5703 handoff to
-  the vehicle hotspot and the bond store across a reboot with a real phone are UNVERIFIED on the baseline); HFP SCO
+  (`BOX_HEALTH 0x51/0x53`). Wireless CarPlay end to end, the 0x5703 WIFI_HANDOFF to the vehicle
+  hotspot and the bond store across a reboot were measured on the baseline with a bonded iPhone (`baseline/README.md`
+  §7.0f, 2026-10-30: first video frame +21.9 s, Bluetooth auto-connect with the bond restored by `rc.ocbm`, then
+  WIFI_HANDOFF). Left: a fresh iPhone pairing on the baseline; HFP SCO
   setup after `btd`'s controller reset has no baseline mapping; wired CarPlay (`iap2d`) cannot run on the mainline
   gadget stack; host-driven MGMT_ENTER_NCM not exercised end to end (its command, `usb-mode default ncm`, was).
-  (Updated 2026-10-30: "Left" listed ECHO/RTT (ZLP case), CH_CONSOLE and CH_FILE push as unverified; then that ocbmd
-  was staged in `/tmp` per boot and the mode RAM-selected with NCM at every boot.)
 - Every MFi signing path must handle both signature lengths (CCPA 128-byte RSA, C2Air 64-byte ECDSA).
-  `crates/vendor/mfi` fixes `SIG_LEN` at 128 and the `carplayd` signer comments assume RSA-1024; not
-  checked for the 64-byte case. If a path does not, add a future-work code comment.
-- Android Auto TLS issuer check is log-only (`log_peer_certificate_issuer` in `host/aa-headunit/src/tls.rs`);
-  enforce it before wireless Android Auto is decided.
-- CCPA SoC label i.MX6UL vs i.MX6ULL vs i.MX6ULZ: DIGPROG read pending (`baseline/README.md` section 7.6).
+  The local signing paths handle both: MFi-SAP (`crates/vendor/mfi/src/sap.rs`) signs a SHA-256 digest and requires
+  a 64-byte signature for a compact AuthV3 certificate; `carplayd`, `iap2d`, `ocbmd`, `mfi_local.rs` and
+  `mfi-i2c-local` read the protocol major (register 0x02, `mfi_wire::hardware_auth_v3`) and accept only 64 bytes on
+  major 3; `gm_ccpa`'s relay signer maps a 20-byte digest to 128 and a 32-byte digest to 64. `SIG_LEN` = 128 remains
+  only as the 20-byte-digest (major 2) length. Remaining gap: the MFI1 remote transport (`mfi_wire::client::sign`,
+  `box/mfid`) accepts only 20-byte digests, so `CARPLAY_MFI_ADDR` cannot serve AuthV3 (64-byte) signing.
+- Android Auto TLS issuer check is log-only in all three AA hosts (`log_peer_certificate_issuer` in
+  `host/aa-headunit/src/tls.rs`; macOS `AATLS.logPeerCertificateIssuer`, called from `AASession`; CarlinkAndroid
+  `AaTls.logPeerIssuer`, called from `AaSession`). Owner decision 2026-10-28 (`docs/androidauto/00_ARCHITECTURE.md`):
+  enforce it; not implemented.
 - USB DMA test on the C2Air (specified in the C2Air research repo).
 - The `radio` script `MODS` unload-list fix (`bd78cef`, Bluetooth core modules) is untested on hardware.
 
 
 ## Settled — do not re-raise
 
-- **`boards/rpi4-aaos/evidence/hostapd_5g.conf` carries a `wpa_passphrase`, and that is accepted.** The value in
-  it is a deliberate placeholder for a bench AP and protects nothing. (Corrected 2026-10-08: gm_ccpa's head-unit
-  credential was NOT a placeholder; it is removed from source — OD-7A — and the owner chose no rotation/scrub.) Assessed and accepted by the owner 2026-08-31, explicitly including the case where either
-  repo gains a remote. No rotation, no history scrub. Three separate audits have flagged the key
-  *name* without reading the value — pattern-matching on `wpa_passphrase` is not a finding.
+- **`boards/rpi4-aaos/evidence/hostapd_5g.conf` carries a `wpa_passphrase`, and that is accepted.** The value is
+  a deliberate placeholder for a bench AP and protects nothing. Accepted by the owner 2026-08-31, including the
+  case where either repo gains a remote. No rotation, no history scrub. Flagging the key *name*
+  `wpa_passphrase` without reading the value is not a finding (three audits have done so).
+  Different case (2026-10-08): gm_ccpa's head-unit credential was NOT a placeholder; it is removed from source
+  (OD-7A) and the owner chose no rotation/scrub.
 - **ocbm history carries assistant-session trailers and conversation links from the gm_ccpa
-  subtree import, until a planned local history rewrite removes them.** (Corrected 2026-10-28: this entry
-  said there were none, verified 2026-08-31. `host/gm_ccpa` was imported as a subtree on 2026-09-08
-  (`b049810`) and brought 36 commits dated 2026-08-09 to 2026-08-14 that carry both a session trailer and
-  a conversation link; `git log --all` on main finds them. The former sibling gm_ccpa repo no longer
-  exists as a separate tree.) Owner decision 2026-10-28: the owner removes them with a later local rewrite
-  of ocbm, which is not pushed anywhere. The publication mirror blocks them through its pre-push
-  hook. Never push the working repository itself (only the mirror is published). Write neither pattern out literally in a doc — the hook scans
-  added CONTENT as well as commit messages, so even a sentence quoting them will block the push.
-  (The rewrite does not by itself resolve the gm_ccpa credential question in the item above; that stays
-  the owner's recorded decision.)
+  subtree import, until a planned local history rewrite removes them.**
+  - Source: `host/gm_ccpa` was imported as a subtree on 2026-09-08 (`b049810`) with 36 commits dated
+    2026-08-09 to 2026-08-14 that carry both a session trailer and a conversation link; `git log --all` on
+    main finds them. The former sibling gm_ccpa repo is no longer a working tree; it is kept as an archived standalone checkout
+    outside the repo, the archive of record for `evidence/` and the pre-merge history.
+  - Owner decision 2026-10-28: the owner removes them with a later local rewrite of ocbm, which is not pushed
+    anywhere. The publication mirror blocks them through its pre-push hook.
+  - Never push the working repository itself (only the mirror is published).
+  - Write neither pattern out literally in a doc: the hook scans added CONTENT as well as commit messages, so a
+    sentence quoting them blocks the push.
+  - The rewrite does not resolve the gm_ccpa credential question in the item above; that stays the owner's
+    recorded decision.
+  - (2026-10-28 correction: this entry previously said there were none, verified 2026-08-31.)
 
 ## Open items
 
 <!-- absorbed: ../ops/04_OPEN_ITEMS.md -->
 
-Open work in this project was once scattered across a 58-document flat corpus (consolidated
-2026-08-31 into the five-category `docs/` tree). **This is the index for the CCPA / CarPlay / host-app
-workstream — one line per item plus a back-pointer. It is not a spec and not a plan**: the detail, the
-reasoning and the wire evidence stay where they already are, and nothing here supersedes, replaces or
-closes anything.
+**Index for the CCPA / CarPlay / host-app workstream: one line per item plus a back-pointer. Not a spec
+and not a plan.** Detail, reasoning and wire evidence stay in the owning documents; nothing here
+supersedes, replaces or closes anything. (Source: a 58-document flat corpus, consolidated 2026-08-31 into
+the categorized `docs/` tree, seven categories today.)
 
 **Other open lists, not duplicated here:** `baseline/README.md` section 7 (the mainline-kernel
 baseline image: open items, measurements, verification); `docs/boards/00_PI_AAOS_PORT.md` section 6 and
 `docs/boards/03_BRINGUP_RUNBOOK.md` section 5 ("What is NOT done", the Raspberry Pi / AAOS port); and, for
-the C2Air (a different box: Allwinner V821, riscv32), `boards/c2air-v821b/README.md` and `boards/c2air-v821b/docs/`, plus the C2Air research
-repo's `docs/kernel.md` section 9 (that repo is outside this tree and its path was not located on
-2026-10-28, so the section is UNVERIFIED from here).
+the C2Air (a different box: Allwinner V821, riscv32), `boards/c2air-v821b/README.md`, plus the C2Air research
+repo's `docs/kernel.md` section 9 (outside this tree; path not located on 2026-10-28, so UNVERIFIED from
+here).
 
-**Every item below was re-verified against the working tree on 2026-08-16 by the command shown on
-its `Verified open` line, and re-audited against code and git on 2026-10-28.** The 2026-10-28 pass
-closed or corrected the items marked so below (the corrections are inline and dated). The source
-documents were up to five weeks old at the first pass and a large number of their "open" items had
-shipped. Items the documents still called open but the code shows closed are listed under
-[Found closed](#found-closed--documents-still-call-these-open) — that list is a deliverable, not a
-failure. Items that could not be settled either way are under [Unverified](#unverified).
+**Verification:** every item below was re-verified against the working tree on 2026-08-16 by the
+command on its `Verified open` line, and re-audited against code and git on 2026-10-28. The 2026-10-28
+pass closed or corrected the items marked so below (inline, dated). At the first pass the source
+documents were up to five weeks old and many of their "open" items had shipped.
+- Items the documents still call open but the code shows closed: [Found closed](#found-closed--documents-still-call-these-open).
+- Items not settled either way: [Unverified](#unverified).
 
-Anchors are **symbols and greppable strings, not line numbers** — line-number rot is this corpus's
-single largest source of false claims. Grouping is by subsystem, because a reader wants "what is
-open in the host app", not "what does docs/ops/05_AUDITS.md say". (The former "DO NOT" section and
-"Phase 1-4" catalogue this paragraph and some items below pointed at no longer exist in this file.)
+**Conventions:** anchors are **symbols and greppable strings, not line numbers** (line numbers drift and
+were the corpus's largest source of false claims). Grouping is by subsystem. The former "DO NOT" section
+and "Phase 1-4" catalogue that some items below refer to no longer exist in this file.
 
 **Scope note.** Owner-decided WONTFIX items are recorded under
 [Closed by decision](#closed-by-decision--do-not-re-plan-these) so they are not re-planned as work.
@@ -134,12 +158,12 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 ### Box daemons — `ocbmd` / `carplayd` / `iap2d` / the supervisor
 
-> *(2026-10-28: this block pointed at a "Phase 4" catalogue of ten code defects that does not exist in
-> this file. Of the three it named: the missing `iap_role_switch` install is CLOSED —
-> `tools/ocbm_install.sh` manifest now lists `boards/ccpa-imx6ul/tools/iap_role_switch.armv7` -> `/usr/bin/iap_role_switch`;
-> the CT_HELLO `out_console` resync and `boards/ccpa-imx6ul/rootfs/script/custom_init.sh` still calling
-> `/script/start_bluetooth_wifi.sh` (a call that exists, `custom_init.sh`) were not re-evaluated and are
-> UNVERIFIED. The other seven defects were never listed anywhere recoverable.)*
+> *(2026-10-28: this block referred to a "Phase 4" catalogue of ten code defects that is not in this file.
+> Of the three it named: the missing `iap_role_switch` install is CLOSED (`tools/ocbm_install.sh` manifest
+> lists `boards/ccpa-imx6ul/tools/iap_role_switch.armv7` -> `/usr/bin/iap_role_switch`); the CT_HELLO
+> `out_console` resync and `boards/ccpa-imx6ul/rootfs/script/custom_init.sh` calling
+> `/script/start_bluetooth_wifi.sh` (the call exists) were not re-evaluated and are UNVERIFIED. The other
+> seven defects are not recorded anywhere recoverable.)*
 
 - **F4/F5 lever tranche — IN TREE 2026-10-19, NOT DEPLOYED, bench checks pending.** (F5) every
   env / flag-file lever is no-config-only: `/tmp/cornermask_test`, `/tmp/logtransfer_test`,
@@ -147,8 +171,8 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `/tmp/carplay_viewarea2` (`DeviceConfig::host_configured`) — owner decisions D2/D3,
   docs/carplay/04_CAPABILITIES_AND_CONFIG.md §2. (F4) Android Auto is explicit opt-in on the box
   (D1, `box_common::cfg::aa_requested` / `aa_withdrawn`, supervisor `aa_enabled`, btd SDP record +
-  channel-4 accept); the Android host now emits `android_auto: false` + `wifi_ap: true`, the macOS
-  host emits `wifi_ap:` unconditionally. Close with the hardware checks (iPhone wired + wireless,
+  channel-4 accept); the Android host then emitted `android_auto: false` + `wifi_ap: true` (since 2026-11-30
+  `android_auto: true` when its AA engine's credential is present), the macOS host emits `wifi_ap:` unconditionally. Close with the hardware checks (iPhone wired + wireless,
   Pixel wired AA, AA toggle off mid-session, ocbmd restart during AA, stale `/tmp/cornermask_test` /
   `/tmp/logtransfer_test` with the app pushing `false`, SDP browse with `android_auto: false`).
   Known limits left open: btd evaluates the AA SDP record when its SDP server starts, so turning AA
@@ -161,11 +185,11 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   CarPlay down until the app reconnected. It now sets `_wl_held_for_aa`, and the supervisor main
   loop re-runs `wireless_up` once the hold has been clear for `WL_AA_RETRY_TICKS` consecutive
   ticks and no `wireless_rebring_at` settle is pending (log: `wired Android Auto hold clear for 15
-  ticks -> retrying the suppressed wireless bring-up`). *(Corrected 2026-10-19, review: the first cut
-  used 5 ticks, which a slow AOAP switch defeats — the phone is off the bus and no owner flag is set
-  for up to aa-bridge's 12 s `wait_for_accessory`; the constant is now `AA_ACCESSORY_WAIT_S + 3` = 15,
-  so recovery after a real unplug takes ~15 s. The first cut also ignored a pending post-restart
-  settle and could race wireless_down's detached rmmod.)* NOT fixed, and UNVERIFIED (code read only): the sibling case looks equally unrecorded —
+  ticks -> retrying the suppressed wireless bring-up`). `WL_AA_RETRY_TICKS` = `AA_ACCESSORY_WAIT_S + 3` = 15:
+  during a slow AOAP switch the phone is off the bus and no owner flag is set for up to aa-bridge's 12 s
+  `wait_for_accessory`, so 5 ticks (the first cut, review 2026-10-19) was too short; recovery after a real
+  unplug takes ~15 s. Waiting for the pending post-restart settle keeps the retry from racing
+  wireless_down's detached rmmod. NOT fixed, and UNVERIFIED (code read only): the sibling case looks equally unrecorded —
   a host-present edge that arrives while a WIRED iPhone is already plugged (Hot-Handover off) is
   suppressed by the same function, A2's rising edge then finds no stack to tear down and so never
   sets `radios_yielded_to_wired`, and the falling edge restores nothing after the unplug. A2's own
@@ -173,13 +197,13 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 - **Host-app controls waiting on box verbs (2026-09-25, from the Android Settings → OCBM audit;
   app side landed in `host/CarlinkAndroid`, see OCBMANDROID.md "Settings → OCBM action mappings").**
   The app hooks exist and are capability-gated; NOTHING below is implemented box-side, and no verb
-  id is assigned — the proposed shapes are in
+  id is assigned. Proposed shapes:
   [../ocbm/00_PROTOCOL.md](../ocbm/00_PROTOCOL.md) ("Proposed MGMT verbs").
   1. **`MGMT_DISCONNECT_PHONE`, transport-aware, plus a capability bit.** Problem: the app's
-     Disconnect Phone has no honest verb to send — OCBM's six MGMT verbs are
+     Disconnect Phone has no matching verb. OCBM's six MGMT verbs are
      the `MGMT_*` constants in `crates/ocbm-proto/src/lib.rs`, dispatched by `handle_mgmt` in `box/ocbmd/src/main.rs`; the
-     Android button used to send `MGMT_RESTART_WIRELESS` in disguise (nothing for a wired phone, a
-     whole-stack bounce for a wireless one). Proposed semantics — WIRED: end the CarPlay session and
+     Android button used to send `MGMT_RESTART_WIRELESS` instead (nothing for a wired phone, a
+     whole-stack bounce for a wireless one). Proposed semantics: WIRED: end the CarPlay session and
      soft-detach / re-attach the phone-facing USB gadget so iOS sees an unplug (the un-CONFIGURED
      edge `iap2d` already exits on, per docs/carplay/05_METADATA_AND_CONTROLS.md §5.2; `projection_up` respawns it);
      WIRELESS: drop that phone's BT ACL + Wi-Fi session WITHOUT `wireless_down` (btd's control port
@@ -198,7 +222,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
      cards are information-only until this exists. Evidence: btd's control port already has
      `{"cmd":"connect","address":..}` (`crates/vendor/wireless/src/control.rs`, `handle_request` `"connect"` arm)
      next to the `pair_answer` verb (its `"pair_answer"` arm) that ocbmd already relays (`send_pair_answer`,
-     `box/ocbmd/src/main.rs`) — the MGMT relay is the only missing piece. Semantics: forward
+     `box/ocbmd/src/main.rs`); the MGMT relay is the only missing piece. Semantics: forward
      to btd, `MGMT_ACK` 1 when the MAC is not bonded. App hook waiting: re-add
      `CarlinkManager.connectToDevice(mac)` → `mgmtAction(MGMT_CONNECT_DEVICE, mac)` and the card's
      `onTap`. Acceptance: two bonded phones in range, tap B → `BT_PHASE LINK_UP` →
@@ -210,9 +234,9 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
      video +6.8 s; (b) clean CT_STOP then a 27.6 s gap (activity destroyed, relaunched): SUBSCRIBE →
      `NONE` immediately (box already idle) → `WIRED_CP` +2.5 s → video +4.3 s; (c) the app's
      clean-slate reset (CT_STOP, 6 s wait, new nonce): SUBSCRIBE → `NONE` immediately →
-     `WIRED_CP` +5.2 s → video +7.1 s. So after a clean STOP plus ≥ 6 s the box is idle at
-     re-SUBSCRIBE and `PROJ_MODE NONE` is the replayed CURRENT state, not a transition, and the
-     host returning "before teardown completes" is only the (a) shape — which still kept the phone.
+     `WIRED_CP` +5.2 s → video +7.1 s. After a clean STOP plus ≥ 6 s the box is idle at
+     re-SUBSCRIBE and `PROJ_MODE NONE` is the replayed CURRENT state, not a transition. The host
+     returning "before teardown completes" is only the (a) shape, which still kept the phone.
      If `PHONE_ABSENT` recurs, look at the supervisor's L1 `phone_reset` rung
      (`tools/session_supervisor.sh`, `escalate`) and the gadget un-CONFIGURED edge, not at host timing.
   4. **Is the A/V session key re-issued to a same-nonce re-SUBSCRIBE?** Still open. Today's resets
@@ -287,8 +311,8 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `attach_bluetooth.sh` as survivors, but `wireless_up` no longer calls the first two: bring-up runs
   `radio_hal.sh wifi_ap_on` and `radio_hal.sh bt_on` in a detached wrapper (`tools/session_supervisor.sh`).
   Whether children forked by `radio_hal.sh` (the vendor attach helper) can survive a teardown was not
-  checked: UNVERIFIED. The obvious `pkill` fix is the IW416 wedge the file warns about elsewhere, so a lock is
-  probably the right shape.
+  checked: UNVERIFIED. A plain `pkill` fix triggers the IW416 wedge the file warns about elsewhere; a lock is
+  the likely fix.
   Source: `docs/ops/05_AUDITS.md` Finding B. Verified open 2026-08-16:
   `grep -n "pkill" tools/session_supervisor.sh`; re-read 2026-10-28.
 
@@ -310,7 +334,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **`send_command` does not enforce Apple's `sessionStarted` gate.** Deliberate and documented, but a
   known deviation from `AirPlayReceiverSession.c`'s `require_action_quiet(inSession->sessionStarted, …)`
-  that has never been tested either way — and one of the two surviving explanations for the
+  that has never been tested either way, and one of the two remaining explanations for the
   `limitedUI` no-op.
   Source: `docs/carplay/03_SDK_GROUND_TRUTH.md` §10 ("untested rather than refuted"). Verified open 2026-08-16:
   `grep -n "session_started" crates/vendor/receiver/src/events.rs` → checked only inside
@@ -326,7 +350,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 ### CarPlay capability surface — the app-pushed config the box does not yet act on
 
-> The single best machine-readable inventory of this workstream is the `EMITTED_BUT_UNREAD` constant
+> The machine-readable inventory of this workstream is the `EMITTED_BUT_UNREAD` constant
 > asserted by `every_emitted_key_is_parsed_or_knowingly_ignored` in
 > `crates/vendor/receiver/src/vehicle_config.rs`. It names every key both host apps emit that nothing
 > on the box reads. Grep that first.
@@ -334,8 +358,8 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 - **Seven `accessoryConfig` capability keys are still dropped by the box serde gate.**
   `enablesVideoPlayback`, `enablesEnhancedSiri`, `enablesUIContext`, `enablesUISync`,
   `enablesFileTransfer`, `enablesVehicleDataProtocol` and `enablesDCX` reach the box in YAML from
-  both host apps and are silently discarded. Adding a field is a one-line formality — it must only
-  land in the commit that makes the box act on it.
+  both host apps and are silently discarded. Adding a field is one line; it must land only in the
+  commit that makes the box act on it.
   Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` TL;DR, [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-53-2`. Verified open 2026-08-16:
   `grep -n "serde(default, rename" crates/vendor/receiver/src/vehicle_config.rs` → `AccessoryConfig`
   declares exactly nine keys, and the same seven are listed under `EMITTED_BUT_UNREAD`.
@@ -389,9 +413,8 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `grep -rn "fileTransferInfo" crates ccpa host` → zero hits outside docs.
 
 - **`uiSync` / the CarPlay Cluster Control Channel is blocked, and the cheap UUID-harvest probe has
-  not been run.** The recommended low-risk probe — advertise only, then read the box's own
-  stream-130 SETUP log line for the unknown `clientTypeUUID` — turns the biggest unknown into a
-  captured fact in one connection and is still untaken.
+  not been run.** Recommended low-risk probe (not run): advertise only, then read the box's own
+  stream-130 SETUP log line for the unknown `clientTypeUUID`. One connection captures the largest unknown.
   Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §9 Step A. Verified open 2026-08-16:
   `grep -rn "uiSync\|ClusterControl" --include="*.rs" crates ccpa` → only test fixtures.
 
@@ -403,9 +426,8 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **`altDisplayPanels[]` is parsed but never emitted; `showsInstruments` and `initialURL` are
   hardcoded box constants on a legacy `displays[]` entry.** This is a doctrine gap (box-decided where
-  the app authors the value). **Caveat, do not lose it:** the code's own comment records docs/carplay/03_SDK_GROUND_TRUTH.md §5's
-  "root cause" framing as REFUTED — cluster content already works via `showUI` query parameters — so
-  anyone reviving the emission must first establish what it adds.
+  the app authors the value). **Caveat:** the code's own comment records docs/carplay/03_SDK_GROUND_TRUTH.md §5's
+  "root cause" framing as REFUTED — cluster content already works via `showUI` query parameters; anyone reviving the emission must first establish what it adds.
   Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §Roadmap item 4, `docs/carplay/03_SDK_GROUND_TRUTH.md` §5, `R-26-2`, `R-49-2`. Verified open 2026-08-16:
   `grep -rn "alt_display_panels\|displayPanels" crates/vendor/receiver/src/{vehicle_config,info}.rs`
   → parsed with the comment "PARSED since 2026-08-10; still not emitted"; `info.rs` has no
@@ -413,7 +435,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **Second main view area is APP-DRIVEN (2026-09-05, later the same day); the bench lever is the
   app-less fallback.** `vehicle_config.rs::apply` now carries `mainVideoStream.viewAreas[1].viewArea`
-  (+ our `initial` extension key) into `DeviceConfig::main_view_area_2`, `info.rs::view_area_2`
+  (+ the OCBM `initial` extension key) into `DeviceConfig::main_view_area_2`, `info.rs::view_area_2`
   prefers it over `CARPLAY_VIEWAREA2` / `/tmp/carplay_viewarea2` (which since 2026-10-19 is read ONLY
   when no host config is in force, `DeviceConfig::host_configured`, D3) and refuses an uncontained rect with
   the same `***` log the lever gets (a refused config area declares ONE area — it does not fall
@@ -461,7 +483,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `crates/vendor/metadata/src/location.rs` (a parser); no emitter.
 
 - **App-owned CarPlay pairing peer store.** Today `carplayd`'s `DiskPeers`
-  (`box/carplayd/src/main.rs` ~:342-439) persists `id → Ed25519 LTPK` on box flash, and
+  (`box/carplayd/src/main.rs`, `struct DiskPeers`) persists `id → Ed25519 LTPK` on box flash, and
   `PeerSaver::save_peer` (`crates/vendor/pairing/src/setup.rs` ~:29-30) is infallible because
   pairing is already cryptographically complete when it runs. Owner decision (2026-09-02): the
   host app owns the store, per app install (macOS `UserDefaults`-class storage; Android app
@@ -484,19 +506,20 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 > serial. Not re-evaluated; UNVERIFIED. `message.rs` now derives the accessory name suffix from the Wi-Fi MAC,
 > falling back to the box serial, so the serial half may be stale.)*
 
-- **Identify param 30 declares only subs 0 and 1, so `lane_guidance` is inert and road/destination
-  names cannot populate.** Apple's sub 8 `MaxLaneGuidanceStorageCapacity` reads "Must be included to
-  receive Lane Guidance instructions", and subs 2/3 gate `CurrentRoadName`/`DestinationName`.
-  **⚠️ "`lane_guidance` is inert" is CONTRADICTED BY THE CODE DESIGN and by a claimed capture whose
-  evidence is not archived — see [False claims](#false-claims-found-while-verifying).**
-  *(corrected 2026-10-19: what holds today — param 30 still declares only subs 0/1
-  (`message.rs:800-808`) and is still ungated, so road/destination names still cannot populate. What
-  does NOT hold — `lane_guidance` is a `Trigger::RidesOn("route_guidance")` feature at tier
-  `extended` (`features.rs:496-499`) and is declared in param 7 as `0x5204`; the archived
-  `2026-07-25_SUCCESS_metadata_declaration_accepted.txt:22` shows `lane_guidance` in the accepted
-  declaration. Whether iOS then SENDS `0x5204` is UNVERIFIED (no archived evidence): no file under
-  `docs/ops/captures/` contains `0x5204`/LaneGuidance data, only the 07-25 declaration line.)*
-  *(2026-10-19 live: 0x5204 DID arrive at tier extended on the tunnel arm without param 30 sub 8 — box counted 9 and 16 in two bursts, app Lanes card populated; still no archived raw capture, UNVERIFIED (no archived evidence) as a file. Road/destination names remain unpopulated.)*
+- **Identify param 30 declares only subs 0 and 1, so road/destination names cannot populate.**
+  Apple's sub 8 `MaxLaneGuidanceStorageCapacity` reads "Must be included to receive Lane Guidance
+  instructions", and subs 2/3 gate `CurrentRoadName`/`DestinationName`. State 2026-10-19:
+  - Holds: param 30 still declares only subs 0/1 (`message.rs:821-829`) and is ungated; road/destination
+    names remain unpopulated.
+  - Does NOT hold: the former claim "`lane_guidance` is inert" is CONTRADICTED BY THE CODE DESIGN (see
+    [False claims](#false-claims-found-while-verifying)). `lane_guidance` is a
+    `Trigger::RidesOn("route_guidance")` feature at tier `extended` (`features.rs:496-499`), declared in
+    param 7 as `0x5204`; the archived `2026-07-25_SUCCESS_metadata_declaration_accepted.txt:22` shows
+    `lane_guidance` in the accepted declaration.
+  - Live 2026-10-19: 0x5204 DID arrive at tier extended on the tunnel arm without param 30 sub 8 (box
+    counted 9 and 16 in two bursts; app Lanes card populated). No archived raw capture: no file under
+    `docs/ops/captures/` contains `0x5204`/LaneGuidance data, only the 07-25 declaration line. UNVERIFIED
+    (no archived evidence) as a file.
   Source: `docs/carplay/03_SDK_GROUND_TRUTH.md` §8 item 1. Verified open 2026-08-16:
   `grep -n "route_guidance as sub" -A8 crates/vendor/iap2-core/src/message.rs` → the emitter pushes
   only `sub::IDENTIFIER` and `sub::NAME`.
@@ -510,17 +533,17 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   commented-out `ROLLBACK` suggestion above it.
 
 - **RouteGuidance selectors — selector 3 (ExitInfo) VERIFIED LIVE 2026-10-19; selectors 4/5 untested.**
-  *(Supersedes the 2026-10-19 morning entry "subscribes selectors 0/1/2 only, so ExitInfo ... cannot
-  arrive", written from code; history: that entry said the subscribe was the gate — now proven for id 3.)*
+  *(Supersedes the 2026-10-19 morning code-read entry "subscribes selectors 0/1/2 only, so ExitInfo ...
+  cannot arrive". The subscribe is the gate; proven for id 3.)*
   Live (tier extended, AirPlay-tunnel arm via carplayd, highway route): with selectors 1,2 only (30 B
   tunnel frame) a 13-maneuver 0x5202 burst carried ids 0..11, no 12/13; after adding selector 3
   (`metadata.rs:350-365`, 0x5200 body 14 -> 18 B, frame 30 -> 34 B) iOS delivered ExitInfo — the app's
   "Exit Info (raw)" card showed `exitInfo: Exit 9` on maneuver idx 6 (type 53) of an 18-maneuver
   route in two bursts; box logged 36x 0x5202, 16x 0x5204. Gate real, selector 3 suffices, parser
-  (0x5202 id 13: `metadata.rs:732`, `tlv.rs:309`) works end to end. Selectors 4/5: 25 wire 0x5201 frames
+  (0x5202 id 13: `metadata.rs:732`, `crates/vendor/metadata/src/tlv.rs:308`) works end to end. Selectors 4/5: 25 wire 0x5201 frames
   had ids 0..20 only while carkitd's dict held 21 and 23 => they gate ids 21+ (not yet sent). Full
   record: `docs/carplay/03_SDK_GROUND_TRUTH.md` "Latent correctness bugs" item 4 (RouteGuidance selector gap). Code state: selector 3
-  sent unconditionally (interim placement, committed in `bbf3325`; corrected 2026-10-19 — this said "uncommitted"). Logs/screenshots hold route data and are not
+  sent unconditionally (interim placement, committed in `bbf3325`). Logs/screenshots hold route data and are not
   archived: UNVERIFIED (no archived evidence) beyond the box-parser JSON. Parsers still drop 0x5201 ids
   15/16/17/18/20/22/23/25/26 and 0x5202 ids 10/11/12; `tlv.rs` is narrower (0x5201 ids 1-12 and 19,
   0x5202 ids 1-7 and 13). Follow-ups are the six items below.
@@ -538,15 +561,15 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
     (`MetadataWindow.swift:1082`) is its own reading of the 0x5204 index. Does id 12 appear with other selectors/routes?
   - **OPEN (vi) iPhone-side capture drops burst frames.** The accessoryd/carkitd capture missed the
     0x5202/0x5204 burst (stream drop), so id 13 was never seen as raw wire bytes. Find the drop cause or capture another way.
-    *(Partly superseded 2026-10-19: for the OCBM box this stays open; on a stock CPC200 the same iPhone-side capture DID catch
-    the 0x5202 frames and id 13 was seen as raw wire bytes, R-49-13 — so the drop is not universal; cause on the OCBM test still unknown.)*
+    *(2026-10-19: on a stock CPC200 the same iPhone-side capture DID catch the 0x5202 frames and id 13 as raw wire
+    bytes, R-49-13, so the drop is not universal. Open for the OCBM box; cause still unknown.)*
 
 - **C-3 — RESOLVED 2026-09-01: `iap2d` now passes the app-pushed vehicle identity on the wire.**
   `box/iap2d/src/main.rs` calls `message::build_ident_info_with` (`Action::SendIdentify`) and
   `build_ident_info_excluding_with` (`Action::RetryIdentify`) with the app-pushed
   `vehicle_identity()` (docs/carplay/04_CAPABILITIES_AND_CONFIG.md C-3). `iap2d` still passes
-  `message::accessory_name("CarLink")` at both Identify sites — that half of the original claim
-  stands; only the tunnel and BT drivers still pass the baseline identity.
+  `message::accessory_name("CarLink")` at both Identify sites (unchanged). The tunnel and BT drivers
+  still pass the baseline identity.
   Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §3 row C, the former "§4" of this file (no longer exists). Verified open 2026-09-01:
   `grep -rn "build_ident_info_with" crates box boards/ccpa-imx6ul` → hits both `box/iap2d/src/main.rs` call sites
   plus a `#[test]` in `config.rs`; `grep -n "accessory_name" box/iap2d/src/main.rs` → two
@@ -561,7 +584,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **What flips `CarPlayAppListAvailable` from 0 Unknown to 2 Accepted is still UNDETERMINED, and the
   proposed Simulator experiment was never run.** It needs no box work. Related known difference,
-  recorded not resolved: we omit sub 1 `CarPlayAppListMax` where Apple's Simulator always emits it.
+  recorded not resolved: the box omits sub 1 `CarPlayAppListMax` where Apple's Simulator always emits it.
   Source: `docs/carplay/03_SDK_GROUND_TRUTH.md` §6, corroborated by `docs/ops/05_AUDITS.md` §2 ("`0xAD01` remains uncaptured"). Verified open
   2026-08-16: `grep -n "CarPlayAppListAvailable" crates/vendor/iap2-core/src/features.rs` → still
   reads "remains UNDETERMINED by every normative source"; no matching capture in `docs/ops/captures/`.
@@ -575,17 +598,17 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `grep -rn "cellularSupported\|faceTimeAudioEnabled\|initiateCallAvailable" host/MacHost/` →
   zero hits; the same grep over `--include="*.rs"` hits `iap2-core/src/metadata.rs`.
 
-- **`0x4E0D WirelessCarPlayUpdate` and `0x5700`/`0x5701` are declared but not acted on.** *(Narrowed
-  2026-10-28: `0x5702`/`0x5703` ARE acted on — `crates/vendor/wireless/src/bt_driver.rs` answers
-  `RequestAccessoryWiFiConfigurationInformation` (0x5702) with `AccessoryWiFiConfigurationInformation`
-  (0x5703) carrying the live AP config, and `av::ensure_av_layer` follows it; that is the Wi-Fi handoff
-  itself. Only the accessory-initiated pair 0x5700/0x5701, scaffolded in `wifi_handoff.rs`, is unused.)*
+- **`0x4E0D WirelessCarPlayUpdate` and `0x5700`/`0x5701` are declared but not acted on.**
+  - `0x5702`/`0x5703` ARE acted on (narrowed 2026-10-28): `crates/vendor/wireless/src/bt_driver.rs` answers
+    `RequestAccessoryWiFiConfigurationInformation` (0x5702) with `AccessoryWiFiConfigurationInformation`
+    (0x5703) carrying the live AP config, and `av::ensure_av_layer` follows it. That is the Wi-Fi handoff.
+  - The accessory-initiated pair 0x5700/0x5701, scaffolded in `wifi_handoff.rs`, is unused.
+  - `0x4E0D` is parsed (2026-10-19): the `0x4E0D =>` arm of the device-update parser in
+    `crates/vendor/iap2-core/src/metadata.rs` turns it into a metadata record forwarded to the host pane.
+    Nothing on the box ACTS on it (no state change, no behaviour).
   Source: `docs/carplay/02_SESSION_LIFECYCLE.md` §10. Verified open 2026-08-16:
   `grep -rn "0x4E0D" --include="*.rs" crates ccpa` → every hit is a spec-table entry or a declaration
-  list; no handler.
-  *(corrected 2026-10-19: "no handler" is too strong for 0x4E0D — `crates/vendor/iap2-core/src/metadata.rs`
-  (the `0x4E0D =>` arm of the device-update parser) parses it into a metadata record that is forwarded
-  to the host pane. What remains true: nothing on the box ACTS on it (no state change, no behaviour).)*
+  list; no acting handler.
 
 ---
 
@@ -594,7 +617,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 - **An inbound RCS `'sync'` obliges a `'rply'`; the box logs and does not send one — BLOCKED, not
   merely unstarted.** `_controlServer_sendResponseInternal` writes `messageType = 0` while the
   phone's only RCS inbound dispatch accepts `'cmnd'`/`'died'`; both cannot be true, and a malformed
-  accessory frame has already wedged this link once, so guessing wrong is asymmetrically expensive.
+  accessory frame has already wedged this link once, so a wrong guess is costly.
   Source: `docs/carplay/05_METADATA_AND_CONTROLS.md` §5 item 1, the former "§5 (#15b)" of this file (no longer exists). Verified open
   2026-08-16: `grep -n "sync" crates/vendor/receiver/src/session.rs` → logs
   `inbound 'sync' … expects a 'rply' — NOT IMPLEMENTED`; `KIND_RPLY` has no non-test consumer.
@@ -626,7 +649,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **An absent `clientTypeUUID` is treated as iAP, diverging from Apple's teardown path.** Apple's
   `_DataStreamSessionSetup` sends an absent UUID to `-6735` teardown identically to an unrecognised
-  one. Knowingly kept as permissive-but-harmless; listed only so the index is complete.
+  one. Kept deliberately (permissive, harmless); listed for completeness.
   Source: `docs/carplay/03_SDK_GROUND_TRUTH.md` §3. Verified open 2026-08-16:
   `grep -n "clientTypeUUID" crates/vendor/receiver/src/session.rs` →
   `let is_iap = client_type.is_empty() || client_type.eq_ignore_ascii_case(IAP_CLIENT_TYPE);`.
@@ -646,8 +669,8 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **The Siri and TEARDOWN fixes from the docs/carplay/03_SDK_GROUND_TRUTH.md pass have never been individually exercised on
   hardware.** Structurally verified only; the third member of that trio (cluster content) has since
-  been hardware-confirmed. Given `R-49-7` — that same pass silently killed wireless metadata for ten
-  days because whole-session health was read from A/V alone — the remainder deserves its own session.
+  been hardware-confirmed. The remainder needs its own hardware session: under `R-49-7` the same pass
+  silently broke wireless metadata for ten days because whole-session health was read from A/V alone.
   Source: `docs/carplay/03_SDK_GROUND_TRUTH.md` §10, `R-49-7`. Verified open 2026-08-16:
   `ls crates/vendor/receiver/tests/` → `control.rs net.rs r4_c2_schema.rs setup_stream_130.rs`; no
   Siri or TEARDOWN test and no capture named for either.
@@ -666,8 +689,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   variable; no closed-form Broadcom/NXP mapping has been added beside it.
 
 - **Broadcom is entirely untested, and RTL8733BS / SD8987 are unexercised.** The seam resolves them
-  on paper from their own dispatchers — that is the whole design claim — but the claim is measured
-  only on 0xc822. On Broadcom, `wlan0` does not exist until explicitly created on top of `sta0`, and
+  from their own dispatchers by design, but this is measured only on 0xc822. On Broadcom, `wlan0` does not exist until explicitly created on top of `sta0`, and
   no Broadcom hardware is available to this project.
   Source: `docs/wireless/01_BT_AND_RADIO.md` §7, and §5's hardware-validated results (RTL8822CS only). Verified open
   2026-08-16: `grep -n "c822" boards/ccpa-imx6ul/rootfs/script/radio_detect.sh` → `0xc822) CHIP=realtek_rtl8822cs`
@@ -675,20 +697,24 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **`RADIO_BT_PRELOAD_CMD` is consumed by `radio_hal.sh` but never emitted by `radio_detect.sh`.** A
   mapped-path unit needing `fw_loader_linux` before BT attach would silently never run it. Moot while
-  IW416 resolves to the `owned` backend, latent otherwise.
+  IW416 resolves to the `owned` (stock kernel) or `baseline` (mainline) backend, latent otherwise
+  (`radio_detect.sh` checks the `baseline` tier first).
   Source: `docs/wireless/01_BT_AND_RADIO.md` §7. Verified open 2026-08-16:
   `grep -rn "RADIO_BT_PRELOAD_CMD" box/ boards/ccpa-imx6ul/ tools/ boards/rpi4-aaos/` → three hits, all in `radio_hal.sh`; zero in
   `radio_detect.sh`.
 
-- **"One box, one name" is not achieved — the Rust side never reads `/etc/carplay_ident` and still
-  hardcodes `wlan0`.** `btd`, `bt_on.sh` and `ocbmd`'s `bt_name_from()` each derive a
+- **"One box, one name" is not achieved — the Rust side never reads `/etc/carplay_ident`.** It no longer
+  hardcodes `wlan0`: since 2026-10-30 `av.rs`, `box_identity.rs`, iap2-core `device_suffix()` and `ocbmd`
+  `wifi_mac()` enumerate `/sys/class/net/*/phy80211` (`box_common::net::wlan_iface()` or the same rule inline), and
+  `WLAN_IFACE` is gone. `btd`, `bt_on.sh` and `ocbmd`'s `bt_name_from()` each derive a
   name independently, and because the supervisor execs `btd` after `radio_hal.sh bt_on`
   the controller advertises `CarLink-<suffix>` rather than the seam's `ccpa-<4hex>`. The suffixes can
   diverge too, not just the prefixes.
   Source: `docs/wireless/01_BT_AND_RADIO.md` §6c/§7, `R-57-1`. Verified open 2026-08-16:
   `grep -rn "carplay_ident" ccpa crates tools pi host` → four hits, all in
   `radio_hal.sh`/`radio_ap_up.sh`, none in Rust; `grep -n "wlan0" crates/vendor/wireless/src/av.rs crates/vendor/wireless/src/box_identity.rs crates/vendor/iap2-core/src/message.rs box/ocbmd/src/main.rs`
-  → `const WLAN_IFACE: &str = "wlan0"` plus three `/sys/class/net/wlan0/address` reads.
+  → `const WLAN_IFACE: &str = "wlan0"` plus three `/sys/class/net/wlan0/address` reads (the 2026-08-16
+  result; superseded for `wlan0` by the 2026-10-30 enumeration, see `docs/wireless/01_BT_AND_RADIO.md` §7).
 
 - **There is no reversible radio verification GATE in the baseline, run while still on NCM — ACCEPTED
   DESIGN (owner decision 2026-10-28).** The baseline installs the seam and *reports* the resolved
@@ -702,11 +728,11 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   test and no revert path.
 
 - **`ocbm_install.sh` has no generic manifest cross-reference assertion.** The specific Realtek
-  failure it would have caught is closed (`--full` now ships the seam alongside the supervisor), but a
+  failure it would have caught is closed (the installer always installs the whole OCBM set, seam included), but a
   future shipped script referencing a path the target lacks would still slip through.
   Source: `docs/wireless/01_BT_AND_RADIO.md` §7. Verified open 2026-08-16:
-  `grep -n "assert" tools/ocbm_install.sh` → one hit, a comment about the inittab; `manifest()` is a
-  flat `local|remote|mode` list consumed by `push_file` with no cross-reference check.
+  `grep -n "assert" tools/ocbm_install.sh` → one hit, a comment about the inittab; `manifest()` emits
+  `local|remote|mode` lines (boot glue plus every `ocbm-set` line) consumed by `push_file` with no cross-reference check.
 
 - **The startup decode transient described in `docs/wireless/01_BT_AND_RADIO.md` §6b is unexplained and unfixed.**
   Source: `docs/wireless/01_BT_AND_RADIO.md` §7. Verified open 2026-08-16: no code carries a fix or a tracking marker —
@@ -726,7 +752,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 - **HFP uplink clock drift (open, minor).** During a call the box pads about one 20 ms silence
   packet per 5 s on the SCO uplink (`uplink underrun: 1 packets ... in the last 5 s`): the app's
   48 kHz→8 kHz capture delivers ~49.8 frames/s against the controller's 50. Inaudible so far; if
-  it ever matters, resample against the SCO clock rather than the capture clock.
+  needed, resample against the SCO clock rather than the capture clock.
 - **AA telephony-over-Wi-Fi experiment — CLOSED 2026-09-04**, see `docs/androidauto/03_WIRELESS.md`
   §6: declaring a type-4 sink makes the phone drop the transport right after service discovery.
   `AA_TELEPHONY_SINK` must never ship on.
@@ -736,7 +762,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   burst of 30 `evict-oldest-P`, all on the ENQUEUE hand-off, in the first 25 s, then none — pointing at
   the main thread as the consumer stalling on window/appearance/format-ready work during that window.
   V6 moves the renderer hand-off (`drainEnqueue`) off main onto a dedicated `renderQueue`, so nothing
-  on the frame path touches main any more; latency fields were renamed honestly in the same pass
+  on the frame path touches main any more; latency fields were renamed in the same pass
   (`wrapLatencyMs`/`handoffLatencyMs`, `wraplat=` in `AVmon`, replacing the V5 `declat`/`decodeLatencyMs`
   names, which measured a buffer wrap, not decode). **Next relaunch must confirm:** the start-of-session
   enqueue-queue burst is gone, `dropFps`≈0 in steady state, and `handoffLatencyMs` stays inside one
@@ -749,8 +775,10 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **`AppDelegate.carPlayView(_:didMultiTouchTwo:)` is an empty stub — pinch and two-finger scroll are
   captured and dropped.** `CarPlayView` emits the delegate from nine sites; `AppDelegate` implements
-  it with `{}`. **Its stated cause in docs/host/00_MACOS_HOST_APP.md is WRONG:** the box ships Apple's two-finger descriptor
-  with a unit test against Apple's fill order, so this is host-side work, not box work.
+  it with `{}`. The gap is host-side only: `docs/host/00_MACOS_HOST_APP.md` Tier 1 #5
+  records the box side as landed (carplayd advertises Apple's 12-B two-finger descriptor when
+  `hidConfig.touchScreenSupportsMultiTouch` is set) and the host side as open. Only the in-code comment beside the
+  stub (`AppDelegate.swift`) still blames the box.
   Source: `docs/carplay/06_AV_PIPELINE.md` §5 Phase 2, `docs/host/00_MACOS_HOST_APP.md` Tier 1 #5, `R-15-1`, `R-17-1`. Verified open 2026-08-16:
   `grep -rn "didMultiTouchTwo" host/MacHost/carlink_macOS/App/*.swift` → nine emit sites in
   `CarPlayView.swift`, one implementation in `AppDelegate.swift` with an empty body.
@@ -770,9 +798,8 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   that grep now hits one `static func reset()`, which only clears the cached screen geometry for
   `get viewarea`; it does not reset the ChaCha counter, so the item stands.)*
 
-- **The session log still carries no build stamp — only `Version: 1.0`.** docs/ops/05_AUDITS.md's own conclusion
-  called this "the cheapest fix here" after three sessions were lost to a stale binary; it never
-  landed.
+- **The session log still carries no build stamp — only `Version: 1.0`.** docs/ops/05_AUDITS.md called
+  this "the cheapest fix here" after three sessions were lost to a stale binary; not landed.
   Source: `docs/ops/05_AUDITS.md` §1. Verified open 2026-08-16:
   `grep -rn "CFBundleVersion\|buildStamp\|buildDate" host/MacHost/carlink_macOS/App/` → nothing;
   `FileLogger.preamble()` prints `CFBundleShortVersionString` only.
@@ -792,7 +819,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **Media-port coordination — the app still cannot choose the media ports.** The box pre-binds and its
   own local response doubles as the oracle; the host copies `dataPort`/`controlPort` verbatim and
-  passes non-authorable types straight through. This is the one genuinely-open clause left in this file's
+  passes non-authorable types straight through. This is the only open clause left in this file's
   "Open design items".
   Source: `docs/ops/04_OPEN_ITEMS.md` §"Open design items", `docs/ocbm/00_PROTOCOL.md` §"RTSP channel". Verified open 2026-08-16:
   `grep -n "Pre-bind + oracle" -A4 crates/vendor/receiver/src/relay.rs`;
@@ -818,17 +845,16 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   hit, `AudioPlayer.swift`'s drop comment.
 
 - **The OCBM frame header's `seq` (offset 12, u32) is written by every endpoint and read by none.**
-  Distinct from the `SEAM_MAGIC` per-video-frame `u64` seq, which *is* read. Still the dead-field
-  footgun the audit flagged.
+  Distinct from the `SEAM_MAGIC` per-video-frame `u64` seq, which *is* read. The audit flagged it
+  as a dead field.
   Source: `docs/host/00_MACOS_HOST_APP.md` Tier 4 OCBM cleanup. Verified open 2026-08-16:
   `grep -rn "\.seq" --include="*.rs" crates/ocbm-proto box/ocbmd host/ocbm-host | grep -v "self.seq\|seq: "`
   → one hit, a unit assertion.
 
 - **The SOM/EOM single-frame contract is neither asserted on the host nor implemented as coalescing.**
   `OCBMReassembler` surfaces `flags` on `OCBMFrame` and does not validate SOM/EOM, so a fragmented
-  frame would be delivered silently truncated. *(Corrected 2026-10-28: "no consumer reads the field" was
-  wrong — `OCBMClient.deliver` reads `frame.flags & OCBM.fNewSource` for the video, alt-video, audio and
-  voice feeds. Only the SOM/EOM bits are unread.)*
+  frame would be delivered silently truncated. `OCBMClient.deliver` reads `frame.flags & OCBM.fNewSource`
+  for the video, alt-video, audio and voice feeds; only the SOM/EOM bits are unread (2026-10-28).
   Source: `docs/host/00_MACOS_HOST_APP.md` Tier 4 OCBM cleanup. Verified open 2026-08-16:
   `grep -rn "\.flags" host/MacHost/carlink_macOS --include="*.swift"`; re-read 2026-10-28.
 
@@ -841,22 +867,21 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 > documentation coverage gap, is undefined and dropped.)*
 
 - **The Swift config emitter has no unit-level coverage — PARTLY MITIGATED (2026-10-28).**
-  `tests/run_tests.sh` now runs `tools/check_app_yaml_fixture.py` first, which fails the suite when the
+  `host/MacHost/tests/run_tests.sh` now runs `tools/check_app_yaml_fixture.py` first, which fails the suite when the
   Rust-side literal copy of the app's emitted document is stale (regenerated by
   `tools/regen_app_yaml_fixture.py`); that guards the emitted document, not the emitter's code paths.
-  `tests/run_tests.sh` still compiles `VehicleConfig.swift` but not `SettingsWindow.swift`, where the emitter actually lives — and
-  app/box schema drift is the repeated failure mode on this workstream. docs/carplay/04_CAPABILITIES_AND_CONFIG.md calls this the
-  highest-value open item on workstream C. A built, mutation-verified proof of concept is preserved
-  in `scratchpad/`, but its golden string is stale.
+  `host/MacHost/tests/run_tests.sh` still compiles `VehicleConfig.swift` but not `SettingsWindow.swift`, where the emitter
+  lives. App/box schema drift is the recurring failure mode on this workstream;
+  docs/carplay/04_CAPABILITIES_AND_CONFIG.md calls this the highest-value open item on workstream C. A built,
+  mutation-verified proof of concept is preserved in `scratchpad/`; its golden string is stale.
   Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §3 row C. Verified open 2026-08-16:
   `grep -n "VehicleConfig.swift\|SettingsWindow" host/MacHost/tests/run_tests.sh` → one hit;
   `grep -n "iapConfigYAML" host/MacHost/carlink_macOS/App/SettingsWindow.swift` → the emitter is
   in the uncompiled file.
 
 - **`EMITTED_KEYS` is an allowlist, not a contract — 36 keys pinned against 77 the host reads.**
-  *(corrected 2026-10-19: re-ran the grep below, it now yields 77, not 76; `EMITTED_KEYS` still 36 —
-  `awk '/const EMITTED_KEYS/,/^\];/' crates/vendor/iap2-core/src/metadata.rs | grep -c '^\s*("'`.)*
-  Renaming any of the ~41 unpinned keys blanks a pane with the suite green.
+  Renaming any of the ~41 unpinned keys blanks a pane with the suite green. Count `EMITTED_KEYS` rows with
+  `awk '/const EMITTED_KEYS/,/^\];/' crates/vendor/iap2-core/src/metadata.rs | grep -c '^\s*("'` (36 on 2026-10-19).
   Source: `docs/ops/05_AUDITS.md` §6. Verified open 2026-08-16: the `const EMITTED_KEYS` table in
   `crates/vendor/iap2-core/src/metadata.rs` has **36** `("kind", "key")` rows, against
   `grep -oE '(str|int|dbl|num|bool)\("[a-zA-Z]+"\)' host/MacHost/carlink_macOS/App/MetadataWindow.swift | grep -oE '"[a-zA-Z]+"' | sort -u | wc -l`
@@ -887,7 +912,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   The Swift half exists: the section "OCBMAVDecrypt — ChaCha20-Poly1305 known-answer (external CryptoKit
   vectors)" in `host/MacHost/tests/main.swift` opens a vector sealed by CryptoKit, not by `OCBMAVDecrypt`. There is
   no Rust-side vector (the same hex appears in no Rust test), so the Swift decrypt is not pinned against
-  the Rust encrypt that the box actually runs.
+  the Rust encrypt that the box runs.
   Source: `docs/ops/05_AUDITS.md` §"Desk-side prep". Verified open 2026-08-16:
   `grep -rn -i "known_answer\|chacha" host/MacHost/tests/main.swift` → no matches; re-read 2026-10-28.
 
@@ -917,21 +942,20 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **`tools/ocbm_boot.sh` stale duplicate — CLOSED 2026-11-02:** the file was deleted in the reorganisation (phase 1); `boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh` is the only copy.
 
-- **`carplay-status.sh` — the reader for the `/tmp/carplay_state` verdict — is not installed by the
-  current installer.** The supervisor writes the verdict and tells you to "Read it with
-  carplay-status", but only the older `install_fhs.sh` subset places the script, so a box built the
-  current way has the state file and no reader.
-  Source: `docs/carplay/02_SESSION_LIFECYCLE.md` §"Supporting layers" (Observability). Verified open 2026-08-16:
-  `grep -rn "carplay-status" tools/*.sh` → `install_fhs.sh` and the supervisor's own message;
-  `ocbm_install.sh`'s manifest does not list it.
+- **`carplay-status.sh` — the reader for the `/tmp/carplay_state` verdict — CLOSED (2026-11-30).** It is
+  a line of the one OCBM set (`baseline/common/shared/ocbm-set`), so every installer places it with the rest.
+  History: on 2026-08-16 only the removed subset tool `install_fhs.sh` placed it and `ocbm_install.sh`'s
+  manifest did not list it (an incomplete install, predating Rule #1; not a supported configuration).
+  Source: `docs/carplay/02_SESSION_LIFECYCLE.md` §"Supporting layers" (Observability).
+  Verify: `grep -n "carplay-status" baseline/common/shared/ocbm-set`.
 
 - **The stock-derived CCPA rootfs network surface is unhardened — weak default PSK, unauthenticated
   `telnetd`, bare dropbear, no AP isolation, no iptables.** (Scope, 2026-10-28: this is the production
   rootfs. The separate `baseline/` image differs: telnetd is rescue-only and bound to the NCM address, and
   dropbear takes a key or a documented dev password; see `baseline/README.md`.) `radio_ap_up.sh` refuses to BLANK the passphrase but only
   writes one when the existing key is absent or under 8 chars, so an existing `12345678` is never
-  replaced. **This is a deliberate development posture** (telnetd is the documented rollback channel)
-  and therefore an owner decision, not a defect — recorded so it is a decision and not an oversight.
+  replaced. **Deliberate development posture** (telnetd is the documented rollback channel): an owner
+  decision, not a defect or oversight.
   Source: `docs/ops/05_AUDITS.md` §7 ("Outside the review's scope, for the owner"). Verified open 2026-08-16:
   `grep -n "wpa_passphrase" boards/ccpa-imx6ul/rootfs/script/radio_ap_up.sh` → the guard is `[ "${#PSK}" -lt 8 ]`;
   `cat boards/ccpa-imx6ul/rootfs/etc/init.d/rcS` → `busybox telnetd -l /bin/sh -p 23 &`;
@@ -976,9 +1000,10 @@ Music-only (type 103); capcheck / `pull_and_check.sh` HEVC labelling (reads the 
 - **Protected video.** Mirroring went near-black while an Apple Music music video played, while first-party
   iOS UI mirrored bright in another session (INFERRED: DRM withheld). Isolate in one session.
 - **Power loss vs RAM-only deploys (ops note).** Files replaced in `/opt/ocbm` at run time are lost when the
-  box loses power (seen 2026-11-12: it came back on the older flashed overlay without AirPlay mode). Flash
-  the overlay (`ocbm-overlay write`) before any test that may power-cycle the box; worth a line in
-  `docs/ops/00_BUILD_AND_DEPLOY.md`.
+  box loses power (seen 2026-11-12: it came back on the older flashed overlay without AirPlay mode). Hand-replacing
+  files there is a manual development step, only with the owner's direct authorization, and a unit carrying
+  hand-copied parts is INCOMPLETE and must not be distributed. Flash the complete overlay (`ocbm-overlay write`)
+  before any test that may power-cycle the box. Recorded in `docs/ops/00_BUILD_AND_DEPLOY.md` (OCBM overlay).
 - **Mode across reboot (decision record).** The box always boots into projection; AirPlay-only mode exists
   only while a host requests it and keeps beating. Decide whether that is the intended product behaviour.
 - **AP credentials are not persisted** (host-supplied per request, heartbeat-driven). Decide whether they
@@ -996,20 +1021,20 @@ Music-only (type 103); capcheck / `pull_and_check.sh` HEVC labelling (reads the 
 
 ### Closed by decision — do NOT re-plan these
 
-Recorded so a future session does not mistake an owner decision for unfinished work.
+Owner decisions, not unfinished work.
 
 - **LogTransfer Tier-2 (serving the archive) will NOT be implemented** — owner directive 2026-08-07,
   no upside. Tier-1 advertise/negotiate is landed and device-proven. The byte-level unknowns
   (numeric `messageType`/`payloadType`, checksum algorithm and width, chunk-dict serialization,
-  default/max `TransferChunkSize`) are recorded in `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §2 should it ever be revisited.
+  default/max `TransferChunkSize`) are recorded in `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §2.
 - **Enhanced Siri is OUT OF SCOPE** — owner directive 2026-08-07; it needs a full hot-word and
   voice-analysis stack outside an A/V adapter's remit. The box stays advertise-inert and the app
   tooltip already says so (`docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §6). Button-Siri works; the always-listening path does not exist.
 - **The docs/carplay/03_SDK_GROUND_TRUTH.md §8 item 3 task "Emit `displayPanels[]` — the alt-content root cause" is REFUTED as a
   causal claim** (`R-49-2`, owner-confirmed on hardware 2026-08-11): cluster content works and its
   elements are toggleable via `showUI` query parameters. The *emission* remains unimplemented and is
-  listed above under the capability surface — but as a schema-completeness item, not as the cluster
-  fix docs/carplay/03_SDK_GROUND_TRUTH.md §8 still presents it as.
+  listed above under the capability surface as a schema-completeness item, not as the cluster fix
+  docs/carplay/03_SDK_GROUND_TRUTH.md §8 still presents it as.
 - **The old "Phase 1" (device identifiers and the vendor firmware backups) is closed in full** by
   owner decision. Nothing from it belongs in this index. (2026-10-28: the phase list itself is not in
   this file; this bullet is its only trace.)
@@ -1027,9 +1052,8 @@ Recorded so a future session does not mistake an owner decision for unfinished w
 
 ### Found closed — documents still call these open
 
-Every entry here was listed as open, planned or deferred by a source document (or by a status banner)
-and is shipped in the current tree. Listing them is the point: a stale "open" is exactly the false
-claim this index exists to remove.
+Each entry was listed as open, planned or deferred by a source document (or a status banner) and is
+shipped in the current tree. Listed here to retire the stale "open" claims.
 
 **Moved here from "Open items" by the 2026-10-28 audit (code and git evidence):**
 
@@ -1046,13 +1070,13 @@ claim this index exists to remove.
   decision (2026-09-02); no key exists on the wire for the box to drop. `rightHandDrive` is a CarPlay `/info`
   boolean (`kAirPlayKey_RightHandDrive`, `AirPlayCommon.h:1103` in R14G17); `info.rs` emits it, the app derives
   it from `driverPosition == right`, and it was DEVICE-VERIFIED 2026-09-05 (2400x960 wireless, iOS moved the
-  app rail, status bar and app-grid button to the right edge, owner-confirmed). The earlier tail of this
-  item saying "nothing is device-proven" and that `FeatureMatrix` must change was stale: `FeatureMatrix.swift`'s
+  app rail, status bar and app-grid button to the right edge, owner-confirmed). `FeatureMatrix.swift`'s
   `(.driverPosition, .carPlay)` arm is `.supported`/`.proven("2026-09-05", ...)`. Full account:
   `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §rightHandDrive.
   Verified: `grep -n "right_hand_drive" crates/vendor/receiver/src/info.rs`.
-- **The macOS app pushes `hidConfig.touchScreenSupportsMultiTouch`** (default `false`, emitted by
-  `iapConfigYAML` in `host/MacHost/carlink_macOS/App/SettingsWindow.swift`). The other half of the gap, the
+- **The macOS app pushes `hidConfig.touchScreenSupportsMultiTouch`** (default `false`, emitted in the
+  `hidConfig` block of the `yaml` document in `host/MacHost/carlink_macOS/App/SettingsWindow.swift`, not by
+  `iapConfigYAML`). The other half of the gap, the
   empty `AppDelegate.carPlayView(_:didMultiTouchTwo:)` stub, is still open (see above).
   Verified: `grep -n "touchScreenSupportsMultiTouch" host/MacHost/carlink_macOS/App/SettingsWindow.swift`.
 - **The USB read loop no longer clears the pipe on a timeout.** `USBTransport.swift` takes the
@@ -1106,8 +1130,7 @@ claim this index exists to remove.
 
 **From `docs/ops/05_AUDITS.md` (its Phase-2 banner is the source of most of these):**
 
-- **eld-codec `AACENC_SBR_MODE=0` landed** — and the root cause was broader than the doc knew (the
-  bitrate was also wrong). Verified: `grep -n "AACENC_SBR_MODE" crates/vendor/eld-codec/csrc/eld_shim.c`.
+- **eld-codec `AACENC_SBR_MODE=0` landed**; the root cause also included a wrong bitrate. Verified: `grep -n "AACENC_SBR_MODE" crates/vendor/eld-codec/csrc/eld_shim.c`.
 - **The desk-side batch shipped verbatim** — `frame_into`/`try_frame_into`, the `OutQueue` cursor,
   `enum SendOutcome { sent, droppedNotSubscribed, writeFailed }`, and the
   `OCBMSessionCoordinator.swift` split. Verified: `grep -n "fn frame_into" crates/ocbm-proto/src/lib.rs`;
@@ -1118,15 +1141,15 @@ claim this index exists to remove.
   Verified: `grep -rn "V1\|V4" host/MacHost/carlink_macOS/Video/`.
 - **W1 RFCOMM reassembly landed** — a persistent accumulator with a bounded desync drop.
   Verified: `grep -n "reassembl" crates/vendor/wireless/src/bt_driver.rs`.
-- **The W-set landed** — ordered thread joins before A/V teardown, and the AV latch vouches for
-  rx-connect by tracked pid. *(Corrected 2026-10-28: `AV_RX_CONNECT_PID` was removed with the `rx-connect`
-  merge into `carplayd` on 2026-09-08; the latch now vouches for `carplayd` through `AV_AIRPLAYD_PID`.)*
+- **The W-set landed** — ordered thread joins before A/V teardown, and the AV latch vouches for the
+  A/V process by tracked pid: `carplayd` through `AV_AIRPLAYD_PID` (2026-10-28). `AV_RX_CONNECT_PID` was
+  removed with the `rx-connect` merge into `carplayd` on 2026-09-08.
   Verified: `grep -n "AV_AIRPLAYD_PID" crates/vendor/wireless/src/av.rs`.
 - **The TSan scheme is enabled.** Verified: `grep -rn "enableThreadSanitizer" host/MacHost/` → two
   `YES` entries in the shared xcscheme.
 - **Finding B's direction 3 landed** (reap `rx-connect` by both name forms) — docs/ops/05_AUDITS.md's own inline
   note says "only fix direction 3 is unlanded", which is off by one; direction 2 is the open one.
-  (2026-10-28: moot — `rx-connect` no longer exists, so there is nothing left to reap by name.)
+  (2026-10-28: moot; `rx-connect` no longer exists, so nothing is left to reap by name.)
   Verified: `grep -n "pkill" crates/vendor/wireless/src/av.rs`.
 
 **From `docs/carplay/02_SESSION_LIFECYCLE.md` / `docs/carplay/06_AV_PIPELINE.md` / `docs/host/00_MACOS_HOST_APP.md` / `docs/ops/04_OPEN_ITEMS.md` (their banners under-report):**
@@ -1151,7 +1174,7 @@ claim this index exists to remove.
 - **AltVideo shipped in full** — `CH_ALT_VIDEO 0x24`, seam `:9005`, dedicated host decoder and window
   — although `docs/host/00_MACOS_HOST_APP.md` Tier 4 still bundles it into one open bullet with VDC and NMEA GPS.
   Verified: `grep -rn "CH_ALT_VIDEO" crates/ box/ host/MacHost`.
-- **This file's other two "Open design items" are genuinely resolved** — the `receiver_core` rootfs
+- **This file's other two "Open design items" are resolved** — the `receiver_core` rootfs
   footprint (≈3.8 MiB measured) and the SETUP-relay latency (p99 2.36 ms, GO). Neither carries a
   surviving "Still open" clause; only media-port coordination does.
 
@@ -1161,8 +1184,7 @@ claim this index exists to remove.
   `mapAppearanceUpdate` and `changeMapZoomLevel` all exist — docs/carplay/03_SDK_GROUND_TRUTH.md §5's body text still calls them
   absent. Verified: `grep -n "enablesMapAppearance" crates/vendor/receiver/src/vehicle_config.rs`;
   `grep -n "changeMapZoomLevel\|uiAppearanceUpdate" crates/vendor/receiver/src/events.rs`.
-- **`knob_support` is wired end to end** (docs/carplay/03_SDK_GROUND_TRUTH.md §8 item 6 already annotates this STALE; confirmed so
-  the index does not re-open it). Verified: `grep -rn "set_knob_advertised" --include="*.rs" crates ccpa`.
+- **`knob_support` is wired end to end** (docs/carplay/03_SDK_GROUND_TRUTH.md §8 item 6 already marks this STALE). Verified: `grep -rn "set_knob_advertised" --include="*.rs" crates ccpa`.
 - **focusTransfer's lever and per-view `/info` flag DID land** — docs/carplay/04_CAPABILITIES_AND_CONFIG.md's "no `focustransfer()`
   lever exists / hard-false" is refuted. Only the SETUP echo is still missing (listed above).
   Verified: `grep -n "focus_transfer" crates/vendor/receiver/src/{info,levers}.rs`.
@@ -1191,10 +1213,10 @@ claim this index exists to remove.
 
 ### False claims found while verifying
 
-Beyond the "found closed" list, three documents assert something the code or our own captures
-contradict. Recorded here, not fixed — this index changes no other document.
+Three documents assert something the code or the project's own captures contradict. Recorded here,
+not fixed: this index changes no other document.
 
-- **docs/carplay/05_METADATA_AND_CONTROLS.md's banner says "the host-side pane defect is still open". It is not a defect at all.**
+- **docs/carplay/05_METADATA_AND_CONTROLS.md's banner says "the host-side pane defect is still open". It is not a defect.**
   `docs/ops/05_AUDITS.md` §1 (four days later) diagnosed the empty Telephony/Power/Device panes as a **stale
   binary**: the session log began before either Release build existed, and a string probe confirmed
   `batteryChargeLevel`, `wirelessCarPlayAvailable` and `battery.100.bolt` were absent from the
@@ -1204,18 +1226,17 @@ contradict. Recorded here, not fixed — this index changes no other document.
   `LogStoreManifest.plist` build-timestamp evidence.
 
 - **docs/carplay/03_SDK_GROUND_TRUTH.md §8.1 — and the `message.rs` comment repeating it verbatim — assert that "iOS can never
-  send `0x5204`" without param 30 sub 8. A recorded (UNVERIFIED — no archived evidence) capture claim says otherwise.**
-  `docs/ops/05_AUDITS.md` §9 records the 2026-07-29 session as delivering `0x5204 LaneGuidanceInformation` ×12 alongside `0x5201` ×574, as the
-  first live confirmation that a subscribe-less `Trigger::RidesOn` feature receives data. The param-30
-  expansion is still genuinely open; the *reason* stated for it is empirically wrong.
-  **corrected 2026-10-19: UNVERIFIED (no archived evidence).** The 2026-07-29 capture that this rests
-  on is not in `docs/ops/captures/` (`rg -c '5204|LaneGuidance' docs/ops/captures` → only the 07-25
-  declaration line; the wired 07-24 log carries `0x5201`/`0x5202` RX but no `0x5204`). The ×12/×574
-  counts are therefore a recorded claim, not a checkable fact. What the tree does support is that
-  `lane_guidance` is declared and rides `route_guidance` (`features.rs:496-499`); `message.rs:750`
-  already carries a "CORRECTED" note and no longer asserts "can never send" as fact.
-  **Superseded 2026-10-19 (live):** the "x12" figure stays UNVERIFIED (no archived evidence), but 0x5204 delivery
-  without param 30 sub 8 was live-observed that day (9 and 16 messages in two bursts; Lanes card populated) — no archived raw capture.
+  send `0x5204`" without param 30 sub 8. Live observation contradicts it.**
+  - `docs/ops/05_AUDITS.md` §9 records the 2026-07-29 session as delivering `0x5204 LaneGuidanceInformation` ×12
+    alongside `0x5201` ×574, as the first live confirmation that a subscribe-less `Trigger::RidesOn` feature
+    receives data. That capture is not in `docs/ops/captures/` (`rg -c '5204|LaneGuidance' docs/ops/captures` →
+    only the 07-25 declaration line; the wired 07-24 log carries `0x5201`/`0x5202` RX but no `0x5204`), so the
+    ×12/×574 counts are a recorded claim, not a checkable fact: UNVERIFIED (no archived evidence) (2026-10-19).
+  - Live 2026-10-19: 0x5204 delivery without param 30 sub 8 was observed (9 and 16 messages in two bursts;
+    Lanes card populated); no archived raw capture.
+  - The tree supports that `lane_guidance` is declared and rides `route_guidance` (`features.rs:496-499`);
+    `message.rs:771` carries a "CORRECTED" note and no longer asserts "can never send" as fact.
+  - The param-30 expansion is still open; the *reason* stated for it is empirically wrong.
   Verified 2026-08-16: `grep -n "0x5204" ../ops/05_AUDITS.md ../carplay/03_SDK_GROUND_TRUTH.md`;
   `grep -n "iOS can never send" crates/vendor/iap2-core/src/message.rs`.
 
@@ -1228,17 +1249,18 @@ contradict. Recorded here, not fixed — this index changes no other document.
   ("only fix direction 3 is unlanded") is off by one: direction 3 landed, direction 2 did not.
   Verified 2026-08-16: the six `Verified open` commands in the sections above.
 
-Two further items are open with a **wrong stated cause**, worth flagging so they are not re-planned as
-the wrong work:
+Two further items are open with a **wrong stated cause** (do not plan work from the stated cause):
 
-- **docs/host/00_MACOS_HOST_APP.md Tier 1 #5 blames the box** ("the box only advertises a single-touch HID descriptor"). The
+- **docs/host/00_MACOS_HOST_APP.md Tier 1 #5 blames the box** ("the box only advertises a single-touch HID descriptor").
+  (superseded: Tier 1 #5 now states that the box side landed and only the host `didMultiTouchTwo` stub is open; only
+  the in-code comment in `AppDelegate.swift` still blames the box.) The
   box ships Apple's two-finger descriptor with a unit test against Apple's fill order; the gap is
   entirely host-side. The same stale claim appears as an in-code comment beside
   `didMultiTouchTwo`. Verified 2026-08-16:
   `grep -n "touchscreen_multi_descriptor\|multi_touch()" crates/vendor/receiver/src/info.rs`.
 - **`crates/vendor/eld-codec/csrc/eld_shim.c`'s opening comment still narrates `AACENC_SBR_MODE` as
-  "left at -1 (auto)"** eighteen lines above the call that pins it to 0. Historical narration of the
-  bug, contradicted by the code below it.
+  "left at -1 (auto)"** eighteen lines above the call that pins it to 0. The comment describes the old
+  bug; the code below contradicts it.
 
 ---
 
@@ -1261,9 +1283,10 @@ Listed with exactly what was tried. None of these can be settled by reading the 
   → one hit, docs/ops/05_AUDITS.md's own line. Contrast V1/V4 and C1/C4, which ARE tagged in-source.
 - **Hardware-observation gaps that no grep can settle.** The ACL-drop outcome (plan_A test 3), the
   remaining app/phone checklist steps (plan_A §5 tests 2–8 and 10), the app-pushed metadata tier
-  ("landed 2026-08-10, NOT yet hardware-validated") *(2026-10-19: landing confirmed — `f3fa61d` 2026-08-10 adds `iap2-core/src/config.rs` with the `metadata.tier` push and `features.rs` arming; hardware validation still UNVERIFIED (no archived evidence))*, and `docs/carplay/06_AV_PIPELINE.md`'s ○-marked audio formats
-  (advertisable, decode not device-confirmed). Tried: nothing beyond reading the documents — settling
-  any of them needs the box and a phone.
+  (landed in `f3fa61d` 2026-08-10, which adds `iap2-core/src/config.rs` with the `metadata.tier` push and
+  `features.rs` arming, confirmed 2026-10-19; hardware validation UNVERIFIED (no archived evidence)), and `docs/carplay/06_AV_PIPELINE.md`'s ○-marked audio formats
+  (advertisable, decode not device-confirmed). Tried: reading the documents only; settling any of them
+  needs the box and a phone.
 - **`docs/carplay/02_SESSION_LIFECYCLE.md` §7 items 2–4 — three open protocol questions.** Whether `disableBluetooth` arrives before
   or after session-start on a real device; the literal bytes CINEMO puts in its first tunnelled
   message; and whether iOS honours a subscribe for an id the *tunnel* Identify declared but the *BT*
@@ -1281,19 +1304,20 @@ Listed with exactly what was tried. None of these can be settled by reading the 
 
 *(Scope, 2026-10-28: unless a line says otherwise, these are CPC200-CCPA results — NXP i.MX6UL, ARMv7.
 The C2Air (Allwinner V821, riscv32) and the Pi / AAOS port are tracked in `boards/c2air-v821b/` and `docs/boards/`. OCBM has
-not been run on the C2Air's new baseline image.)*
+run on the C2Air's new mainline baseline (2026-11-28/29, from an INCOMPLETE bench bundle that must not be
+distributed); the C2Air install and run paths now refuse until a complete riscv32 OCBM
+set exists (`boards/c2air-v821b/README.md`).)*
 
 - **OCBM transport** — `/dev/usb_accessory` bulk (VID `0x1314` PID `0x2d00`, IF0, EP IN `0x81` / OUT
-  `0x01`, 512 MPS, USB 2.0 HS) *(**CORRECTED 2026-08-31** — this said `0x83`/`0x02`, which is what
-  the gadget enumerated on an earlier build. docs/carplay/00_ARCHITECTURE.md §"Endpoint-address correction" is the authority
-  and this line contradicted both it and §GM-AAOS further down THIS file. Do not hard-code either
-  pair: enumerate. Live confirmation, every OCBM session this month: `IF0 bulk IN=0x81 OUT=0x01`.)*, **339 Mbps down / 90 Mbps up** *(**CORRECTED 2026-08-16** — this said
-  "~335 / 222 up"; docs/carplay/00_ARCHITECTURE.md's measured table is the authority, and it explains the asymmetry as an
-  i.MX6UL `acc_read` limit. The 220 Mbps figure elsewhere is a round-trip echo push, not a raw OUT
-  rate)*, non-blocking priority scheduler. Channels
+  `0x01`, 512 MPS, USB 2.0 HS) *(enumerate; do not hard-code either pair: an earlier build enumerated
+  `0x83`/`0x02`. Authority: docs/carplay/00_ARCHITECTURE.md §"Endpoint-address correction" and §GM-AAOS
+  below. Live confirmation, every OCBM session in 2026-08: `IF0 bulk IN=0x81 OUT=0x01`.)*, **339 Mbps
+  down / 90 Mbps up** *(authority: docs/carplay/00_ARCHITECTURE.md's measured table, which attributes the
+  asymmetry to an i.MX6UL `acc_read` limit; the earlier "~335 / 222 up" is wrong. The 220 Mbps figure
+  elsewhere is a round-trip echo push, not a raw OUT rate)*, non-blocking priority scheduler. Channels
   live: CTRL `0x00` (incl. session-control SUBSCRIBE/heartbeat/presence), MFI `0x01` (chip service),
-  CONSOLE `0x02` (root PTY), IP `0x10` (TCP/UDP mux), **FILE** `0x11` (verified binary deploy —
-  `ocbm-host push`, md5-matched), **ETH** `0x12` (raw-frame bridge — diagnostic),
+  CONSOLE `0x02` (root PTY), IP `0x10` (TCP/UDP mux), **FILE** `0x11` (verified file transfer —
+  `ocbm-host push`, md5-matched; not an OCBM install/update path), **ETH** `0x12` (raw-frame bridge — diagnostic),
   **VIDEO/MEDIA_AUDIO** `0x20`/`0x21` (encrypted A/V forward), **ALT_AUDIO** `0x22` (voice sink,
   seam `:9003`), **METADATA** `0x23` (seam `:9004`), **ALT_VIDEO** `0x24` (cluster screen, seam
   `:9005`), **INPUT** `0x30` (HID uplink), **MIC** `0x31` (mic uplink), **MGMT** `0x40` (box
@@ -1303,16 +1327,19 @@ not been run on the C2Air's new baseline image.)*
 - **Root + deploy** — open telnet/SSH over USB-NCM (no password set as shipped; no keys or certificates), UART console (persistent 115200), live
   overlay iteration (on a CCPA: NXP i.MX, ARMv7; there is no FEL and no U-Boot console, and no
   recovery except a kernel-initramfs recovery boot or an SPI programmer, so a brick without one is
-  permanent — see `01_RECOVERY.md`; corrected 2026-11-28: the SPI programmer was listed here as proven, but no
-  programmer restore has been run); plus OCBM `push` for binaries once `ocbmd` is running. **Persistent FHS install**
+  permanent — see `01_RECOVERY.md`; no SPI-programmer restore has been run, so that route is not proven
+  (2026-11-28)); plus OCBM `push` for single files once `ocbmd` is running (a manual
+  development transfer, only with the owner's direct authorization, not an install or update path: a unit
+  with hand-copied parts is INCOMPLETE and must not be distributed). **Persistent FHS install**
   (daemons in `/usr/sbin`, tools in `/usr/bin`, scripts in `/script`) + turnkey boot: a cold boot comes
-  up with a live OCBM link, zero bootstrapping (reboot-proven). **CORRECTED 2026-08-16 — the installer:**
-  the current path is `tools/ncm_base_install.sh` then `tools/ocbm_install.sh --full` (reversible trial
-  before finalize; `--full` also places `btd` and the `radio_detect.sh`/`radio_hal.sh`/
-  `radio_ap_up.sh` seam). `tools/install_fhs.sh` still works but is the older OCBM-era subset —
-  `ocbmd`/`iap2d`/`carplayd`, `iap_role_switch` and boot/supervisor scripts, which it overwrites (it once also placed
-  `rx-connect`, merged into `carplayd` 2026-09-08), no wireless stack and no radio seam.
-  See [`../ops/01_RECOVERY.md`](../ops/01_RECOVERY.md).
+  up with a live OCBM link, zero bootstrapping (reboot-proven). **The installer:** on stock firmware the current path is
+  `tools/ncm_base_install.sh` then `tools/ocbm_install.sh` (reversible trial before finalize); on the baseline image it
+  is `tools/ocbm_overlay.sh`. Both always
+  install the whole OCBM set (`baseline/common/shared/ocbm-set`, `btd` and the `radio_detect.sh`/`radio_hal.sh`/
+  `radio_ap_up.sh` seam included); neither has options that install less. `tools/install_fhs.sh` was a subset
+  installer (`ocbmd`/`iap2d`/`carplayd`, `iap_role_switch` and boot/supervisor scripts — once also `rx-connect`,
+  merged into `carplayd` 2026-09-08 — with no wireless stack and no radio seam) and is removed. A box it built
+  is an incomplete install (predating Rule #1) and not a supported configuration. See [`../ops/01_RECOVERY.md`](../ops/01_RECOVERY.md).
 - **MFi** — a genuine Apple MFi coprocessor drives authentication; the project is MFi-version agnostic.
   On a CCPA it is the 2.0C part at `/dev/i2c-1 @0x11` (DeviceVersion 0x03, 945 B certificate, 128 B
   signature), driven from userspace by five users (`iap2d`, `btd`, the receiver's AirPlay-tunnel handshake,
@@ -1331,8 +1358,9 @@ not been run on the C2Air's new baseline image.)*
   host-side: hundreds of video frames + thousands of audio packets, **0 decrypt failures**.
 - **Session lifecycle** — host-app-driven (SUBSCRIBE → IDLE→projection → ARM; STOP/crash → TEARDOWN →
   holding pattern), hardware-validated across a reboot. Full spec: [`../carplay/02_SESSION_LIFECYCLE.md`](../carplay/02_SESSION_LIFECYCLE.md).
-- **Foundation-hardening pass (2026-07-10)** — a 12-agent code analysis verified our crypto/protocol implementation against Apple's `CarPlaySDK` reference behavior and the published specification (confirmed byte-for-byte correct); the robustness
-  findings it raised were addressed in follow-up work.
+- **Foundation-hardening pass (2026-07-10)** — a 12-agent code analysis checked the crypto/protocol
+  implementation against Apple's `CarPlaySDK` reference behavior and the published specification:
+  byte-for-byte correct. Its robustness findings were addressed in follow-up work.
 - **CH_ETH bridge** proved the iPhone's live link-local (mDNS/NDP) traverses OCBM to the Mac — kept as
   a diagnostic (not the A/V path in the committed model).
 - **Receiver** — `ncm_carplayd/receiver_core` reached a sustained genuine CarPlay session (iOS 27),
@@ -1350,25 +1378,25 @@ not been run on the C2Air's new baseline image.)*
 4. ~~**Session key + encrypted A/V over OCBM.**~~ **DONE.** The box forwards the encrypted media
    untouched + hands the per-stream key over `CH_VIDEO`/`CH_MEDIA_AUDIO`; a Rust debug receiver
    (`ocbm-host avdec`) decrypted host-side (video + audio, 0 failures).
-9. ~~**Session lifecycle & host-presence management.**~~ **DONE.** (**NOTE 2026-08-16** — this item and
-   "Metadata" below are both numbered `9.` in the original list; the duplicate is left as written. Where
-   the banner above says "item 9" it means **Metadata**.) Host-app-driven: SUBSCRIBE (CH_CTRL)
+9. ~~**Session lifecycle & host-presence management.**~~ **DONE.** (Note: this item and "Metadata"
+   below are both numbered `9.` in the original list; the duplicate is left as written. "Item 9" in the
+   banner above means **Metadata**.) Host-app-driven: SUBSCRIBE (CH_CTRL)
    → IDLE→projection (`projection_up.sh`) → ARM (`session_supervisor.sh` starts carplayd);
    STOP/crash → TEARDOWN → holding pattern (iap2d stays up). Live-UI = backpressure, not drop (per-stream queues,
    gated seam reads; see docs/carplay/02_SESSION_LIFECYCLE.md); ocbmd tracks presence via `/tmp/host_present`. Hardware-validated across a reboot.
    Full spec: [`../carplay/02_SESSION_LIFECYCLE.md`](../carplay/02_SESSION_LIFECYCLE.md).
 
 **Roadmap items 1–10 below are all complete** (5/9/10 hardware-validated; item 8 wired 2026-08-08 and
-wireless 2026-08-10). They are kept because the per-item notes record how each was validated; what is
-still open is §4 of this file, not this list.
+wireless 2026-08-10). Kept as the record of how each was validated; open work is §4 of this file, not
+this list.
 
 5. **Host app (THE critical path).** ✅ DONE 2026-08-01 (built + hardware-validated). Rebuild from `carlink_macOS` / `ncm_carplayd/macos` carplay-app:
    claim `1314:2d00`, SUBSCRIBE over CH_CTRL, decrypt with the handed-over key, **decode HEVC + render
    pixels** (VideoToolbox), play audio, and **send touch input back** (the input uplink — CH_INPUT,
-   ✅ wired: `CarPlayView` touch → `OCBMClient.sendTouch` → CH_INPUT; ~~not yet exercised~~, corrected
-   2026-08-01 — box-side touch/media HID arrival confirmed 2026-07-12). This replaces the
+   ✅ wired: `CarPlayView` touch → `OCBMClient.sendTouch` → CH_INPUT; box-side touch/media HID arrival
+   confirmed 2026-07-12). This replaces the
    debug receiver and closes the loop to a usable head unit.
-6. **Nav voice / mic.** ✅ **DONE — corrected 2026-08-10 (this line was stale).** Nav voice DOES have
+6. **Nav voice / mic.** ✅ **DONE (marked 2026-08-10).** Nav voice has
    its channel: `forward.rs` tags every AU on `:9003` (`[rate:u32 BE][ch:u16 BE][atype:u8][len:u32 BE][AU]`) and
    `crates/vendor/receiver/src/session.rs` routes **by `audioType`, not stream type** — media → media
    sink (:9002), everything else (telephony/speechRecognition/alert/default) → the voice sink (:9003)
@@ -1376,73 +1404,70 @@ still open is §4 of this file, not this list.
    uplink exists too: host `MicCapture.swift` → OCBM → carplayd's `MIC_INGEST_ADDR 127.0.0.1:9112`.
    **Owner-confirmed on hardware 2026-08-10: nav prompts audible, Siri invocable and spoken to, phone
    calls working BOTH ways.**
-   ~~Nav voice on `:9003` has no OCBM channel yet; plus the mic uplink for Siri.~~
    **Enhanced Siri remains open.** The C2Air experiment was rolled back
    after the phone did not open AuxIn (107). The active standard Siri path
    uses MainAudio. Production Enhanced Siri still needs continuous mic
    processing, ECNR, audio history, and wake-word and voice-activity
    detection.
-7. **YAML config consumption.** ✅ **DONE — marked 2026-08-10** (it was already shipped; this line
-   simply never got its marker, which made the doc contradict its own "items 1-10 complete" note).
+7. **YAML config consumption.** ✅ **DONE — marked 2026-08-10** (shipped earlier; the marker was missing).
    App-side truth (`VehicleConfig.swift` + `SettingsWindow`), pushed subset consumed by
    `vehicle_config.rs` and applied per control connection by `carplayd::load_device_config` — runtime
    feature flip, no recompile; `base_device_config()` is the app-less fallback template.
 8. **Move SETUP app-side.** ✅ DONE 2026-08-08 (wired, hardware-validated; the
    `accessoryConfig.appDrivenSetup` toggle default was flipped **ON** 2026-08-09) — commits `84d2b80` (P0 RTT harness + P1 box CH_RTSP relay
    + transparency proof), `692cc80` (P2 Rust-harness authoring + live oracle), `89c457b` (P3 Swift
-   port). (**CORRECTED 2026-08-16:** the three hashes previously printed here — `c5af75f`, `b09aee7`,
-   `3d56e28` — exist in no ref.) The host app
+   port). (The hashes `c5af75f`, `b09aee7`, `3d56e28` printed here before 2026-08-16 exist in no ref.)
+   The host app
    drives the post-pairing SETUP/RECORD negotiation over the OCBM `CH_RTSP` relay; the box's local
    response is the always-available fallback. Latency gate PASSED (docs/carplay/02_SESSION_LIFECYCLE.md: p99 2.36 ms under A/V load,
    ~21× inside the 50 ms bar). Go/no-go recorded in **docs/carplay/02_SESSION_LIFECYCLE.md**. Box-driven SETUP (`receiver::session`)
    is now the selectable fallback — app-driven SETUP is the default on BOTH transports (wired flipped
-   ON 2026-08-09, wireless 2026-08-10 by owner directive; the docs/carplay/04_CAPABILITIES_AND_CONFIG.md earned-fallback pattern done
-   right). The selection gate is `appsetup() && seam_up()` — the `!wireless` term is gone. The
+   ON 2026-08-09, wireless 2026-08-10 by owner directive; the docs/carplay/04_CAPABILITIES_AND_CONFIG.md
+   earned-fallback pattern). The selection gate is `appsetup() && seam_up()` — the `!wireless` term is gone. The
    wireless flip required a phase-1 feature-token union (the host preserves the box-only
-   `iAPChannel`/`sessionManagement`); see docs/carplay/04_CAPABILITIES_AND_CONFIG.md for why stripping `iAPChannel` would have killed
-   the iAP2 tunnel. **Remaining follow-up:** migrate those two tokens to per-transport app config
+   `iAPChannel`/`sessionManagement`); stripping `iAPChannel` would have killed the iAP2 tunnel
+   (docs/carplay/04_CAPABILITIES_AND_CONFIG.md). **Remaining follow-up:** migrate those two tokens to per-transport app config
    (workstream C/D debt, recorded in docs/carplay/04_CAPABILITIES_AND_CONFIG.md).
    Current pick-up: the "Open items" section of this file. This
    realizes the future-proofing target of README §7 (SDK-evolving SETUP logic app-side).
-9. **Metadata** (NowPlaying / Nav) — ✅ DONE (surfaced via `features.rs`-generated params 6/7 + subscribes; see docs/carplay/05_METADATA_AND_CONTROLS.md). ~~not yet surfaced; likely needs a subscribe/command or a channel `AvSession` doesn't currently expose.~~
+9. **Metadata** (NowPlaying / Nav) — ✅ DONE (surfaced via `features.rs`-generated params 6/7 + subscribes; see docs/carplay/05_METADATA_AND_CONTROLS.md).
 10. **Wireless CarPlay** (BT-RFCOMM iAP2 + WiFi SoftAP + credential handover). ✅ DONE for transport,
-    pairing and A/V (see docs/carplay/05_METADATA_AND_CONTROLS.md). ~~**⚠️ The METADATA plane regressed 2026-07-31 → 2026-08-10** (a
-    scid guard rejected the type-130 DataStream SETUP; tunnel stuck at `Init`, zero NowPlaying). Fix
-    landed 2026-08-10, **not yet hardware-validated** — do not re-mark this line fully DONE until a
-    soak shows `0x5001` records arriving.~~ **RESOLVED — the validation gate this line set was met on
-    2026-08-11**: Identify accepted, `decryptFail=0`, NowPlaying and route/lane guidance arriving
-    (README §Status, 2026-08-11). *(corrected 2026-10-19: the fix is commit `9a5e38e` (2026-08-10,
-    "stop refusing iOS's type-130 DataStream SETUP"), now `crates/vendor/receiver/src/session.rs:902`
-    `if scid == 0 && matches!(ty, 100..=102 | 110 | 111)` — exists, `git cat-file -t` → commit. The
-    "validated 2026-08-11" half is UNVERIFIED (no archived evidence): the former top-level `README.md` Status (`git show a6d176c:README.md`) carries no
-    2026-08-11 date or `decryptFail` figure (only the undated "metadata (NowPlaying, route and lane
-    guidance, call state)" line), and no capture after 2026-08-10 is archived. The guard's introducing
-    commit `5ce9d1c` resolves in no ref — it was squashed into `f88989d`.)* Regression evidence retained:
-    `docs/ops/captures/2026-08-10_REGRESSION_datastream130_scid_rejected.txt`.
-    ~~Rootfs radio scripts exist; handshake documented in `CPC200-CCPA_resources`. Later phase.~~
+    pairing and A/V (see docs/carplay/05_METADATA_AND_CONTROLS.md).
+    - **Metadata-plane regression 2026-07-31 → 2026-08-10, RESOLVED:** a scid guard rejected the type-130
+      DataStream SETUP (tunnel stuck at `Init`, zero NowPlaying). Fix: commit `9a5e38e` (2026-08-10, "stop
+      refusing iOS's type-130 DataStream SETUP"), now `crates/vendor/receiver/src/session.rs:928`
+      `if scid == 0 && matches!(ty, 100..=102 | 110 | 111)` (`git cat-file -t` → commit). The guard's
+      introducing commit `5ce9d1c` resolves in no ref; it was squashed into `f88989d`.
+    - **Validation gate** (a soak showing `0x5001` records arriving): recorded as met 2026-08-11 (Identify
+      accepted, `decryptFail=0`, NowPlaying and route/lane guidance arriving; README §Status, 2026-08-11).
+      UNVERIFIED (no archived evidence) (2026-10-19): the former top-level `README.md` Status
+      (`git show a6d176c:README.md`) carries no 2026-08-11 date or `decryptFail` figure (only the undated
+      "metadata (NowPlaying, route and lane guidance, call state)" line), and no capture after 2026-08-10 is
+      archived.
+    - Regression evidence retained: `docs/ops/captures/2026-08-10_REGRESSION_datastream130_scid_rejected.txt`.
 
 ### Open design items
 
-- ~~OCBM media framing: how encrypted stream payloads + the key handoff are carried.~~ **RESOLVED** —
-  per-stream channels each carry a key handoff then raw encrypted frames; validated 0-failure host-side
+- **OCBM media framing (how encrypted stream payloads + the key handoff are carried) — RESOLVED.**
+  Per-stream channels each carry a key handoff then raw encrypted frames; validated 0-failure host-side
   decrypt. (The video lanes additionally carry `SEAM_MAGIC` + a `u64 LE seq`, and the key is re-handed on
   every seam reconnect — see docs/ocbm/00_PROTOCOL.md §"Media transport" for the byte-exact framing.)
-  ~~Still open: minimal RTSP framing the box relays vs the app parses (the SETUP box↔app boundary, incl.
-  media-port coordination), once SETUP moves app-side (step 8).~~ **RESOLVED 2026-08-16 for the framing
-  half** — it shipped with step 8: `CH_RTSP 0x0041` carrying the v1 `RS_OPEN`/`RS_REQ`/`RS_RESP`/
+  **RTSP framing the box relays vs the app parses (the SETUP box↔app boundary) — RESOLVED 2026-08-16 for
+  the framing half**; it shipped with step 8: `CH_RTSP 0x0041` carrying the v1 `RS_OPEN`/`RS_REQ`/`RS_RESP`/
   `RS_CLOSE`/`RS_ERR` sub-frames (`crates/ocbm-proto/src/lib.rs`, constants authoritative in
   `receiver::relay`; wire spec in docs/ocbm/00_PROTOCOL.md §"RTSP channel (`0x0041`)"). **Still open: media-port
   coordination only** — the box pre-binds and its local response doubles as the oracle, so the app
   cannot yet choose the media ports (docs/ocbm/00_PROTOCOL.md §"RTSP channel" / §"Media transport").
-- ~~`receiver_core` footprint on the 6 MB rootfs (crypto crates; run-from-tmp; size-opt/UPX) — measure
-  the armv7-musl build (see [`../ops/00_BUILD_AND_DEPLOY.md`](../ops/00_BUILD_AND_DEPLOY.md)).~~ **RESOLVED** — measured
+- **`receiver_core` footprint on the 6 MB rootfs (crypto crates; run-from-tmp; size-opt/UPX) — RESOLVED.**
+  Measured
   2026-07-10 and re-measured 2026-08-16: the pairing/session path cross-compiles clean, and the whole
   shipped set is ≈**3.8 MiB unpacked** at that date (`carplayd` ~1.71 MiB, `rx-connect` ~574 KiB — since merged into `carplayd` — `iap2d` ~551 KiB,
-  `btd` ~537 KiB, `ocbmd` ~443 KiB), roughly half that UPX-3.96-packed — comfortably inside
-  the ~6 MB free, and run-from-`/tmp` was never needed. Numbers and method:
+  `btd` ~537 KiB, `ocbmd` ~443 KiB; the set today, `baseline/common/shared/ocbm-set`, also carries `aa-bridge`,
+  `airplayd` and the scripts, which this measurement did not include), roughly half that UPX-3.96-packed, inside the ~6 MB
+  free; run-from-`/tmp` was never needed. Numbers and method:
   [`../ops/00_BUILD_AND_DEPLOY.md`](../ops/00_BUILD_AND_DEPLOY.md).
-- ~~**SETUP relay latency** — driving SETUP app-side relays the control connection box↔app over USB;
-  measure it doesn't destabilize the timing-sensitive pair/SETUP/RECORD phase.~~ **RESOLVED 2026-08-08
+- **SETUP relay latency (app-side SETUP relays the control connection box↔app over USB; must not
+  destabilize the timing-sensitive pair/SETUP/RECORD phase) — RESOLVED 2026-08-08
   (docs/carplay/02_SESSION_LIFECYCLE.md): PASS** — p99 2.36 ms under real A/V load (upper-bound path), ~21× inside the 50 ms gate,
   zero timeouts/cap-clears. Go/no-go in docs/carplay/02_SESSION_LIFECYCLE.md.
 
@@ -1458,7 +1483,14 @@ still open is §4 of this file, not this list.
   vehicle-centric Settings redesign (T1, raised 2026-09-04 — today the Configuration tab is a
   CarPlay-shaped list and every Android Auto setting is an `AA_*` environment lever); Android Auto
   metadata services (T2); wideband HFP (T3).
-- **GM AAOS USB permission prompt — CORRECTED 2026-10-08: the squat below is superseded.** The owner found the squat never removed the prompt (2026-09-10) and gm_ccpa reverted to `zeno.gmccpa` (2026-09-08). Current route: an adb-written persistent grant (bench-verified 2026-10-07), see `docs/host/01_ANDROID_AND_AAOS.md`. The paragraph below is the 2026-08-17 record, kept as history, and its "Landed in the gm_ccpa receiver" sentence is no longer true. Original: **"SOLVED and DEVICE-TESTED (2026-08-17)."** The reappearing permission
+- **GM AAOS USB permission prompt — current route: an adb-written persistent grant** (bench-verified
+  2026-10-07; `docs/host/01_ANDROID_AND_AAOS.md`). The package squat described below is superseded
+  (2026-10-08): it never removed the prompt (owner, 2026-09-10), and gm_ccpa used `zeno.gmccpa`
+  from 2026-09-08 to 2026-10-15. Since 2026-10-15 (owner request) its x86_64 head-unit build installs as
+  `android.car.usb.handler` again (classes stay `zeno.gmccpa.*`; the fixed-handler component is an activity-alias onto
+  `UsbAttachActivity`; the persistent adb grant is still the permission route); only the arm64 emulator bench build
+  installs as `zeno.gmccpa`. The rest of this item is the 2026-08-17 record, kept as history; its "Landed in the
+  gm_ccpa receiver" sentence is no longer true. Original: **"SOLVED and DEVICE-TESTED (2026-08-17)."** The reappearing permission
   dialog on GM AAOS (`gminfo37`) is a head-unit bug — `framework-res`'s
   `config_UsbDeviceConnectionHandling_component` points at the stripped `android.car.usb.handler`, so
   the third-party implicit-grant path dead-ends (native CarPlay/AA/storage are unaffected; they route
@@ -1477,25 +1509,25 @@ still open is §4 of this file, not this list.
 
 ### Android host app (`host/CarlinkAndroid`) — 2026-09-18 session
 
-The box is STATIC this session — nothing below is a box or protocol change, only Android client
-capability. `:app:assembleDebug :app:testDebugUnitTest :app:detekt :app:ktlintCheck` PASS and
+No box or protocol change in this session; Android client capability only. `:app:assembleDebug :app:testDebugUnitTest :app:detekt :app:ktlintCheck` PASS and
 `python3 tools/proto_check.py` OK gate this batch; see `docs/ops/06_CORRECTIONS_LEDGER.md` for the
 per-claim corrections this session produced and retracted.
 
 CLOSED or materially advanced (test-green; **NOT hardware-verified** unless stated):
 - **`SEAM_PKT_PLAIN` (0x03) and mSBC decode landed for the Android Auto telephony lane.**
   `Msbc.kt` / `MsbcFramer.kt` (ported from macOS `MSBCCodec.swift`/`MSBCFramer.swift`) decode the
-  marker, and mSBC uplink encode honours the `CT_UPLINK` codec byte. Scope correction (see ledger):
+  marker, and mSBC uplink encode honours the `CT_UPLINK` codec byte. Scope (see ledger):
   `mic_seam_serve` in `crates/vendor/wireless/src/sco_audio.rs` gates `:9112`/`:9003`→`CH_ALT_AUDIO` to
-  `ProjectionOwner::WirelessAa`/`WiredAa` only — this lane never carries CarPlay call audio, so this
-  work does **not** serve the CarPlay path this repo is otherwise scoped to; it is Android-Auto-only
-  client capability. Test-green only — no on-vehicle HFP/mSBC call has exercised it yet.
+  `ProjectionOwner::WirelessAa`/`WiredAa` only. This lane never carries CarPlay call audio; the work is
+  Android-Auto-only client capability. Test-green only; no on-vehicle HFP/mSBC call has exercised it.
 - `CT_PROJ_MODE` and `CT_BOX_HEALTH` no longer fall into the client's unknown-type log branch —
   both are parsed and surfaced now.
 - `CMD_VIEW_AREA = 0x11` is now defined in the Kotlin client, closing one of two `proto_check`
   Kotlin gaps (verified: `python3 tools/proto_check.py` — CarlinkAndroid's only remaining gap is a
-  local `F_BOTH = 0x03`, absent from `ocbm-proto`, shared with `gm_ccpa`). **The mid-session
-  `CMD_VIEW_AREA` PUSH is still NOT wired** — do not read the constant landing as the feature landing.
+  local `F_BOTH = 0x03`, absent from `ocbm-proto`, shared with `gm_ccpa`; superseded: `proto_check` now reports 12
+  non-core CarlinkAndroid gaps, `F_BOTH` plus the host-ELD, `AIRPLAY_*` and `CAP_MFI_TEST_SIGNER` constants, see
+  docs/ocbm/00_PROTOCOL.md "Client currency"). **The mid-session
+  `CMD_VIEW_AREA` PUSH is still NOT wired**; only the constant exists.
 - Cutout/safe-area geometry now reaches the wire, computed relative to the display CONTENT area
   rather than the app window (`app/.../ocbm/VehicleConfigYaml.kt`) — see the content-area correction
   in the ledger for why the window measurement was wrong.
@@ -1508,8 +1540,8 @@ CLOSED or materially advanced (test-green; **NOT hardware-verified** unless stat
 
 STILL OPEN (re-checked, not newly found this session — carried forward): the host-side `mgmtLock`
 gap; `CH_MGMT` typed surface (`MgmtInfo`) and `CH_FILE` `FILE_PULL` for config readback; `META_CMD`
-only partly consumed; the FGS microphone-type issue; ~~wireless pairing — the Android client receives
-`CT_PAIRING_CODE` but never answers with `CT_PAIR_CONFIRM`~~ **CLOSED app-side 2026-09-25:**
+only partly consumed; the FGS microphone-type issue. Wireless pairing (the Android client received
+`CT_PAIRING_CODE` but never answered with `CT_PAIR_CONFIRM`) is **CLOSED app-side 2026-09-25:**
 `OcbmClient.sendPairConfirm` + a Pair / Cancel prompt on the main screen (bytes pinned by
 `OcbmClientTest`; not yet exercised against a real wireless pairing).
 
@@ -1536,18 +1568,20 @@ NEW open items:
 
 ### Contingencies (future — if/when measurements demand it)
 
-- **Adapter-driven SETUP — ALREADY THE SHIPPED FALLBACK, not a future contingency** (corrected
-  2026-08-10; it also cited the wrong step — app-driven SETUP is step **8**, step 6 is nav voice/mic).
-  When `appsetup() && seam_up()` is false the box drives SETUP locally from the app-pushed config
-  (the `else` arm of the `levers::appsetup() && receiver::relay::seam_up()` gate in
-  `box/carplayd/src/main.rs` — grep the condition, not a line number; that file moves often);
-  pushing `appDrivenSetup: false` forces it (corrected 2026-10-19: this said `CARPLAY_APP_SETUP=0`
-  forces it; that env is no-config-only since D2 and no longer beats a pushed config). Historical note: if app-driven SETUP (step 8) had added too much
-  latency and risk session stability, fall back to having the **adapter drive the SETUP negotiation
-  locally from the on-box YAML** (the config pushed down). The fallback stays bounded to rendering the
-  app-pushed config — adapter-owned SETUP capability does not grow (docs/carplay/04_CAPABILITIES_AND_CONFIG.md directive 4). Keeps the negotiation next to the iPhone (no relay latency) at the cost of
-  some future-proofing (the adapter would then carry SETUP logic that evolves with SDK versions). Only
-  consider if the SETUP-relay-latency measurement above shows a real problem. See `README.md` §7.
+- **Adapter-driven SETUP — ALREADY THE SHIPPED FALLBACK, not a future contingency.** App-driven SETUP is
+  step **8**; step 6 is nav voice/mic.
+  - When `appsetup() && seam_up()` is false the box drives SETUP locally from the app-pushed config
+    (the `else` arm of the `levers::appsetup() && receiver::relay::seam_up()` gate in
+    `box/carplayd/src/main.rs`; grep the condition, not a line number, as that file moves often).
+  - Pushing `appDrivenSetup: false` forces it. `CARPLAY_APP_SETUP=0` is no-config-only since D2 and no
+    longer beats a pushed config.
+  - The fallback stays bounded to rendering the app-pushed config; adapter-owned SETUP capability does not
+    grow (docs/carplay/04_CAPABILITIES_AND_CONFIG.md directive 4). It keeps the negotiation next to the
+    iPhone (no relay latency) at the cost of some future-proofing (the adapter carries SETUP logic that
+    evolves with SDK versions).
+  - Original contingency: if app-driven SETUP (step 8) added too much latency and risked session
+    stability, have the **adapter drive the SETUP negotiation locally from the on-box YAML** (the config
+    pushed down); only if the SETUP-relay-latency measurement above showed a real problem. See `README.md` §7.
 - **Decode-on-adapter fallback** (deep contingency): the box could decode/re-emit typed A/V (the
   original CCPA model) — retained only as a last resort; the i.MX6UL has no VPU, so video is forwarded
   either way and this buys little.
@@ -1572,12 +1606,11 @@ holds in both.
    propagating `setupScreenStreams:8536` -> `setupStreams:8957` -> `activateInternal:9987` ->
    `Activate_block_invoke_2:10117`. Isolated to one pixel: `356x400@240,760` renders,
    `357x400@240,760` tears down; `601x400@240,760` (odd w, far above any floor) tears down;
-   `600x400@240,761` (odd origin Y only) tears down. Cause is almost certainly HEVC 4:2:0 chroma
-   subsampling. **This retroactively explains every `-16720` in the project's history** — the old
-   `1416x842@492,59` and `1600x842@800,59` failures both carry an odd origin Y and nothing else was
-   ever wrong with them. Prior explanations (size floor, "must touch a vertical edge",
+   `600x400@240,761` (odd origin Y only) tears down. Cause (almost certainly): HEVC 4:2:0 chroma
+   subsampling. **This explains every earlier `-16720` in the project:** the old
+   `1416x842@492,59` and `1600x842@800,59` failures both carry an odd origin Y and nothing else wrong. Prior explanations (size floor, "must touch a vertical edge",
    `focusTransfer`, `cornerMasks`) are all REFUTED; see docs/carplay/06_AV_PIPELINE.md.
-   **SCOPE, narrowed 2026-09-07 (wired, 4K panel): parity binds what we DECLARE, not what iOS puts
+   **SCOPE, narrowed 2026-09-07 (wired, 4K panel): parity binds what the accessory DECLARES, not what iOS puts
    back on the wire.** iOS's own transition animation streams odd rects freely — 275 of 292 geometry
    records in one round trip carried an odd origin or extent (`3826x2152@7,4`, `3834x2158@3,1`) with
    no teardown — and a SETTLED rect can be odd too (see "What the wired arm added" below). Do not
@@ -1587,11 +1620,10 @@ holds in both.
    Android Auto, orientation chosen by the area's own aspect. This OVERRIDES what iOS tolerates.
 4. **No origin constraint** beyond parity + containment. No evenness-of-position rule beyond (1), no
    edge-contact requirement (a floating portrait area touching no edge renders). **Re-proven
-   2026-09-07 on a 3840x2160 panel over WIRED CarPlay, which is where the free origin was previously
-   only assumed**: `1280x720@200,180` (off-centre upper-left), `800x480@3040,1680` (flush into the
+   2026-09-07 on a 3840x2160 panel over WIRED CarPlay (previously only assumed there)**: `1280x720@200,180` (off-centre upper-left), `800x480@3040,1680` (flush into the
    bottom-right corner, `x+w`/`y+h` exactly equal to the panel) and `2560x1440@640,360` each
    transitioned and settled at exactly the armed rect, no refusals, no teardowns. Diagonal offsets
-   are not a special case — the rule really is: even, contained, at or above the floor, anywhere.
+   are not a special case. Rule: even, contained, at or above the floor, anywhere.
 5. `cornerMasks` and `viewAreaSupportsFocusTransfer` are both **orthogonal** to acceptance.
 
 **iOS's own tolerance, for protocol understanding only — NOT the shipping rule.** Measured floors on
@@ -1609,7 +1641,7 @@ display resolution." Black area, session SURVIVES.
 
 Same box, same iPhone, but the phone is plugged into the BOX — so there is no phone-side log at all
 (docs/ops/02_TESTING.md). Every verdict below came from the app's control socket, the app log and the
-pixels. The matrix now runs unattended end to end, with no human in the actuation path:
+pixels. The matrix runs unattended end to end:
 
 - **The resize button is the pill at the TOP of the CarPlay Dock rail** — two arrows pointing inward,
   above the clock, not among the app icons. Pressing it from the socket works:
@@ -1632,44 +1664,45 @@ pixels. The matrix now runs unattended end to end, with no human in the actuatio
   `LOCKOUT_VIEW_AREA_TOO_SMALL_MESSAGE` ("CarPlay does not support this display resolution") and the
   session survives, exactly as the two-failure-classes rule predicts. But the wireless measurements
   above found areas as small as `350x400` RENDERING on a **1080x1920** panel — the same panel at half
-  the linear size. So the same rect can render on one panel and lock out on a bigger one, and
-  `480x800` — our own declared portrait product floor — is NOT safe on a 4K portrait panel. On
+  the linear size. The same rect can render on one panel and lock out on a bigger one, and
+  `480x800`, the declared portrait product floor, is NOT safe on a 4K portrait panel. On
   2160x3840 the floor lies between `480x800` (lockout) and `720x1280` (renders, mean luma 76.6);
   it has not been bisected. This does NOT resurrect the refuted `385 * 0.65 * scale` formula — that
-  mispredicted specific rects and stays refuted — but it does mean any floor quoted without its
+  mispredicted specific rects and stays refuted — but a floor quoted without its
   panel is meaningless. Bisect before treating 800x480/480x800 as universally shippable.
 - **A LOCKOUT is not a black area — do not detect it by luminance.** The banner card is sized to
   FILL the view area, so the armed rect reads mean luma 40.0 / darkFrac 0.01 (content!), while the
   panel *around* it is 95% dark. `tools/va_wired_sweep.sh`'s first thresholds (`BLACK_MEAN=12`,
-  `BLACK_DARK=0.85`) therefore scored a textbook lockout as ACCEPTED, and only an eye check caught
+  `BLACK_DARK=0.85`) therefore scored a lockout as ACCEPTED; an eye check caught
   it. The usable discriminator is CHROMA, not brightness: a real CarPlay UI is full of coloured app
   icons, the lockout card is flat achromatic grey with white text.
-- **`animationDurationMillis` is honoured literally.** Against the hardcoded 3000 we send, measured
+- **`animationDurationMillis` is honoured literally.** Against the hardcoded 3000 the box sends, measured
   **2.978 s** (shrink) and **2.988 s** (grow) at ~48 geometry records/s. It is a real duration, not a
-  hint. Its LIMITS are unmeasured — see "Known-open" below.
+  hint. Its LIMITS are unmeasured — see "Known-open" below. (superseded: the box sends the pushed
+  `view_area_anim_ms`, default 3000, clamped 1000–10000; the limits were measured in item 6 below, CLOSED
+  2026-09-09: no iOS floor or cap, 10 ms to 10000 ms honoured literally.)
 
 ### Tooling left behind
 
 - `tools/va_limit_probe.sh SPEC LABEL [cornermasks] [focustransfer]` — arms a view-area spec,
   captures the PHONE's log across the attempt, classifies ACCEPTED / DEGRADED / REJECTED /
-  REFUSED-LOCALLY. Requires WIRELESS CarPlay (the iPhone's USB must be free). *(Corrected
-  2026-10-19: it used to push `:initial` specs to the box lever `/tmp/carplay_viewarea2`, so the
-  session STARTED in the area. That lever is no-config-only since D3 and ignored while the app it
-  relaunches is connected, so the probe now arms through the app door (`viewarea arm` + `save`) and
-  enters the area with `viewarea request 1` once the session is up — still unattended. It refuses
-  `:initial` specs, and rects the app's `ViewArea2Rule` rejects — including everything below the
-  800x480 / 480x800 product floor — now score REFUSED LOCALLY: sub-floor limit probing is
-  app-less-only and this probe cannot do it. Not re-run on hardware since the migration.)*
-  *(Tightened 2026-10-19, review: ACCEPTED now requires the `viewarea request 1` reply to be
-  `{"ok":true}`, the observed rect (`get viewarea`, within `RECT_TOL`) to reach the armed rect after
-  the geometry has settled from iOS's own session-start resize, no box `host viewArea index=1
-  REFUSED`, and no teardown for 10 s; otherwise INCONCLUSIVE. Early exits clean up the app it
-  launched and the phone-log capture.)*
+  REFUSED-LOCALLY. Requires WIRELESS CarPlay (the iPhone's USB must be free).
+  - Since 2026-10-19 it arms through the app door (`viewarea arm` + `save`) and enters the area with
+    `viewarea request 1` once the session is up (unattended). It previously pushed `:initial` specs to
+    the box lever `/tmp/carplay_viewarea2` so the session STARTED in the area; that lever is
+    no-config-only since D3 and ignored while the app it relaunches is connected.
+  - It refuses `:initial` specs. Rects the app's `ViewArea2Rule` rejects (including everything below the
+    800x480 / 480x800 product floor) score REFUSED LOCALLY: sub-floor limit probing is app-less-only and
+    this probe cannot do it. Not re-run on hardware since the migration.
+  - ACCEPTED requires (tightened 2026-10-19, review): the `viewarea request 1` reply is `{"ok":true}`,
+    the observed rect (`get viewarea`, within `RECT_TOL`) reaches the armed rect after the geometry has
+    settled from iOS's own session-start resize, no box `host viewArea index=1 REFUSED`, and no teardown
+    for 10 s; otherwise INCONCLUSIVE. Early exits clean up the app it launched and the phone-log capture.
 - `tools/va_limit_sweep.sh` — drives panel AND area together, floor-to-4K, both orientations
   (calls the repo `va_limit_probe.sh`, no `:initial`, since 2026-10-19).
 - Two traps already fixed in these, do not reintroduce: the capture must NOT be `-pn carplayd`
   (the lockout is logged by CarPlay's UI process, not carplayd), and the app-restart dwell must be
-  **12s** — the supervisor's wireless teardown SIGTERM lands ~6s late and will kill the bring-up
+  **12s** — the supervisor's wireless teardown SIGTERM lands ~6s late and kills the bring-up
   that follows it.
 - **2026-09-07, WIRED arm:** `tools/va_wired_sweep.sh` — same matrix and even-centring arithmetic,
   but no phone capture exists in a wired session, so it verdicts from the control socket
@@ -1682,11 +1715,11 @@ pixels. The matrix now runs unattended end to end, with no human in the actuatio
   no longer needed** (`tap 133 179` in area 0; the button moves WITH the area, so it is never a
   constant — `viewarea request` replaced it). **The LOCKOUT thresholds are still WRONG — see
   Known-open 7.**
-- **Three harness defects the first runs exposed, all the same shape — a case that LOOKS measured
-  and is not. Do not reintroduce any of them:**
+- **Three harness defects from the first runs; each makes a case LOOK measured when it is not. Do not
+  reintroduce any of them:**
   1. **Triggering before the geometry settles.** iOS runs its own view-area round trip at session
      start, so a trigger fired in the same second the session comes up lands inside that animation
-     and is swallowed; the BEFORE frame is a picture of a rect nobody asked for. `settle_geometry`
+     and is swallowed; the BEFORE frame shows an unrequested rect. `settle_geometry`
      waits for the `changes` counter to hold still.
   2. **Reading `[backfill]` as this session's evidence.** The app replays box log history on
      connect, tagged `[backfill]`. A backfilled `host viewArea index=1 REFUSED` from the PREVIOUS
@@ -1694,7 +1727,7 @@ pixels. The matrix now runs unattended end to end, with no human in the actuatio
   3. **Trusting a panel the app silently clamped** — the `PanelRule` bug below. The sweep now
      compares `armed.panel` against what the case asked for and fails it REFUSED-LOCALLY with
      "measures nothing" rather than measuring a rewritten panel.
-- **The `PanelRule` bug this cost, fixed 2026-09-07.** The app's panel envelope was per-axis
+- **The `PanelRule` bug, fixed 2026-09-07.** The app's panel envelope was per-axis
   (`VehicleConfigModel.minHeight/maxHeight` 480–2160), so `set height 3840` was silently clamped to
   2160 on `save`, every portrait area failed containment against a 2160-tall panel, the emitter
   dropped `viewAreas[1]`, and the box declared one area — while the landscape half passed 5/5 and
@@ -1729,16 +1762,16 @@ Plus four off-centre landscape cases proving the free origin at 4K (see rule 4):
 new. The only failure is the portrait floor case, and it is a real device result, not a harness or
 config fault — see the panel-scaling finding above and Known-open 8.
 
-The WIRELESS matrix (`tools/va_limit_sweep.sh`) is still one case deep. Nothing here contradicts it —
-wired and wireless differ only in carrier — but if a wireless-specific view-area difference is ever
-suspected, that is the run to complete.
+The WIRELESS matrix (`tools/va_limit_sweep.sh`) is still one case deep. Nothing here contradicts it
+(wired and wireless differ only in carrier). Complete it if a wireless-specific view-area difference is
+suspected.
 
 ### Known-open, in priority order
 
 1. **DONE — `ViewArea2Rule` corrected and verified.** Carries the owner product floor
    (800x480 landscape / 480x800 portrait, orientation by the area's own aspect) and the parity rule,
    reported in severity order: containment, parity, positivity, floor. The refuted
-   `385 * 0.65 * scale` derivation is gone. `run_tests.sh` 1300 passed (at that date; 1415 on 2026-10-28); receiver PASS; docs OK.
+   `385 * 0.65 * scale` derivation is gone. `run_tests.sh` 1300 passed (at that date; `host/MacHost/tests` 1562 on 2026-11-30); receiver PASS; docs OK.
 
    **Parity is enforced in the APP ONLY, and that is deliberate — do not "fix" it box-side.**
    CLAUDE.md's design doctrine: anything configurable about CarPlay is app-driven, the box presents
@@ -1746,8 +1779,8 @@ suspected, that is the run to complete.
    never designed-in. A box-side parity gate was written, tested and then REVERTED on owner
    direction — the app is where the logic and the options live. There has been no measured
    app-driven failure to earn a box-side copy. The app-less `CARPLAY_VIEWAREA2` bench lever
-   therefore still accepts an odd rect and will tear the session down; that is a BENCH tool used by
-   an operator who now knows the rule, not a product path.
+   therefore still accepts an odd rect and tears the session down; it is a BENCH tool for an
+   operator who knows the rule, not a product path.
 
 2. **DONE — transition path commandable, VERIFIED ON DEVICE 2026-09-07.** `:initial` proves iOS
    accepts STARTING in an area; it does not prove iOS animates INTO one on request. Owner-confirmed
@@ -1758,8 +1791,10 @@ suspected, that is the run to complete.
    the WIRED arm, where there is no phone log: `viewarea arm <WxH@X,Y>` writes the rect through the
    model's own fields (replacing `defaults write` against a stopped app and the `/tmp/carplay_viewarea2`
    lever), and `shot [path]` dumps the decoded frame as PNG — the only LOCKOUT detector this side owns.
-   **The rebuilt carplayd IS pushed** (2026-09-07, `tools/ocbm_push.sh … /usr/sbin/carplayd 755`,
-   md5 verified against the local cross-build; ocbmd unchanged). Device-proven the same evening:
+   **The rebuilt carplayd was pushed** (2026-09-07, `tools/ocbm_push.sh … /usr/sbin/carplayd 755`,
+   md5 verified against the local cross-build; ocbmd unchanged) *(a single-binary hand push: an incomplete
+   install, predating Rule #1, and not a supported configuration. `tools/ocbm_push.sh` is a removed subset
+   tool; an OCBM update is always the whole set through `tools/ocbm_install.sh` / `tools/ocbm_overlay.sh`)*. Device-proven the same evening:
    `viewarea request 1` → `[events] host viewArea index=1 accepted` → `updateViewArea -> index=1
    duration=3000ms` → the rect settles at the armed area; `request 0` returns; `request 5` is
    REFUSED box-side (`only 2 area(s) declared`) with the session healthy. All ten matrix cases ran
@@ -1776,13 +1811,12 @@ suspected, that is the run to complete.
    does not round-trip them. Deferred because the profile schema is shared with the Settings view
    work in another session.
 5. `initial` is parsed box-side but not authored by the app model.
-6. **CLOSED 2026-09-09 — `animationDurationMillis` is fully characterised; there is no iOS floor or cap.** Swept on hardware (CPC200-CCPA, wired, 1920x1080, second view area): **10 ms renders the switch as an instant flicker; 10000 ms runs the full 10 s.** Honoured literally at both extremes. One nuance worth keeping: at 10000 ms the UI reaches the target geometry at roughly 5 s and then idles showing CarPlay's transition blur until the envelope expires — the duration is the ANIMATION window, not the geometry change, so the accessory gets its settled geometry earlier than the declared duration. Untested: whether a larger area delta occupies more of the envelope instead of finishing early. The shipped range is now **1000–10000** by owner decision — a product limit (sub-second reads as abrupt in a car), NOT a protocol one; 10 ms works and is simply not offered. The original text of this item follows for the record.
+6. **CLOSED 2026-09-09 — `animationDurationMillis` is fully characterised; there is no iOS floor or cap.** Swept on hardware (CPC200-CCPA, wired, 1920x1080, second view area): **10 ms renders the switch as an instant flicker; 10000 ms runs the full 10 s.** Honoured literally at both extremes. Note: at 10000 ms the UI reaches the target geometry at roughly 5 s and then idles showing CarPlay's transition blur until the envelope expires — the duration is the ANIMATION window, not the geometry change, so the accessory gets its settled geometry earlier than the declared duration. Untested: whether a larger area delta occupies more of the envelope instead of finishing early. The shipped range is now **1000–10000** by owner decision — a product limit (sub-second reads as abrupt in a car), NOT a protocol one; 10 ms works and is not offered. Record of the earlier work follows.
 
-   ~~**`animationDurationMillis` limits are unmeasured; its FLOOR is the open question.**~~ (Corrected
-   2026-09-09 — it was "hardcoded 3000, not yet a variable"; both halves are now false.) On the bench
-   that night 3000 → 1000 was DEVICE-PROVEN to visibly speed up the Dock resize, the first time anyone
-   varied it on hardware, and it is now a pushed value: top-level `view_area_anim_ms` in the vehicle
-   config (our extension; absent = 3000, the app emits it only when it differs — the idiom `wifi_ap`
+   **Record.** The item previously read "limits are unmeasured; its FLOOR is the open question" and
+   "hardcoded 3000, not yet a variable"; both are false (corrected 2026-09-09). On the bench 3000 → 1000 was
+   DEVICE-PROVEN to visibly speed up the Dock resize (first variation on hardware), and it is a pushed
+   value: top-level `view_area_anim_ms` in the vehicle config (OCBM extension; absent = 3000, the app emits it only when it differs — the idiom `wifi_ap`
    also used until 2026-10-19, when the macOS app began emitting `wifi_ap:` on every push),
    parsed by `receiver::vehicle_config`, armed per connection into `levers::view_area_anim_ms`, and
    consumed by `events::switch_view_area` for BOTH the inbound `requestViewArea` answer and the
@@ -1796,7 +1830,7 @@ suspected, that is the run to complete.
    but **no duration-validation string anywhere in the iOS 27 CarKit or AirPlaySender extracts**;
    R14G17 predates view areas entirely; CINEMO logs it as `duration: %ums`, unsigned, so a negative
    is outside a shipping vendor's own model. Apple's Simulator and WWDC 2019-252 both use 3 s.
-   Since iOS honours the value literally (measured above), the ladder worth running is 0, 1, 100, 250,
+   Since iOS honours the value literally (measured above), the proposed ladder was 0, 1, 100, 250,
    1000, 3000 (known good), 10000, 30000, 60000, plus `INT32_MAX` and a negative — watching for
    whether 0 snaps or is refused, whether a long duration blocks a second `requestViewArea` mid-flight,
    and whether anything tears the session down. The per-value recompile that ladder needed is gone
@@ -1810,12 +1844,12 @@ suspected, that is the run to complete.
    lockout are both "not black". The discriminator is **CHROMA** — a real CarPlay UI is full of
    coloured app icons, the lockout card is flat achromatic grey with white text. `tools/winshot.swift`
    `stats` needs a saturation metric and the classifier needs to use it. Until then, **every ACCEPTED
-   verdict near a floor must be eyeballed** against `$OUT/<label>/after_frame.png`.
+   verdict near a floor must be checked by eye** against `$OUT/<label>/after_frame.png`.
 8. **Bisect the lockout floor per panel — the shipping floor may be wrong.** `480x800` locks out on
    2160x3840 but the wireless data has `350x400` RENDERING on 1080x1920, so the floor scales with the
-   panel and our declared portrait product floor is not safe on a 4K portrait panel. On 2160x3840 it
+   panel and the declared portrait product floor is not safe on a 4K portrait panel. On 2160x3840 it
    lies between `480x800` (lockout) and `720x1280` (renders). Bisect both orientations at 4K, then
-   decide whether the product floor stays a constant or becomes panel-relative. Do item 7 first — a
-   bisect run on a detector that cannot see a lockout produces a confidently wrong number.
+   decide whether the product floor stays a constant or becomes panel-relative. Do item 7 first: a
+   bisect with a detector that cannot see a lockout produces a wrong number.
 
 **`:projection` Gradle module (2026-11-02, Q32): does not compile at baseline; left as is.** `:projection:compileDebugKotlin` failed on the two dangling `shared/com/carlink/av/{AacPlayer,HevcRenderer}.kt` symlinks, and with them removed it fails on unresolved references (`ProjectionSeamServer.kt:6-7` import both; `VoiceRouter.kt` lacks `VoiceTag`, `AudioDecoders`, `MsbcTelephonyDecoder`, `TransientFocusPolicy`); not fixed in the reorganisation and not one of its gates.

@@ -2,16 +2,19 @@
 
 What is proven on hardware, and the commands to repeat it. Context: [`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md)
 → [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md) → this file. Items not measured on the unit are marked UNVERIFIED
-or NOT bench-verified. Paths: `tools/test.sh`, `tools/build_apk.sh` are relative to `host/gm_ccpa`;
-`tools/ocbmcmd.py`, `tools/ocbm_push.sh`, `tools/ocbm_install.sh`, `tools/uart_push.sh` are relative to the
-`ocbm` root.
+or NOT bench-verified.
+
+- Paths: `tools/test.sh`, `tools/build_apk.sh` are relative to `host/gm_ccpa`; `tools/ocbmcmd.py`,
+  `tools/ocbm_install.sh`, `tools/ocbm_overlay.sh`, `tools/uart_push.sh` are relative to the `ocbm` root.
+- Install/update paths: `tools/ocbm_install.sh` (stock firmware) and `tools/ocbm_overlay.sh` (mainline
+  baseline image). Each always installs the whole OCBM set.
 
 ---
 
 ## 1. What is proven
 
-Reproduced on the real truck (`gminfo37`, serial `<unit serial>`), not only the emulator. The keystone: `CH_MFI`
-works from an ordinary app UID, the most load-bearing unknown in the architecture.
+Reproduced on the real truck (`gminfo37`, serial `<unit serial>`), not only the emulator. Key result: `CH_MFI`
+works from an ordinary app UID; the architecture depends on it.
 
 | Step | Evidence |
 |---|---|
@@ -34,7 +37,7 @@ works from an ordinary app UID, the most load-bearing unknown in the architectur
 
 ## 2. The captured BT handshake
 
-Driven entirely by the app's `CT_SUBSCRIBE`, with the box raising no access point:
+Driven by the app's `CT_SUBSCRIBE`; the box raises no access point:
 
 ```
 [ssp-agent] loaded 1 persisted link key(s) — bonded phones can reconnect without re-pair
@@ -54,16 +57,16 @@ reconnect path also completes.
 
 ## 3. Box-side changes (all reversible)
 
-Two files on the adapter; nothing else was modified. Both default to stock when the keys are absent.
+Two files on the adapter; nothing else is modified. Both default to stock when the keys are absent.
 
 | File | Change | Restore |
 |---|---|---|
-| `/script/session_supervisor.sh` | `wifi_ap:` gate, `apply_host_wifi_creds()`, `AV_SUPPRESS` | `git checkout tools/session_supervisor.sh` in `ocbm`, then `tools/uart_push.sh` |
+| `/script/session_supervisor.sh` | `wifi_ap:` gate, `apply_host_wifi_creds()`, `AV_SUPPRESS` | `git checkout tools/session_supervisor.sh` in `ocbm`, then reinstall the whole set with `tools/ocbm_install.sh`. `tools/uart_push.sh` is a manual single-file transfer, not an install path: only with the owner's direct authorization; a unit with hand-copied parts is INCOMPLETE and must not be distributed |
 | `/etc/hostapd.conf` | ssid / passphrase regenerated from the app's OCBM config (channel only if supplied; the app supplies none) | `cp /etc/hostapd.conf.stock /etc/hostapd.conf` (backup made automatically) |
 
 `wifi_handoff::read_hostapd_ap_config()` reads `/etc/hostapd.conf` unconditionally, so writing that file
-changes what `0x5703` sends with no Rust rebuild; safe only because `wifi_ap: false` means no `hostapd` runs
-from it.
+changes what `0x5703` sends with no Rust rebuild. This is safe only because with `wifi_ap: false` no `hostapd`
+runs from it.
 
 ---
 
@@ -77,20 +80,31 @@ bash tools/build_apk.sh            # release flavor;  GMCCPA_BENCH=1 bash tools/
 # -> apk/gmccpa-debug-<STAMP>[-bench].apk. The build prints the full path AND the install line; copy it.
 ```
 
-**Build output never lives in the tree** (owner rule, `ocbm/CLAUDE.md`). Both scripts send every cargo call to
-`CARGO_TARGET_DIR` under `$OCBM_CACHE/cargo-targets/`, use a `mktemp -d` APK work dir, expect `apk/` to be a symlink
-into `$OCBM_CACHE` (created by hand; `build_apk.sh` only runs `mkdir -p apk`, which on a fresh clone is a real in-tree directory), and set `PYTHONDONTWRITEBYTECODE=1`. The gate's first step, `tools/tree_artifact_guard.sh`,
-FAILS on any real `target`/`build`/`.gradle`/`__pycache__`/`.build`/`node_modules` directory under
-`host/gm_ccpa` or `crates/` (symlinks pass); `GMCCPA_ALLOW_TREE_ARTIFACTS=1` runs the rest while cleaning up.
+**Build output never lives in the tree** (owner rule, `ocbm/CLAUDE.md`). Both scripts:
 
-**Version stamp** (`build_apk.sh` header): `versionCode` = commit count (`git rev-list --count HEAD`);
-`versionName` = `4.0+<STAMP>` (+`-bench`); `STAMP` = `<sha>` clean or `<sha>-dirty.<h8>` dirty, `h8` = first 8
-hex of a sha256 over `git diff HEAD --binary` plus every untracked, non-ignored file (a git failure is FATAL,
-never read as clean). The STAMP is the APK filename and `assets/build_sha` (printed by `IDENTITY`); there is NO
-"latest" symlink, so the STAMP is the only tie between a binary and its sources. Dirty builds on one commit
-share a `versionCode`; identity rides on `versionName`/`build_sha`. An artifact with a higher `versionCode`
-cannot be installed over a newer build with `-r`: roll back with `adb uninstall -k android.car.usb.handler`
-first (`-k` keeps the data, so the pairing survives).
+- send every cargo call to `CARGO_TARGET_DIR` under `$OCBM_CACHE/cargo-targets/`;
+- use a `mktemp -d` APK work dir;
+- expect `apk/` to be a symlink into `$OCBM_CACHE`, created by hand (`build_apk.sh` only runs `mkdir -p apk`,
+  which on a fresh clone creates a real in-tree directory);
+- set `PYTHONDONTWRITEBYTECODE=1`.
+
+The gate's first step, `tools/tree_artifact_guard.sh`, FAILS on any real
+`target`/`build`/`.gradle`/`__pycache__`/`.build`/`node_modules` directory under `host/gm_ccpa` or `crates/`
+(symlinks pass); `GMCCPA_ALLOW_TREE_ARTIFACTS=1` runs the rest while cleaning up.
+
+**Version stamp** (`build_apk.sh` header):
+
+| Field | Value |
+|---|---|
+| `versionCode` | commit count (`git rev-list --count HEAD`) |
+| `versionName` | `4.0+<STAMP>` (+`-bench`) |
+| `STAMP` | `<sha>` clean or `<sha>-dirty.<h8>` dirty; `h8` = first 8 hex of a sha256 over `git diff HEAD --binary` plus every untracked, non-ignored file (a git failure is FATAL, never read as clean) |
+
+- The STAMP is the APK filename and `assets/build_sha` (printed by `IDENTITY`). There is no "latest"
+  symlink; the STAMP is the only tie between a binary and its sources.
+- Dirty builds on one commit share a `versionCode`; identity is in `versionName`/`build_sha`.
+- An artifact with a higher `versionCode` cannot be installed over a newer build with `-r`: roll back with
+  `adb uninstall -k android.car.usb.handler` first (`-k` keeps the data, so the pairing survives).
 
 **Install (owner-set).** Confirm `adb shell am get-current-user` prints `10`; stop and report if not.
 
@@ -102,49 +116,57 @@ adb install --user 10 -g -r -i com.android.vending apk/gmccpa-debug-<STAMP>.apk
   `SYSTEM_ALERT_WINDOW` (`development` level).
 - `--user 10` is mandatory: without it adb installs for every user. A user-0 install is not the driver's user and never claims
   (`AutoClaim.kt` step 1).
-- **Any uninstall followed by a reinstall needs a 30 s wait** (owner rule). A plain uninstall also wipes
+- **Wait 30 s between any uninstall and the reinstall** (owner rule). A plain uninstall also wipes
   `carplay_peers.bin`, the per-install accessory seed and the saved hotspot details (iPhone must re-pair, hotspot
   dialog returns); use `uninstall -k` only to keep them.
 
 The package is `android.car.usb.handler`, source classes `zeno.gmccpa.*`; every `am`/`pm`/`appops`/`dumpsys`
-command targets the package, and activities are `android.car.usb.handler/zeno.gmccpa.<Activity>` (the short
-`/.MainActivity` form resolves against the package and fails). An old `zeno.gmccpa` install must be
-uninstalled, or two copies coexist, each with its own `AdapterAttachReceiver` auto-claim. GM's fixed handler
-starts the manifest alias `android.car.usb.handler.UsbHostManagementActivity` (target `UsbAttachActivity`) on
-each attach, after granting this uid. Whether that makes the persistent grant below redundant is not
-bench-verified: keep running `UsbGrant grant` after a reinstall.
+command targets the package. Activities are `android.car.usb.handler/zeno.gmccpa.<Activity>`; the short
+`/.MainActivity` form resolves against the package and fails. Uninstall any old `zeno.gmccpa` install, or two
+copies coexist, each with its own `AdapterAttachReceiver` auto-claim. GM's fixed handler starts the manifest
+alias `android.car.usb.handler.UsbHostManagementActivity` (target `UsbAttachActivity`) on each attach, after
+granting this uid. Not bench-verified: whether that makes the persistent grant below redundant. Keep running
+`UsbGrant grant` after a reinstall.
 
 ### USB permission grant (re-run after every uninstall + reinstall)
 
 A persistent grant, written once from the shell uid (holds `MANAGE_USB`) through an `app_process` helper,
 removes the adapter's USB permission dialog (mechanism and limits: `docs/host/01_ANDROID_AND_AAOS.md`, "Bench
-verification of the persistent USB grant"). The helper is not in `tools/` yet (session scratch, pending owner
-approval to land it):
+verification of the persistent USB grant"). The helper is not in `tools/` yet (session scratch; landing it
+needs owner approval):
 
 ```bash
 CLASSPATH=/data/local/tmp/usbgrant.dex app_process /system/bin UsbGrant <list|grant|revoke|status> [pkg] [userId]
 # e.g. ... UsbGrant grant android.car.usb.handler 10     (adapter attached)
 ```
 
-The entry is keyed on the adapter's descriptor strings and serial plus the app uid and user: re-run after any
-uninstall/reinstall (new uid) and after a box swap. A plain `install -r` keeps it (bench 2026-10-08:
-`is_granted=true`), though the same `-r` lost READ_LOGS (§8.1). `revoke` stores `is_granted=false`; run `grant`
-to undo. Without it the auto-claim logs `SKIP_NO_GRANT` and never prompts; Start then asks through the app's
-own claim loop (the ordinary attach resolver is never launched on this unit).
+- Key: the adapter's descriptor strings and serial, plus the app uid and user. Re-run after any
+  uninstall/reinstall (new uid) and after a box swap.
+- A plain `install -r` keeps it (bench 2026-10-08: `is_granted=true`); the same `-r` lost READ_LOGS (§8.1).
+- `revoke` stores `is_granted=false`; run `grant` to undo.
+- Without the grant, the auto-claim logs `SKIP_NO_GRANT` and never prompts; Start then asks through the
+  app's own claim loop (the ordinary attach resolver is never launched on this unit).
 
 ### Auto-claim with the app closed
 
 Three triggers claim the adapter without the app open, each logged `auto-claim (<origin>): <DECISION> — <why>`:
-`usb-attach` (`AdapterAttachReceiver`; hot plug or box reboot), `boot` (BOOT_COMPLETED), `media-browser bind`
-(`CarPlayMediaBrowserService`, ~+7 s at boot when CCPA is the source). None raises a dialog; without the
-persistent grant the decision is `SKIP_NO_GRANT`. While linked, one ongoing notification ("GM CCPA status"
-channel) shows the state, with no names or addresses.
+
+| Origin | Source |
+|---|---|
+| `usb-attach` | `AdapterAttachReceiver`; hot plug or box reboot |
+| `boot` | BOOT_COMPLETED |
+| `media-browser bind` | `CarPlayMediaBrowserService`, ~+7 s at boot when CCPA is the source |
+
+None raises a dialog; without the persistent grant the decision is `SKIP_NO_GRANT`. While linked, one ongoing
+notification ("GM CCPA status" channel) shows the state, with no names or addresses.
 
 **`am force-stop` does NOT keep the app closed here** (bench 2026-10-08, `6c95684`): the system re-binds the
-media browser within ~1 s and CarPlay is live again ~4 s later. Instead use the in-app **Stop** (suppresses
-auto-claim until the next head-unit boot, `stop flag: boot identity = boot_count|boot_id|none`; Start or
-Restart session clears it), or the `carplay_stop` + `ocbm_stop` verbs (process stays, nothing re-claims, but no
-Stop-until-boot flag: the next launcher open starts it, ~4.9 s to CarPlay live).
+media browser within ~1 s and CarPlay is live again ~4 s later. To stop it:
+
+- in-app **Stop**: suppresses auto-claim until the next head-unit boot
+  (`stop flag: boot identity = boot_count|boot_id|none`); Start or Restart session clears it;
+- `carplay_stop` + `ocbm_stop` verbs: the process stays and nothing re-claims, but there is no Stop-until-boot
+  flag; the next launcher open starts it (~4.9 s to CarPlay live).
 
 **SYSTEM_ALERT_WINDOW rule** (admits the background FGS start and the CarPlay screen's background launch):
 effective = appop `allow`, OR appop `default` AND permission granted. `install -g` grants it. Never set the
@@ -162,25 +184,29 @@ adb logcat -d -b all | grep -a -E 'auto-claim \(|link hold|stop flag' | tail -20
 adapter is by design: a detach arms a relink bounded by `OcbmProbe.CLAIM_WAIT_MS` (10 minutes), then the link
 hold is released (`SessionCore`, `releaseLinkIfUnlinked("relink: no link")`).
 
-Headless bench checks (B-D6-0 … B-D6-5): replug with the app
-closed, box reboot, cold boot, Stop for the boot, and missing credentials via the bench-only `finish_launcher`
-verb. Pass = `auto-claim (<origin>): CLAIM` followed by `claimed interface` (§8.3).
+Headless bench checks (B-D6-0 … B-D6-5): replug with the app closed, box reboot, cold boot, Stop for the boot,
+and missing credentials via the bench-only `finish_launcher` verb. Pass = `auto-claim (<origin>): CLAIM`
+followed by `claimed interface` (§8.3).
 
 ### Steering-wheel Voice button → Siri (default assistant; NOT WORKING)
 
-Owner, 2026-11-29: GM/Google answers the press. Whether the role was held during that attempt is unknown; confirm
-`roleHeld=true` below before debugging further (`11` row OPEN-2).
+Status (owner, 2026-11-29): GM/Google answers the press. Unknown whether the role was held during that
+attempt; confirm `roleHeld=true` below before debugging further (`11` row OPEN-2).
 
-Mechanism and design: `04_SYSTEM_MODEL.md` §4e. The wheel Voice key is captured by GM's `GMCarInputService`
-(never a KeyEvent to an app); a short press no stock consumer takes opens a VoiceInteractionSession in the
-**active assistant** (showFlags `0x23`); a long press never reaches it. If the iPhone also has Bluetooth HFP to
-the radio, GM answers a ringing call itself and the press never reaches the app; what iOS does with a Siri tap
-during a call is UNVERIFIED. With `android.app.role.ASSISTANT` held, `zeno.gmccpa.assist.AssistantSession`
-(created by `AssistantSessionService`) sends one Siri tap (`requestSiri` buttondown 2, buttonup 3, as MacHost
-`siriPress()`) and finishes. Stock Cinemo also sends a prewarm `RequestSiriWithLatency(1)` on key-down, varies
-the sequence by `VRStateMachine` state (built-in VR off: 2,3; on: 3; ACCESSORY: 3; CONTROLLER: 2; INSPEECH:
-nothing) and swallows voice presses during a CarPlay call; gm_ccpa always sends 2,3 (owner decision, iOS
-decides). The role is not requestable in-app (roles.xml `requestable=false`); set it from the shell:
+Mechanism and design: `04_SYSTEM_MODEL.md` §4e.
+
+- GM's `GMCarInputService` captures the wheel Voice key (never a KeyEvent to an app). A short press no stock
+  consumer takes opens a VoiceInteractionSession in the **active assistant** (showFlags `0x23`); a long press
+  never reaches it.
+- If the iPhone also has Bluetooth HFP to the radio, GM answers a ringing call itself and the press never
+  reaches the app. UNVERIFIED: what iOS does with a Siri tap during a call.
+- With `android.app.role.ASSISTANT` held, `zeno.gmccpa.assist.AssistantSession` (created by
+  `AssistantSessionService`) sends one Siri tap (`requestSiri` buttondown 2, buttonup 3, as MacHost
+  `siriPress()`) and finishes.
+- Stock Cinemo also sends a prewarm `RequestSiriWithLatency(1)` on key-down, varies the sequence by
+  `VRStateMachine` state (built-in VR off: 2,3; on: 3; ACCESSORY: 3; CONTROLLER: 2; INSPEECH: nothing) and
+  swallows voice presses during a CarPlay call. gm_ccpa always sends 2,3 (owner decision, iOS decides).
+- The role is not requestable in-app (roles.xml `requestable=false`); set it from the shell:
 
 ```bash
 adb shell cmd role get-role-holders --user 10 android.app.role.ASSISTANT    # note it: the restore target
@@ -196,10 +222,10 @@ adb shell settings --user 10 put secure assistant android.car.usb.handler/zeno.g
 adb shell cmd role add-role-holder --user 10 android.app.role.ASSISTANT <previous holder>
 ```
 
-Holding the role also grants the `SYSTEM_ALERT_WINDOW` appop; restoring the previous holder resets it to
-`default`, so after an install made without `-g` re-run the appop `allow` above. While held, system_server
-keeps the assistant service bound, so the app process runs from boot. Re-run `add-role-holder` after an
-uninstall + reinstall.
+- Holding the role also grants the `SYSTEM_ALERT_WINDOW` appop. Restoring the previous holder resets it to
+  `default`; after an install made without `-g`, re-run the appop `allow` above.
+- While the role is held, system_server keeps the assistant service bound, so the app process runs from boot.
+- Re-run `add-role-holder` after an uninstall + reinstall.
 
 Revive logging first (§7). Watch: `adb logcat -s NETPROBE GMCarInputService | grep -a -E '\[vis  \]|Voice Assist|AssistUtils'`.
 Expected on a short press:
@@ -214,20 +240,24 @@ GMCarInputService: Receive Voice Assist Key Short Press / voice key, invoke Assi
 [vis  ] session onHide
 ```
 
-The `Siri tap` line comes from the `cp-event-tx` thread, so its position varies. `result=-1`/`-3` =
-`DROPPED — CarPlay not connected` (normal with no session); a teardown between the `session_started` gate and
-the send logs `FAILED`/`PARTIAL`. `ASSISTANT status (launcher)` prints once per process from MainActivity,
-role held or not. Bench check: press Voice again while Siri is listening/answering and record what iOS does
-(expected: toggles/ends Siri; intended, no Siri-active guard).
+- The `Siri tap` line comes from the `cp-event-tx` thread, so its position varies.
+- `result=-1`/`-3` = `DROPPED — CarPlay not connected` (normal with no session). A teardown between the
+  `session_started` gate and the send logs `FAILED`/`PARTIAL`.
+- `ASSISTANT status (launcher)` prints once per process from MainActivity, role held or not.
+- Bench check: press Voice again while Siri is listening/answering and record what iOS does (expected:
+  toggles/ends Siri; intended, no Siri-active guard).
 
-Other wheel keys (decompile only, no press log): the **hangup** key (1003 → `KEYCODE_VOLUME_MUTE` 164) never
-reaches the app (GMCarInputService ends the call or offers it to projection/OnStar; the window manager routes
-164 only to AudioService; expect `onKeyEvent(KeyEvent { … keyCode=164 … })` / `handle ENDCALL key` and nothing
-from the app); CarPlay's answer/end are the uid-5 Telephony HID, not advertised in `/info` (§6.4). The **call**
-key (1001 → `KEYCODE_CALL` 5) CAN reach a focused gm_ccpa activity (UNMEASURED): with no key handler,
-`PhoneFallbackEventHandler` would start `ACTION_CALL_BUTTON` (short) or `ACTION_VOICE_COMMAND` (long). Bench:
-CarPlay focused, no call ringing, `adb logcat -b all | grep -a -E 'GMCarInputService|CALL_BUTTON|VOICE_COMMAND|START u10'`
-while pressing short, then long.
+Other wheel keys (decompile only, no press log):
+
+- **Hangup** (1003 → `KEYCODE_VOLUME_MUTE` 164) never reaches the app. GMCarInputService ends the call or
+  offers it to projection/OnStar; the window manager routes 164 only to AudioService. Expect
+  `onKeyEvent(KeyEvent { … keyCode=164 … })` / `handle ENDCALL key` and nothing from the app. CarPlay's
+  answer/end are the uid-5 Telephony HID, not advertised in `/info` (§6.4).
+- **Call** (1001 → `KEYCODE_CALL` 5) CAN reach a focused gm_ccpa activity (UNMEASURED). With no key handler,
+  `PhoneFallbackEventHandler` would start `ACTION_CALL_BUTTON` (short) or `ACTION_VOICE_COMMAND` (long).
+  Bench: CarPlay focused, no call ringing,
+  `adb logcat -b all | grep -a -E 'GMCarInputService|CALL_BUTTON|VOICE_COMMAND|START u10'` while pressing
+  short, then long.
 
 ### Run (scriptable — no tapping)
 
@@ -253,9 +283,11 @@ adb logcat -d -s NETPROBE
 Other `--es run` verbs (`MainActivity.handleRunExtra`): `full` (BT handoff + Wi-Fi endpoint, the real
 end-to-end sequence, §7.1), `carplay_rx` (Wi-Fi endpoint only), `carplay_ui`, `mdns_self`, `carplay_stop`,
 `ocbm_state`, `ocbm_disconnect`, `ocbm_forget`, `ocbm_stop`, `capture_status`, `capture_whole_os`,
-`capture_own`, `export_log`, `export_log_raw` (§8.2). A verb executes once per delivery: a launcher recreate
-(config change, process death restored from recents, task re-selected) re-delivers the intent but does NOT
-replay it; it auto-starts, and the retained intent is stripped of `run`/`ssid`/`pass`/`mac` (`IntentReplay`).
+`capture_own`, `export_log`, `export_log_raw` (§8.2).
+
+A verb executes once per delivery. A launcher recreate (config change, process death restored from recents,
+task re-selected) re-delivers the intent but does NOT replay it; it auto-starts, and the retained intent
+is stripped of `run`/`ssid`/`pass`/`mac` (`IntentReplay`).
 
 **Bench-only verbs** (a release build answers `mic_inject: not in this build (release)` / only logs; build with
 `GMCCPA_BENCH=1 tools/build_apk.sh`):
@@ -284,7 +316,7 @@ tr -d '\r' < /tmp/u1.txt | tail -40
 Send one or two short commands per call (long lines come back truncated or as `/bin/sh: ???…: not found`) and
 strip `\r`. A bare prompt usually means the command was too long, not that the box is wedged.
 
-**Prefer OCBM over the UART whenever the adapter is on USB;** the UART is for recovery (box will not
+**Prefer OCBM over the UART whenever the adapter is on USB.** The UART is for recovery (box will not
 enumerate, or a flash). The app follows the box's `CH_LOG` stream and prints each line as `[box:<source>]`
 (box, airplayd, iap2d, aa-bridge, bt, wl, `radio_*`; `ocbmd` and the supervisor narrate into `/tmp/box.log`).
 `wlan.log`, `wlan_off.log`, `supervisor.log` and `ocbm_boot.log` are only snapshotted at session end
@@ -295,18 +327,25 @@ enumerate, or a flash). The app follows the box's `CH_LOG` stream and prints eac
 | Run a command on the box | `python3 tools/ocbmcmd.py "<cmd>"` (one-shot, `CH_CONSOLE`) |
 | Interactive root shell | `ocbm-host console` |
 | Read a box file | `ocbm-host pull 1314 2d00 <remote> <local>` (`CH_FILE`, CRC-checked) |
-| Deploy a binary or script | `tools/ocbm_push.sh <local> <remote> 755` |
+| Install or update OCBM | `tools/ocbm_install.sh` (stock firmware) or `tools/ocbm_overlay.sh` (baseline image): the whole set, every time |
 | Watch box logs live | nothing: read the `[box:<source>]` lines in logcat |
 
 `ocbmd` gives `CH_CONSOLE` its own queue drained after audio and video, so a chatty `tail -f` cannot starve a
 live session.
 
-**`tools/ocbm_push.sh` is not an install.** Its default set is `ocbmd` + `btd`; pushing `session_supervisor.sh`
-without `/script/radio_hal.sh` and `radio_detect.sh` leaves no radio bring-up and no error anywhere. That is how
-Bluetooth died silently once (`docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5): `hciattach` failed with `Can't set
-line discipline: Invalid argument` beneath a flawless firmware download, and the supervisor never reads the
-exit status of the detached script. Use `ocbm_install.sh --full` for a real deploy; after pushing the
-supervisor verify `ls /script/radio_hal.sh /script/radio_detect.sh`.
+**Install and update only with `tools/ocbm_install.sh`** (stock firmware) **or `tools/ocbm_overlay.sh`**
+(baseline image). Each installs every line of `baseline/common/shared/ocbm-set` every time; there is no subset.
+A unit missing any part is INCOMPLETE and must not be distributed. After an install, check the radio seam is
+present: `ls /script/radio_hal.sh /script/radio_detect.sh`.
+
+- Failure record (`docs/ops/06_CORRECTIONS_LEDGER.md` R-20W-5; incomplete install, predates Rule #1, not a
+  supported configuration): the removed subset tool `tools/ocbm_push.sh` pushed `ocbmd` + `btd` and Bluetooth
+  failed silently. `session_supervisor.sh` without `/script/radio_hal.sh` and `radio_detect.sh` left no radio
+  bring-up and no error anywhere; `hciattach` failed with `Can't set line discipline: Invalid argument` after a
+  clean firmware download; the supervisor never reads the exit status of the detached script.
+- Copying single files by hand (`tools/box_deploy.sh`, `tools/uart_push.sh`, `scp`/`cp`) is a manual development
+  transfer, not an install path, done only with the owner's direct authorization. A unit with hand-copied parts
+  is INCOMPLETE and must not be distributed.
 
 ---
 
@@ -328,11 +367,11 @@ supervisor verify `ls /script/radio_hal.sh /script/radio_detect.sh`.
    the `[s]ession_supervisor` char-class trick the script uses.
 6. **MFi can return status 1 transiently** while `btd` is mid-bring-up doing its own chip calls: observed once
    as an immediate (~2 ms) `copy_certificate` failure with the signature succeeding moments later; every later
-   attempt returned the full 945 bytes. Worth a soak loop before trusting it in the session path.
+   attempt returned the full 945 bytes. Soak-test before relying on it in the session path.
 7. **A box reboot leaves `ocbmd` exiting for respawn** until a host reconfigures the gadget. If `HELLO` times
    out, check `/tmp/ocbmd.log` for `accessory POLLHUP/POLLERR` and that
    `/sys/class/android_usb_accessory/android0/state` reads `CONFIGURED`.
-8. **logcat boots effectively dead on this unit.** Revive it before concluding anything from silence (§7).
+8. **logcat boots effectively dead on this unit.** Revive it before drawing conclusions from silence (§7).
 
 ---
 
@@ -343,18 +382,22 @@ Verified on the truck end to end: advert with the Car bit, TXT set matching carp
 reachable br0 address, listener bound, browse + resolve of the phone's `_carplay-ctrl._tcp`,
 `GET /ctrl-int/1/connect` accepted, phone dialing the control connection back in.
 
-**The fix that made the connect-out work:** `AirPlay-Receiver-Device-ID` is a decimal uint64, not a MAC string
+**Connect-out requirement:** `AirPlay-Receiver-Device-ID` is a decimal uint64, not a MAC string
 (carplayd's `mac_to_dec()` folds the MAC). Sending `<MAC-3>` makes iOS parse it base-10 as `0`, find no
 "receiver 0" among the browsed peers, and have nothing to dial back to. TXT `deviceid` and `/info` `deviceID`
 keep the colon MAC; the asymmetry is deliberate.
 
-Other reference details: `Host:` for an IPv6 peer is bracketed with the zone id stripped (the zone belongs to
-the socket); CarPlay version family is **320.17**, not AirPlay-2 980.x; no `CSeq` on the connect-out (plain
-HTTP, not RTSP); retry the nudge 10×1 s and clear dial memory on `ServiceRemoved`; never answer an
-unimplemented route with a bodyless 200 (a false success on pair-verify M1 is worse than an error); echo the
-request's protocol version.
+Other reference details:
 
-**Two platform facts that are not negotiable:**
+- `Host:` for an IPv6 peer is bracketed with the zone id stripped (the zone belongs to the socket).
+- CarPlay version family is **320.17**, not AirPlay-2 980.x.
+- No `CSeq` on the connect-out (plain HTTP, not RTSP).
+- Retry the nudge 10×1 s and clear dial memory on `ServiceRemoved`.
+- Never answer an unimplemented route with a bodyless 200 (a false success on pair-verify M1 is worse than an
+  error).
+- Echo the request's protocol version.
+
+**Two platform constraints:**
 
 1. **GM's own CarPlay receiver cannot be disabled from shell.** `pm disable-user` on
    `com.gm.domain.server.delayed/...CarPlayService` fails with `SecurityException: Shell cannot change
@@ -367,9 +410,9 @@ request's protocol version.
 
 ### 6.1 Milestone (2026-08-04): the iPhone opens the CarPlay control connection to the app
 
-The full chain closes on the truck into an ordinary non-privileged app (BT handshake → MFi cert+sign →
-`0x5703` handoff to the vehicle SoftAP → phone joins `br0` → our advert indexed by iOS → connect command
-matched → the phone dials our app), every step device-proven:
+The full chain completes on the truck into an ordinary non-privileged app, every step device-proven: BT
+handshake → MFi cert+sign → `0x5703` handoff to the vehicle SoftAP → phone joins `br0` → our advert indexed by
+iOS → connect command matched → the phone dials our app.
 
 ```
 [WiFi] Bonjour device added/updated
@@ -379,7 +422,7 @@ carManager_handlePendingAutoconnect: index = WiFi, for deviceID: <MAC-4>,
 --- POST /pair-setup
 ```
 
-Three things made it work:
+Requirements found in this run:
 1. **`NsdManager` for the advert.** The only thing observed to produce `[WiFi] Bonjour device added/updated`
    (entry in iOS's Wi-Fi endpoint index). A hand-written responder with byte-perfect records (checked against
    dnslib, scapy, `mdns-sd`) never produced an endpoint in this 2026-08-04 run. Superseded: the app's own responder
@@ -389,8 +432,8 @@ Three things made it work:
 3. **Letting the cached endpoint age out** rather than forcing a fresh one mid-session.
 
 **Pin the identity before a run, never vary it inside one.** iOS indexes the endpoint by `deviceid` for the
-record TTL; changing it mid-session guarantees a spurious `No matching endpoint found` (a diagnostic identity
-swap produced exactly this and looked like a protocol failure):
+record TTL; changing it mid-session produces a spurious `No matching endpoint found`, which looks like a
+protocol failure (observed after a diagnostic identity swap):
 
 ```
 carManager_handlePendingAutoconnect: pendingAutoconnectID: <MAC-3> is expired (55.682 seconds old)
@@ -402,7 +445,7 @@ is the normal configuration (`12_OBSERVED_FLOW.md` Failure Point 3).
 ### 6.2 SRP-6a pair-setup verified against a real iPhone
 
 The shipping receiver does pair-setup in the Rust core (`NativeCore.kt`); with no core the connection is
-closed. This capture, from a Kotlin port of `pairing/src/srp.rs` + `tlv.rs`, proves SRP wire-compatibility with an
+closed. This capture, from a Kotlin port of `pairing/src/srp.rs` + `tlv.rs`, shows SRP wire-compatibility with an
 iPhone:
 
 ```
@@ -414,7 +457,7 @@ pair-setup M3: A=384B proof=64B — verifying SRP
 ```
 
 The phone advancing to M5 means our proof matched its own computation. This closes the gap `pairing/src/setup.rs`
-flags as unprovable offline, including the HomeKit divergence that `H(g)` is taken over the minimal generator
+flags as unprovable offline, including the HomeKit divergence: `H(g)` is taken over the minimal generator
 byte `[5]`, not padded to the modulus length. SRP-6a needs no third-party crypto (`BigInteger` + SHA-512 exist
 at API 32); M5/M6 (Ed25519 LTPK) and pair-verify (X25519 + Ed25519) do not, hence the Rust core.
 
@@ -443,10 +486,10 @@ Result: the crates cross-compile clean and a `cdylib` linking `receiver` + `pair
 ### 6.4 `/info`: generated from the reference, every number measured on the unit
 
 `/info` derives from `receiver::info::build_info()` (`crates/vendor/receiver/src/info.rs`); the shipped
-`assets/info.bplist` is adjusted by `tools/info_plist_*.py` and served as `application/x-apple-binary-plist`. Not hand-written: iOS validates this
-capability set at RECORD and tears the session down if incomplete. It holds every key the reference's
-regression test lists as validated at activation, plus `modes` (without it the screen resource is `type=N/A`
-→ `StartupFailed -17483`).
+`assets/info.bplist` is adjusted by `tools/info_plist_*.py` and served as `application/x-apple-binary-plist`.
+Do not hand-write it: iOS validates this capability set at RECORD and tears the session down if it is
+incomplete. It holds every key the reference's regression test lists as validated at activation, plus `modes`
+(without it the screen resource is `type=N/A` → `StartupFailed -17483`).
 
 | Property | Measured on `gminfo37` | In `/info` |
 |---|---|---|
@@ -485,8 +528,8 @@ not depend on the metadata plane. If identity or geometry changes, patch/regener
 ## 7. A/V capture, the logcat trap, and a full session
 
 **The head unit boots with logging effectively dead:** all four `logcat` ring buffers read 0 bytes, each 64 KiB.
-Nothing from the app appears, which looks exactly like the app failing to run; silence is not evidence. Fix
-it at the start of every session:
+No app output appears, which looks like the app failing to run; silence is not evidence. Fix it at the start
+of every session:
 
 ```bash
 adb shell "setprop persist.log.tag V"   # revives logd; survives reboot
@@ -502,10 +545,11 @@ SOCKUID=$((1000000 + APPID))     # user 10 => 10*100000 + appId; on user 0 it is
 adb shell "cat /proc/net/tcp6" | awk -v u="$SOCKUID" '$8==u && $4=="01"'   # 01 = ESTABLISHED
 ```
 
-4–5 established sockets to the iPhone's `fe80::…%<if>` plus `POST /feedback` every 2 s = healthy session. GM's
-own receiver owns `:7000` (`0x1B58`) under uid `1001000` and listens again, so coexistence is the live
-condition. Do not leave `nc -l -p 9001` running from manual probing: it steals the seam port, and the
-receiver's forwarder then connects to `nc` instead of the CarPlay screen's decoders.
+- Healthy session: 4–5 established sockets to the iPhone's `fe80::…%<if>` plus `POST /feedback` every 2 s.
+- GM's own receiver owns `:7000` (`0x1B58`) under uid `1001000` and listens again; coexistence is the live
+  condition.
+- Do not leave `nc -l -p 9001` running from manual probing: it takes the seam port, and the receiver's
+  forwarder then connects to `nc` instead of the CarPlay screen's decoders.
 
 ### 7.1 Bringing up a full A/V session
 
@@ -567,17 +611,18 @@ uid 1010123`). Always go through `MainActivity`.
 
 ### 7.2 The credential-ordering trap and the stale-resolve trap
 
-Neither errors at the point of the mistake; both surface later as "CarPlay just doesn't start."
+Neither fails at the point of the mistake; both surface later as CarPlay not starting.
 
 #### Trap 1: a credential-less `CT_SUBSCRIBE` pins `0x5703` to the box's stock SSID for the whole session
 
 The box applies host Wi-Fi credentials only inside `wireless_up()` (`tools/session_supervisor.sh`:
 `apply_host_wifi_creds()` is called from it), which runs on the `host_present` 0→1 edge that `CT_SUBSCRIBE`
-triggers. Subscribe once without credentials and the stack comes up on the stock `/etc/hostapd.conf`; a later
-`CT_SUBSCRIBE` with credentials does not re-apply them. Observed: the app sent a 153-byte config with
-`wifi_ssid: <vehicle SSID>`, the box logged nothing wrong, and `/etc/hostapd.conf` still read
-`ssid=<box stock SSID>`: `0x5703` would hand the iPhone an AP that is never raised (`wifi_ap:false`) and, per
-§5 item 4, poison the next attempt.
+triggers. After one subscribe without credentials the stack runs on the stock `/etc/hostapd.conf`; a later
+`CT_SUBSCRIBE` with credentials does not re-apply them.
+
+Observed: the app sent a 153-byte config with `wifi_ssid: <vehicle SSID>`, the box logged nothing wrong, and
+`/etc/hostapd.conf` still read `ssid=<box stock SSID>`. `0x5703` would hand the iPhone an AP that is never
+raised (`wifi_ap:false`) and, per §5 item 4, poison the next attempt.
 
 **Guard:** all credential entry points (button, USB attach, `--es run`) go through
 `SessionCore.applyHotspotFields()`, and `OcbmProbe` refuses the radio-wake edge with no SSID
@@ -596,10 +641,12 @@ Expect `ssid=<vehicle SSID>`; `ssid=<box stock SSID>` means the credentials did 
 
 #### Trap 2: `NsdManager` serves a stale peer address and port, and restarting discovery does not fix it
 
-Symptom: handoff succeeds, the phone joins `br0`, `_carplay-ctrl._tcp` resolves, and every
+**Symptom:** handoff succeeds, the phone joins `br0`, `_carplay-ctrl._tcp` resolves, and every
 `GET /ctrl-int/1/connect` times out after 3000 ms; iOS logs `carManager_handlePendingAutoconnect: no pending
-autoconnections` (the connect-out never set it, §6.1). The neighbour table shows the dial target is a ghost
-(iOS rotates its IPv6 privacy address and control port; cached port `57236` vs live SRV `57292`):
+autoconnections` (the connect-out never set it, §6.1).
+
+**Cause:** the dial target is stale. iOS rotates its IPv6 privacy address and control port (cached port
+`57236` vs live SRV `57292`); the neighbour table shows it:
 
 ```
 $ adb shell ip neigh show dev br0
@@ -609,20 +656,23 @@ $ adb shell ip neigh show dev br0
 adb shell "ping6 -c 2 -W 2 <resolved-addr>%br0"    # "Address unreachable" = confirmed
 ```
 
-`INCOMPLETE` against the address in the `resolved '<peer>' -> …` log line confirms it. Fix (in code): the wire
-is the authority; `MdnsInspect.liveEndpoint()` queries SRV then A/AAAA and `CarPlayRx.dialCandidates()` dials
-those first (re-querying at attempts 3 and 6), the cached pair last. Mechanism: `12_OBSERVED_FLOW.md`
-"FAILURE POINT 2".
+`INCOMPLETE` against the address in the `resolved '<peer>' -> …` log line confirms it.
+
+**Fix (in code):** the wire is the authority. `MdnsInspect.liveEndpoint()` queries SRV then A/AAAA and
+`CarPlayRx.dialCandidates()` dials those first (re-querying at attempts 3 and 6), the cached pair last.
+Mechanism: `12_OBSERVED_FLOW.md` "FAILURE POINT 2".
 
 ---
 
 ## 8. Untethered capture
 
-The two faults that survive every tethered session (the USB permission dialog on roughly half of adapter
-attaches, absent with the persistent grant, §4; and the iPhone refusing to auto-reconnect until iOS forgets
-the box) only happen with no Mac attached, so the app captures itself. `logcat -d` dumps the ring buffer, so
-capture need not be running at the fault, only within the ring window afterwards. Capture is armed
-idempotently from every entry point (`MainActivity.onCreate`, `AutoClaim.trigger`, `BootReceiver`,
+Two faults occur only with no Mac attached, so the app captures itself:
+
+- the USB permission dialog on roughly half of adapter attaches (absent with the persistent grant, §4);
+- the iPhone refusing to auto-reconnect until iOS forgets the box.
+
+`logcat -d` dumps the ring buffer, so capture need not be running at the fault, only within the ring window
+afterwards. Capture is armed idempotently from every entry point (`MainActivity.onCreate`, `AutoClaim.trigger`, `BootReceiver`,
 `CarPlayMediaBrowserService.onCreate`, `UsbAttachActivity` when it runs; `LogCapture.start` call sites) and
 drains the backlog before tailing. `UsbAttachActivity` is reached through the `UsbHostManagementActivity`
 alias after GM's handler grants the uid; before the grant, `AdapterAttachReceiver` is the live route.
@@ -641,14 +691,17 @@ adb shell am force-stop android.car.usb.handler       # NOT optional
 The remediation the app prints (`LogCapture.grantCmdForUser`/`forceStopCmd`) is built from the running package
 name, so it is safe to copy.
 
-**The force-stop is the working remedy, cause unconfirmed.** A process that predates the grant can keep reporting
-`GRANTED` while `logd` still filters it to its own uid; the usual explanation (the `log` gid is assigned at
-fork) is refuted on this unit, where a process forked at boot also degraded (`11_HARDENING_PLAN.md` N25, root
-cause OPEN; `LogCapture` prints a different remediation after a fresh-process failure). Before the first
-capture file the engine asks logd once (`logcat -d -t 2000 -v threadtime -v uid`, retried up to 15 s only while
-the probe cannot run or returns no line) for a line of another uid; none = degrade the reported scope and print
-the force-stop command. Believe `effective`, never the granted flag. A probe that cannot run logs `whole-OS
-capture UNVERIFIED` and capture continues as requested.
+**The force-stop is the working remedy; cause unconfirmed.**
+
+- A process that predates the grant can keep reporting `GRANTED` while `logd` still filters it to its own uid.
+- The usual explanation (the `log` gid is assigned at fork) is refuted on this unit: a process forked at boot
+  also degraded (`11_HARDENING_PLAN.md` N25, root cause OPEN; `LogCapture` prints a different remediation after
+  a fresh-process failure).
+- Before the first capture file the engine asks logd once for a line of another uid
+  (`logcat -d -t 2000 -v threadtime -v uid`, retried up to 15 s only while the probe cannot run or returns no
+  line). None = degrade the reported scope and print the force-stop command.
+- Trust `effective`, never the granted flag. A probe that cannot run logs `whole-OS capture UNVERIFIED` and
+  capture continues as requested.
 
 The grant survives reboots and is lost by a full uninstall. The 2026-10-08 bench also saw `adb install -r`
 lose it (§4): check `capture_status` after any install and re-run the grant when scope reads degraded.
@@ -667,10 +720,10 @@ The same sheet holds Restart adapter Bluetooth, Reboot adapter, Forget pairing (
 "Last message" (also logged as `ui: <STATE> — <detail>`). `MGMT_GET_INFO` runs on every link-up; `ocbm_state`
 reads the box state.
 
-Export walks a ladder and reports the rung: SAF picker → mounted USB volume (`getExternalFilesDirs()`) →
-`MediaStore.Downloads` → path in `filesDir`. This unit has DocumentsUI (bench 2026-10-08, `230eaa7`), but the
-picker opens in its own task, which the CarPlay screen covers: the export sat pending until the app was brought
-forward (cancel processed ~43 s later, then MediaStore Downloads). Read it with
+Export tries, in order, and reports which one it used: SAF picker → mounted USB volume
+(`getExternalFilesDirs()`) → `MediaStore.Downloads` → path in `filesDir`. This unit has DocumentsUI (bench
+2026-10-08, `230eaa7`), but the picker opens in its own task, which the CarPlay screen covers: the export sat
+pending until the app was brought forward (cancel processed ~43 s later, then MediaStore Downloads). Read it with
 `adb shell content read --user 10 --uri content://media/external_primary/downloads/<id>`; `adb pull` of the
 Download path is permission-denied for the shell and `run-as` is blocked.
 
@@ -682,7 +735,7 @@ KDoc.
 
 ### 8.3 What to grep
 
-Start from a plain `adb logcat > logcat.log`; the unfiltered file is what shows the fault was NOT the app.
+Start from a plain `adb logcat > logcat.log`; only the unfiltered file can show that the fault was NOT the app.
 
 ```bash
 grep NETPROBE logcat.log                                    # the app's own narrative
@@ -701,12 +754,12 @@ platform one. `IDENTITY` anchors the PID filter and carries the build SHA (`asse
 discards the SHA in the filename).
 
 Every session emits one `SESSION v=3 …` line plus a `SESSION_DETAIL` block (`SessionSummary.SCHEMA_VERSION`);
-diff one line per session instead of reading gigabytes. The field set and order are a versioned contract (bump
+diff one line per session instead of reading full logs. The field set and order are a versioned contract (bump
 the version and append, never reorder). `origin=` is last: `usb_attach` | `launch` | `auto_attach` |
 `auto_boot` | `auto_bind` (`auto_*` = started by the auto-claim with no UI). A session not begun at a USB attach
 logs `perm_trampoline=none` and `serial=unknown` (deliberately not fabricated; `serial=sec_exception` is
 *defined* as "the attach-time grant did not land"), so `grep perm_trampoline=false` matches only sessions where
-a trampoline really saw a missing grant. A launch-origin session superseded by an attach closes as
+a trampoline saw a missing grant. A launch-origin session superseded by an attach closes as
 `exit=launch_superseded_by_attach` (distinct from `superseded_by_new_attach`).
 
 | Question | Grep |

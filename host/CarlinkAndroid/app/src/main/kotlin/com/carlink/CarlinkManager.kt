@@ -1,10 +1,14 @@
 package com.carlink
 
 import android.content.Context
+import android.content.res.Configuration
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Surface
+import com.carlink.aa.AaCapability
+import com.carlink.aa.AaController
+import com.carlink.aa.AaTls
 import com.carlink.audio.MicProfile
 import com.carlink.audio.MicrophoneCaptureManager
 import com.carlink.av.MediaAudioPlayer
@@ -187,6 +191,9 @@ class CarlinkManager(
         private const val VIDEO_WATCH_TICK_MS = 1_000L
         private const val VIDEO_STALL_KEYFRAME_MS = 8_000L
         private const val VIDEO_STALL_END_MS = 15_000L
+        private const val AA_RESTART_MIN_MS = 2_000L
+        private const val AA_RESTART_MAX_MS = 10_000L
+        private const val AA_REAL_SESSION_MS = 30_000L
         private const val VIDEO_PIPE_DEPTH = 64
 
         /** After an overlay closes, how long to wait for frames before assuming a stuck decoder. */
@@ -506,6 +513,20 @@ class CarlinkManager(
     // ---- microphone -------------------------------------------------------------------------
     private var microphoneManager: MicrophoneCaptureManager? = null
 
+    // ==================== Android Auto (the app is the head unit; the box pumps bytes over CH_IP) ====================
+    // docs/androidauto/00_ARCHITECTURE.md: the box switches the phone to AOAP (or runs the wireless bootstrap) and
+    // relays the TLS byte stream; this app terminates it, decodes A/V and sends input. Started by the box's
+    // PM_WIRED_AA / PM_WIRELESS_AA mode event, stopped by any other mode (macOS AppDelegate startAAOverOCBM).
+    private val aa =
+        AaController(
+            context,
+            log = { logInfo("[AA] $it", tag = Logger.Tags.ADAPTR) },
+            micProvider = { microphoneManager },
+            onEnded = { ran -> scope.launch { onAaEnded(ran) } },
+        )
+    private var aaRestartJob: Job? = null
+    private var aaRestartDelayMs = AA_RESTART_MIN_MS
+
     // ==================== Video watchdog ====================
     // A session can die without any box event reaching us (phone out of range mid-stream). Once video has
     // been on screen, frames that stop advancing are checked: a keyframe request first (a LIVE session,
@@ -769,7 +790,7 @@ class CarlinkManager(
                     // A new Surface is a new epoch: retire the old one first so its codec is
                     // released before a second is configured. This VPU's codec pool is small.
                     retireVideoEpoch("surface changed")
-                    if (client?.lanes != null) openVideoEpoch(finalSurface)
+                    if (client?.lanes != null || aa.active) openVideoEpoch(finalSurface)
                 }
             return
         }
@@ -1014,6 +1035,9 @@ class CarlinkManager(
             VehicleConfigSpec(
                 enablesHevc = caps.hevc,
                 name = config.boxName,
+                // Android Auto is opt-in on the box (docs/androidauto/02_ARBITRATION.md): advertise it exactly when
+                // this build can run the AA engine (it carries the head-unit credential, AaTls).
+                androidAuto = AaTls.credentialPresent(context),
                 width = g.width,
                 height = g.height,
                 maxFps = g.maxFps,
@@ -1059,6 +1083,9 @@ class CarlinkManager(
         preserveEscalation: Boolean = false,
     ) {
         logDebug("[LIFECYCLE] stop()", tag = Logger.Tags.VIDEO)
+        aaRestartJob?.cancel()
+        aaRestartJob = null
+        aa.stop("manager stop")
         cancelDelayedKeyframe()
         cancelReconnect()
         // Always clear the streaming-start timestamp: with preserveEscalation a stale value
@@ -1389,6 +1416,11 @@ class CarlinkManager(
      * Non-blocking; false when no subscribed session exists. Any thread.
      */
     fun requestSiri(): Boolean {
+        if (aa.active) {
+            aa.tapKey(AaCapability.Key.MICROPHONE1) // the Assistant: AA's mic button
+            logInfo("[AA] voice key -> Assistant", tag = Logger.Tags.ADAPTR)
+            return true
+        }
         val c = client ?: return false
         val ok = c.sendSiriPress()
         logInfo("[SIRI] press -> ${if (ok) "sent" else "dropped (not subscribed)"}", tag = Logger.Tags.ADAPTR)
@@ -1457,6 +1489,8 @@ class CarlinkManager(
     }
 
     /** Main thread. */
+    private fun isAaMode(m: Byte) = m == Ocbm.PM_WIRED_AA || m == Ocbm.PM_WIRELESS_AA
+
     private fun isCarPlayMode(m: Byte) = m == Ocbm.PM_WIRED_CP || m == Ocbm.PM_WIRELESS_CP
 
     /**
@@ -1471,8 +1505,59 @@ class CarlinkManager(
         if (state == State.STREAMING) setState(State.DEVICE_CONNECTED)
         if (state != State.DISCONNECTED) setStatusText("Waiting for phone...")
         videoStallSince = 0L
+        if (aa.active) return // Android Auto owns the screen and ends through its own mode handling
         retireVideoEpoch(reason)
         if (client?.lanes != null) videoSurface?.let { openVideoEpoch(it) }
+    }
+
+    /** The box's projection mode decides who owns the screen: Android Auto here, CarPlay otherwise. */
+    private fun onAaMode(
+        c: OcbmClient,
+        mode: Byte,
+    ) {
+        aaRestartJob?.cancel()
+        aaRestartJob = null
+        aaRestartDelayMs = AA_RESTART_MIN_MS
+        if (isAaMode(mode)) {
+            startAa(c, mode)
+        } else if (aa.active) {
+            aa.stop("box mode = ${Ocbm.pmName(mode)}")
+            videoSurface?.let { openVideoEpoch(it) } // the screen goes back to CarPlay
+        }
+    }
+
+    private fun startAa(
+        c: OcbmClient,
+        mode: Byte,
+    ) {
+        if (aa.active) return
+        retireVideoEpoch("Android Auto takes the screen")
+        aa.attachSurface(videoSurface)
+        val g = displayProfile?.geometry ?: PanelGeometry.fromConfig(config)
+        val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val seat = if (config.handDriveMode == 1) AaCapability.DriverSeat.RIGHT else AaCapability.DriverSeat.LEFT
+        aa.start(c, AaController.Panel(g.width, g.height, g.maxFps, g.dpi, config.boxName, night, seat), wireless = mode == Ocbm.PM_WIRELESS_AA)
+    }
+
+    /**
+     * A session ended on its own (stream ended, phone gone) while the box may still report AA: reopen it after
+     * 2 → 4 → 8 → 10 s, reset by a session that ran long enough to have been real (macOS scheduleAARestart).
+     */
+    private fun onAaEnded(ranForMs: Long) {
+        val c = client ?: return
+        if (!isAaMode(projectionMode)) {
+            videoSurface?.let { openVideoEpoch(it) }
+            return
+        }
+        if (ranForMs > AA_REAL_SESSION_MS) aaRestartDelayMs = AA_RESTART_MIN_MS
+        val d = aaRestartDelayMs
+        aaRestartDelayMs = minOf(aaRestartDelayMs * 2, AA_RESTART_MAX_MS)
+        logInfo("[AA] session ended while the box still reports ${Ocbm.pmName(projectionMode)} — reopening in ${d / 1000} s", tag = Logger.Tags.ADAPTR)
+        aaRestartJob =
+            scope.launch {
+                delay(d)
+                if (client === c && isAaMode(projectionMode)) startAa(c, projectionMode)
+            }
     }
 
     private fun onBoxStatus(
@@ -1516,6 +1601,10 @@ class CarlinkManager(
      * two-finger HID report the descriptor requires.
      */
     fun sendMultiTouch(touches: List<MessageSerializer.TouchPoint>) {
+        if (aa.active) {
+            aa.touch(touches)
+            return
+        }
         val c = client ?: return
         if (touches.isEmpty()) return
         for (t in touches.sortedBy { it.id }.take(MAX_CONTACTS)) {
@@ -1643,6 +1732,10 @@ class CarlinkManager(
      */
     @Synchronized
     private fun openVideoEpoch(surface: Surface) {
+        if (aa.active) {
+            aa.attachSurface(surface) // Android Auto owns the screen: its own renderer epoch on this surface
+            return
+        }
         val lanes = client?.lanes ?: return
         if (videoEpoch != null) return
         if (!surface.isValid) {
@@ -1653,9 +1746,9 @@ class CarlinkManager(
         val seq = videoEpochSeq.incrementAndGet()
         val pipe = SeamPipe(VIDEO_PIPE_BYTES, VIDEO_PIPE_DEPTH)
         val renderer =
-            VideoRenderer(config.width, config.height, surface) {
+            VideoRenderer(config.width, config.height, surface, onKeyframeNeeded = {
                 client?.requestKeyframe()
-            }
+            })
         renderer.start()
         val thread = lanes.runConsumer("cp-video", pipe) { renderer.consume(it) }
         lanes.videoSeam.attach(pipe)
@@ -1730,6 +1823,7 @@ class CarlinkManager(
         pendingSurface = null
         videoSurface = null
         retireVideoEpoch("surface destroyed")
+        aa.attachSurface(null)
     }
 
     /**
@@ -1853,6 +1947,7 @@ class CarlinkManager(
                     // giving way to anything else. Until 2026-11-30 this only updated the dashboard text,
                     // so an unpaired / radio-off iPhone left its last frame on screen indefinitely.
                     if (isCarPlayMode(prev) && mode != prev) endPhoneSession("box mode ${Ocbm.pmName(prev)} -> ${Ocbm.pmName(mode)}")
+                    onAaMode(c, mode)
                 }
             }
         }
@@ -2020,9 +2115,9 @@ class CarlinkManager(
     private fun checkVideoStall() {
         val e = videoEpoch
         val frames = e?.renderer?.framesRendered?.get() ?: 0L
-        // Nothing to watch: no epoch, no video yet (a fresh epoch waits for the phone), or no session.
+        // Nothing to watch: no epoch, no video yet (a fresh epoch waits for the phone), Android Auto, or no session.
         val inSession = state == State.DEVICE_CONNECTED || state == State.STREAMING
-        val watching = e != null && frames > 0L && inSession
+        val watching = !aa.active && e != null && frames > 0L && inSession
         if (!watching) {
             videoStallSince = 0L
             videoLastFrames = frames

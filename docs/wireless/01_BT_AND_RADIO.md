@@ -97,7 +97,7 @@ over RFCOMM. [NXP datasheet](https://www.nxp.com/docs/en/data-sheet/IW416.pdf) �
 The recorded reply intent precedes the RFCOMM write. `carplayd` starts after the first
 successful reply write. These runs used the supervisor path that requested AP bring-up
 before Bluetooth and could continue after AP bring-up failed. The AP helper checks
-hostapd, the local address, and DHCP when enabled. The 2026-11-28 worktree change gates
+hostapd, the local address, and DHCP when enabled. The 2026-11-28 supervisor change gates
 session radio startup on host presence and a nonempty, committed host SUBSCRIBE
 configuration. It stops the detached bring-up on failure of a required HAL operation.
 The external-AP role keeps its independent Bluetooth path. On 2026-11-28, a live
@@ -233,12 +233,6 @@ rootfs and both Realtek profile markers saved in its persist archive.
 The final flashed overlay applied VHT20 after requesting the configured
 country during AP startup.
 
-
-
-
-
-
-
 The same 2026-11-28 run identified `ccpa-iw416` and selected the baseline profile.
 Peer resolution took 4.41 s after the first browse. The box reached `RECORD` and the
 macOS host enqueued the first video frame. This single baseline run captured no
@@ -370,7 +364,9 @@ box's overlay can remove the boot opt-in and the locally provisioned signer.
    restore to 2048/18 slots and standard scan, then cleared the recovery marker.
    This bonded run did not produce an incoming RFCOMM accept event. Use fresh
    pairing to measure the incoming link the feature targets. The opt-in is off
-   after this test, and the bench `btd` is staged in RAM.
+   after this test, and the bench `btd` is staged in RAM (a manual, owner-directed
+   single-file bench transfer, not an install or update path; a unit carrying a
+   hand-copied part is INCOMPLETE and must not be distributed).
 
    The Fast Connectable-off fresh pair reached the first macOS video frame.
    Incoming RFCOMM accept to the first Wi-Fi configuration reply took 0.29 s,
@@ -409,64 +405,62 @@ The project's owned bring-up scripts (`wlan_on.sh`, `bt_on.sh`, `attach_bluetoot
 `wlan_off.sh`) are hardcoded to NXP IW416: `/lib/firmware/nxp/iw416_ko.tar.gz`,
 `insmod mlan.ko/moal.ko`, `fw_loader_linux` + `hciattach`.
 
-**This is the problem as it stood before the seam landed.** `tools/session_supervisor.sh` called
-those scripts by literal path at four sites. On a Realtek unit the files do not exist, so
-wireless bring-up **failed silently** while wired projection kept working — invisible because
-the calls run inside a detached `setsid sh -c` whose output is redirected and whose exit status
-is never examined. Those four sites now call `radio_hal.sh` (`session_supervisor.sh` —
-`wifi_ap_on` and `bt_on` inside `wireless_up`, `wifi_ap_off` at both `wireless_down` teardown
-branches); the old paths survive only in comments recording why they changed.
+**Before the seam,** `tools/session_supervisor.sh` called those scripts by literal path at four
+sites. On a Realtek unit the files do not exist, so wireless bring-up **failed silently** while
+wired projection kept working. The failure was invisible: the calls ran inside a detached
+`setsid sh -c` whose output was redirected and whose exit status was not examined. Those four
+sites now call `radio_hal.sh` (`session_supervisor.sh`: `wifi_ap_on` and `bt_on` inside
+`wireless_up`, `wifi_ap_off` at both `wireless_down` teardown branches). The old paths remain
+only in comments recording the change.
 
 #### Why "it's Linux, it should be generic" does not apply here
 
-Genericity on a normal distro is manufactured by four things this platform lacks:
+On a standard distribution, four things make radio bring-up generic. This platform has none of
+them:
 
 1. **In-tree drivers.** `88x2cs.ko` (Realtek SDIO), `bcmdhd.ko` (Broadcom FullMAC),
    `moal.ko`/`mlan.ko` (NXP) are out-of-tree vendor forks. Realtek's SDIO 8822 parts are still
    not mainline; `bcmdhd` is Broadcom's out-of-tree driver, not mainline `brcmfmac`.
 2. **udev/modalias auto-binding.** Normally the device advertises an ID and udev loads the
-   matching module unattended. There is no such rule for these vendor modules, so *something*
-   must read the SDIO ID and choose. That something is shell.
-3. **cfg80211/nl80211 as one API.** That layer is what makes `wlan0` mean the same thing
-   everywhere. These drivers each invented their own naming knob instead — `if2name=`,
-   `iface_name=`, `uap_name=`.
+   matching module unattended. No such rule exists for these vendor modules, so a shell script
+   must read the SDIO ID and choose.
+3. **cfg80211/nl80211 as one API.** That layer makes `wlan0` mean the same thing everywhere.
+   These drivers each use their own naming parameter instead: `if2name=`, `iface_name=`,
+   `uap_name=`.
 4. **A standard firmware loader.** Each vendor ships a tarball with its own layout, extracted to
    `/tmp` at boot.
 
-Busybox is not the issue — it is a userspace toolbox and provides `ifconfig`/`ip` fine. The gap
-is below it, in a 2014 kernel (3.14.52) with no in-tree support for any of these parts.
+Busybox is not the gap; it provides `ifconfig`/`ip`. The gap is the 2014 kernel (3.14.52), which
+has no in-tree support for any of these parts.
 
-**The consequence that shapes the design:** once the driver is loaded and the controller
-attached, everything above genuinely *is* generic — `hci0`, `hciconfig`, BlueZ mgmt, `hostapd`
-all behave uniformly, and an audit of the Rust sources found **no hard chipset dependency
-anywhere**. So the chipset-specific region is exactly the span where mainline's abstraction
-would have applied and doesn't. The HAL is not inventing an abstraction; it is rebuilding the
-missing one, at precisely that boundary.
+**Design consequence:** once the driver is loaded and the controller attached, everything above
+is generic: `hci0`, `hciconfig`, BlueZ mgmt and `hostapd` behave uniformly, and an audit of the
+Rust sources found **no hard chipset dependency**. The chipset-specific region is the span that
+mainline's abstraction would cover. The HAL rebuilds that missing abstraction at that boundary.
 
 ### 2. The rule
 
 **Never branch on a chipset whitelist for behaviour.** An unrecognised variant falls off the end
-of a `case` and gets no path at all. This is already `tools/ncm_base_install.sh`'s governing
-constraint and it applies here unchanged. A chip-name table for *logging* is fine; nothing may
-act on it.
+of a `case` and gets no path. The same constraint governs `tools/ncm_base_install.sh`. A
+chip-name table for *logging* is allowed; nothing may act on it.
 
 ### 3. Adopt the vendor's mapping, not their mechanism
 
-Every unit ships `/script/init_bluetooth_wifi.sh` — the vendor's own SDIO-ID dispatcher — plus
-`attach_bluetooth.sh`. `ncm_base_install.sh` deliberately preserves them (`is_radio()` protects
-them by explicit basename), and its comments already anticipate this seam: on non-IW416 units the
-vendor scripts "are KEPT and become the on-demand radio path".
+Every unit ships `/script/init_bluetooth_wifi.sh` (the vendor's SDIO-ID dispatcher) and
+`attach_bluetooth.sh`. `ncm_base_install.sh` preserves them (`is_radio()` protects them by
+explicit basename); its comments state that on non-IW416 units the vendor scripts "are KEPT and
+become the on-demand radio path".
 
 Separate the vendor's **observations** from their **choices** (CLAUDE.md doctrine):
 
 * **Observations — adopt verbatim.** The per-chip `insmod` lines with their parameters, the
   attach helper with its baud and protocol, the firmware tarball path, and the *ordering
   constraints* (on 0xc822 and SD8987 the BT attach must wait for the WLAN driver or the chip
-  wedges). These are fleet-deployed and working, and are not re-derivable by us for parts we do
-  not own.
+  wedges). They are fleet-deployed and working, and cannot be re-derived for parts the project
+  does not own.
 * **Choices — do not inherit.** Executing the dispatcher wholesale re-imports:
-  - `/script/attach_bluetooth.sh &` — **fork-and-return**, which is exactly the uncoordinated
-    double-bring-up recorded in "HISTORICAL — bring-up race and health check" below, which fought itself for 7+ minutes;
+  - `/script/attach_bluetooth.sh &` — **fork-and-return**: the uncoordinated double bring-up
+    recorded in "HISTORICAL — bring-up race and health check" below, which did not converge in 7+ minutes;
   - the Broadcom branch backgrounding `brcm_patchram_plus` the same way;
   - the SD8987 branch's `dmesg | grep "woal_request_fw failed" && reboot`, a reboot inside a
     radio bring-up that would bypass `session_supervisor`'s escalation ladder and its persistent
@@ -477,38 +471,42 @@ Separate the vendor's **observations** from their **choices** (CLAUDE.md doctrin
 **The AP layer is always ours — never delegate it.** On a stripped box the vendor's
 `start_bluetooth_wifi.sh` reads config through `riddleBoxCfg`, which the OCBM base removes. The
 calls are *not* `test -e`-guarded, so with it gone that script seds an **empty `wpa_passphrase`
-into `/etc/hostapd.conf`** — persistent, on flash — and falls back to `WLANIP=<ADAPTER_IP>`,
+into `/etc/hostapd.conf`** (persistent, on flash) and falls back to `WLANIP=<ADAPTER_IP>`,
 which is NCM's own address, then repoints the DHCP pool onto the management subnet. Its teardown
-`killall`s every `udhcpd`, including NCM's. That is the control channel you are standing on.
+`killall`s every `udhcpd`, including NCM's, which carries the management control channel.
 
 ### 4. The two scripts
 
 #### `boards/ccpa-imx6ul/rootfs/script/radio_detect.sh` — read-only, emits `/tmp/radio_caps`
 
-Two phases, because the useful facts split cleanly by cost:
+Two phases, split by cost:
 
 * **Cheap, pre-driver (milliseconds):** SDIO `(vendor, device, class)` via a **glob** of
-  `/sys/bus/sdio/devices/*/` — never the vendor's hardcoded `mmc0:0001:1`, which encodes a host
-  index and an RCA that are enumeration accidents. Firmware tree, `*_ko.tar.gz`, attach-helper
-  presence, backend tier.
+  `/sys/bus/sdio/devices/*/`, never the vendor's hardcoded `mmc0:0001:1` (its host index and
+  RCA are enumeration artefacts). Firmware tree, `*_ko.tar.gz`, attach-helper presence, backend
+  tier.
 * **Post-load:** the interface name and MACs, obtained by **enumerating** `/sys/class/net/*` for
-  `wireless`/`phy80211` — never by assuming `wlan0`.
+  `wireless`/`phy80211`, never by assuming `wlan0`.
 
-Backend tiers, first match wins: **`baseline`** (added 2026-10-30) — the mainline baseline image
-(`/etc/baseline-release` and its own `/usr/sbin/radio`): no vendor dispatcher and no module tarball exist
-there, the image's `radio up` identifies the chip by its SDIO id and loads that chip's drivers from the kernel
-module tree, so `radio_hal.sh` calls `radio up` for `wifi_ap_on`/`bt_on`, keeps its own convergence tests
-(enumerated interface; a real HCI name read, strict) and its own AP layer (`radio_ap_up.sh`, shared with
-`mapped` through `ap_layer_up`), and names no chip; `sco_on` has no mapping there (exit 3). VERIFIED on the
-IW416 unit (`baseline/README.md` §7.0e). Then `owned` (`/script/wlan_on.sh` + `bt_on.sh`), `mapped` (the
-vendor dispatcher), `none`.
+Backend tiers, first match wins:
+
+1. **`baseline`** (added 2026-10-30): the mainline baseline image (`/etc/baseline-release` and
+   its own `/usr/sbin/radio`). No vendor dispatcher or module tarball exists there; the image's
+   `radio up` identifies the chip by its SDIO id and loads that chip's drivers from the kernel
+   module tree. `radio_hal.sh` calls `radio up` for `wifi_ap_on`/`bt_on`, keeps its own
+   convergence tests (enumerated interface; a strict real HCI name read) and its own AP layer
+   (`radio_ap_up.sh`, shared with `mapped` through `ap_layer_up`), and names no chip. `sco_on`
+   has no mapping there (exit 3). Verified on the IW416 unit (`baseline/README.md` §7.0e).
+2. **`owned`** (`/script/wlan_on.sh` + `bt_on.sh`).
+3. **`mapped`** (the vendor dispatcher).
+4. **`none`**.
 
 The mapping is extracted with **no chipset table**: intersect the modules in *this unit's own
-tarball* with *this unit's own dispatcher's* `insmod` lines. A part nobody anticipated still
+tarball* with *this unit's own dispatcher's* `insmod` lines. An unanticipated part still
 resolves, because every unit ships a dispatcher that knows its silicon and a tarball that names
 its modules.
 
-Two extraction details that only testing revealed:
+Two extraction details found in testing:
 
 * Anchor the `insmod` match on `/tmp/` — the dispatcher's success/failure `echo` strings also
   contain `insmod <module>`, and a greedy `sed` picks the echo.
@@ -517,8 +515,8 @@ Two extraction details that only testing revealed:
 ##### The SCO/HFP lines are extracted PER BRANCH, and that is not the same problem (2026-09-03)
 
 `RADIO_BT_SCO_MTU_CMD` and `RADIO_BT_SCO_ROUTE_CMD` join the descriptor, carrying the vendor's own
-post-attach SCO setup so `sco_on` can put it back after the daemon's controller reset. The insmod
-and attach lines are discriminated *for free* — by which modules the unit's tarball holds and which
+post-attach SCO setup so `sco_on` can restore it after the daemon's controller reset. The insmod
+and attach lines are discriminated implicitly, by which modules the unit's tarball holds and which
 attach helper it ships. **The SCO lines are not.** They appear in several chipset branches with
 different contents:
 
@@ -529,14 +527,14 @@ different contents:
 | `0x4358` / `0xaa31` (BCM4358) | `hciconfig hci0 scomtu 240:32` | `hcitool -i hci0 cmd 0x3f 0x1c 0x01 0x02 0x00 0x00 0x00` |
 | `0x9149` / `0x9141` / `0x9159` (NXP) | `hciconfig hci0 scomtu 240:32` | `hcitool -i hci0 cmd 0x3f 0x1d 0x00` |
 
-A whole-file `head -1` would hand one chip another chip's vendor-opaque HCI command — the
-no-chipset-whitelist rule violated from the other side. So `attach_branch()` selects the branch by
-**this unit's own SDIO id** against the dispatcher's own `if/elif` chain: still no table, still no
-whitelist, and an id the dispatcher never mentions yields nothing, so the seam reports `unsupported`
-honestly. Three details the extraction needs:
+A whole-file `head -1` would hand one chip another chip's vendor-opaque HCI command, which breaks
+the no-chipset-whitelist rule from the other side. `attach_branch()` therefore selects the branch by
+**this unit's own SDIO id** against the dispatcher's own `if/elif` chain. No table or whitelist is
+involved; an id the dispatcher does not mention yields nothing, and the seam reports `unsupported`.
+Three details the extraction needs:
 
 * **Count `if`/`fi` depth.** The NXP branches close an inner `if [ $configBurned -eq 0 ]` *before*
-  their `scomtu` line, so "stop at the first `fi`" drops the very lines we came for.
+  their `scomtu` line, so "stop at the first `fi`" drops the lines being extracted.
 * **A single-branch attach script is its own branch.** The owned IW416 rewrite has no `sdioCardID`
   dispatch at all; falling back to the whole file is correct there and only there.
 * **Strip trailing comments.** The owned rewrite annotates inline
@@ -557,7 +555,7 @@ Exit `0` converged now · `1` ran and failed · `2` already converged · `3` uns
 unit. Single-flight `mkdir` locks per subsystem; state published atomically to
 `/tmp/.radio_wlan_state` and `/tmp/.radio_bt_state`.
 
-Three contract clauses, each bought with a real failure:
+Three contract clauses, each from an observed failure:
 
 1. **Convergent on return, never fork-and-return.** When an `_on` verb returns 0 the radio is up
    *and responsive* and nothing it started is still in flight.
@@ -571,13 +569,14 @@ Three contract clauses, each bought with a real failure:
    exists to decide.
 
 **Naming is load-bearing.** The supervisor's teardown runs in a detached `sh -c` whose own argv
-its own `pkill` patterns can see — a bug this project already paid for once (2026-08-01: a plain
-`pkill -f` killed the teardown subshell before it reached `wlan_off`, orphaning a still-beaconing
-AP). So the script name and every verb must avoid `carplayd`, `btd`,
-`ocbmd`, `hostapd`. Audited clear; re-audit before renaming a verb.
-The opposite trap is just as real (measured 2026-10-30 on the mainline baseline, BusyBox 1.38): **`pgrep -f` /
-`pkill -f` read only the first 1 KiB of a command line**, and `wireless_up`'s bring-up wrapper is a 4,204-byte `sh -c`
-that names `/usr/sbin/btd` at byte 4,157, so `pgrep -f` could not see it during its radio phase and a second edge
+its own `pkill` patterns can see (2026-08-01: a plain `pkill -f` killed the teardown subshell
+before it reached `wlan_off`, orphaning a still-beaconing AP). The script name and every verb
+must therefore avoid `carplayd`, `btd`, `ocbmd`, `hostapd`. Audited clear; re-audit before
+renaming a verb.
+The opposite trap (measured 2026-10-30 on the mainline baseline, BusyBox 1.38): **`pgrep -f` /
+`pkill -f` read only the first 1 KiB of a command line**, and `wireless_up`'s bring-up wrapper was then a 4,204-byte `sh -c`
+that named `/usr/sbin/btd` at byte 4,157 (it is about 4.4 KiB since the 2026-11-28 `projection_config_ready`/radio-event
+additions, with `/usr/sbin/btd` still near its end, far past the 1 KiB window), so `pgrep -f` could not see it during its radio phase and a second edge
 started a second `btd`. The supervisor finds `btd` and the wrapper with `grep -qs '[/]usr/sbin/btd'
 /proc/[0-9]*/cmdline` (reads the whole command line) and its teardowns `kill` that list before their `pkill`s
 (baseline/README.md §7.0f).
@@ -589,8 +588,8 @@ other state still gets the full probe.
 
 **The owned AP layer is invoked as `/script/radio_ap_up.sh`, never
 `/script/start_bluetooth_wifi.sh`.** Every unit already ships a vendor file at that second path,
-so testing it for existence proves the file is there, not that it is ours — and running the
-vendor copy is the destructive case in §3.
+so an existence test proves the file is there, not that it is ours, and running the vendor copy
+is the destructive case in §3.
 
 ### 5. Hardware-validated results (RTL8822CS, 2026-08-15)
 
@@ -604,101 +603,114 @@ Detection and mapping, on a chipset with **no repo backend**:
     RADIO_BT_AFTER_WLAN=1
     RADIO_BACKEND=mapped
 
-Bring-up: `wlan0` appeared with a valid per-unit MAC (the address itself is not recorded here — same
-rationale as commit 42f5052: this repo is public and a hardware address is trackable); `hci0`
-converged in ~2 s and answered a real name read (`RTK_BT_4.2`, `UP RUNNING`, 57 events / 69
-commands exchanged); the attach helper
-survived the SSH session closing; `ncm0` and the management channel were untouched throughout.
-`sta0` did **not** appear — `if2name=sta0` names the *secondary* interface, which requires
-STA/P2P mode (no `wpa_supplicant` on this unit), so `wlan0` is genuinely primary on Realtek,
-consistent with the vendor's BT wait being on `wlan0`.
+Bring-up:
+
+* `wlan0` appeared with a valid per-unit MAC. The address is not recorded here (same rationale as
+  commit 42f5052: this repo is public and a hardware address is trackable).
+* `hci0` converged in ~2 s and answered a real name read (`RTK_BT_4.2`, `UP RUNNING`, 57 events /
+  69 commands exchanged).
+* The attach helper survived the SSH session closing; `ncm0` and the management channel were
+  untouched throughout.
+* `sta0` did **not** appear: `if2name=sta0` names the *secondary* interface, which requires
+  STA/P2P mode (no `wpa_supplicant` on this unit). `wlan0` is primary on Realtek, consistent with
+  the vendor's BT wait being on `wlan0`.
 
 #### Four defects found only by running it
 
 1. **Presence ≠ ownership.** The first `wifi_ap_on` would have run the *vendor's*
    `start_bluetooth_wifi.sh`. Fixed by the unambiguous `radio_ap_up.sh` name. Verified after the
    fix: `hostapd.conf` still `wpa_passphrase=<box default passphrase>`, `ncm0` still `<ADAPTER_IP>`.
-2. **`UP RUNNING` is a lie.** A wedged controller reported `UP RUNNING` while every name read
-   timed out — docs/wireless/01_BT_AND_RADIO.md reproduced live. The responsiveness check is what caught it.
+2. **`UP RUNNING` does not prove a live controller.** A wedged controller reported `UP RUNNING`
+   while every name read timed out (the dead-radio case in "Fix 1" below, reproduced live). The
+   responsiveness check caught it.
 3. **Reclaim the UART before re-attaching.** Attaching while the previous helper still held
-   `ttymxc2` produced `OP_H5_SYNC Transmission timeout` → `Retransmission exhausts`. Correct
-   recovery needs the helper killed, **the line-discipline module rmmod'd**, and the reset GPIO
-   driven `1` → `0` (polarity matters; the other way is a no-op that looks right in the log),
-   then re-insmod and re-attach, retried. With that, the HAL **recovers a wedged controller** —
-   something the vendor path cannot do, since its existence-only check never notices.
+   `ttymxc2` produced `OP_H5_SYNC Transmission timeout` → `Retransmission exhausts`. Recovery
+   needs the helper killed, **the line-discipline module rmmod'd**, and the reset GPIO driven
+   `1` → `0` (polarity matters; the reverse is a no-op that looks correct in the log), then
+   re-insmod and re-attach, retried. With that, the HAL **recovers a wedged controller**; the
+   vendor path cannot, because its existence-only check never detects the wedge.
 4. **The probe is not a clean oracle.** Measured: this controller intermittently times out a
-   name read, roughly one attempt in four, with the next second's attempt succeeding. This
-   drives an asymmetry worth stating generally: **strict to declare success, reluctant to
-   destroy.** A false negative on "is it already up?" does not merely misreport — it resets a
-   working chip, which during a live session drops the phone. Decisions therefore use a spaced
-   multi-attempt probe; poll loops keep the single-shot.
+   name read, roughly one attempt in four, with the next second's attempt succeeding. Rule:
+   **strict to declare success, reluctant to destroy.** A false negative on "is it already up?"
+   resets a working chip, which during a live session drops the phone. Decisions therefore use a
+   spaced multi-attempt probe; poll loops keep the single-shot.
 
-### 6. Where it installs, and why not in the OCBM installer
+<a id="6-where-it-installs-and-why-not-in-the-ocbm-installer"></a>
+### 6. Where it installs
 
-**The HAL belongs to the baseline conversion (`ncm_base_install.sh`), not to
-`ocbm_install.sh`.** The baseline is where the vendor stack is stripped and the owned boot path
-lands; the radio platform is a property of the *converted unit*, not of OCBM. OCBM merely
-consumes it.
+**The HAL is installed by the baseline conversion (`ncm_base_install.sh`) and is also part of the one OCBM set.**
+Installing these three set lines on the NCM base is an owner-approved Rule #1 exception (2026-11-30), the only
+one: the base is not an OCBM install, and OCBM itself installs only as the complete set.
+The baseline conversion strips the vendor stack and installs the owned boot path, so it installs the
+seam. `radio_detect.sh`, `radio_hal.sh` and `radio_ap_up.sh` are also lines of `baseline/common/shared/ocbm-set`,
+so every OCBM install, update or flash (`ocbm_install.sh`, `ocbm_overlay.sh`) installs them with the rest of the
+set. There is no OCBM install without the seam.
 
 **The seam is installed on purpose.** Chipset-specific bring-up, drivers and firmware are never installed from the
 repo overlay (those are the IW416 baseline's; each unit keeps its own). `radio_detect.sh`, `radio_hal.sh` and
-`radio_ap_up.sh` are the sanctioned exception and ARE installed (the `ncm_base_install.sh` boot path, and
-`ocbm_install.sh --full`): they carry no firmware path, no module name and no attach-helper invocation, and resolve
-a unit's bring-up at runtime from that unit's own dispatcher, so they cannot put one chip's bring-up on another
-chip's board. `is_radio()` matches `radio_*`, so they are protected from deletion too. Removing them from an
-install list to "restore compliance" leaves every non-IW416 unit with callers naming scripts it does not have.
+`radio_ap_up.sh` are the sanctioned exception and ARE installed (the `ncm_base_install.sh` boot path, and every
+OCBM installer as part of the complete set). They carry no firmware path, no module name and no attach-helper
+invocation, and resolve a unit's bring-up at runtime from that unit's own dispatcher, so they cannot put one chip's
+bring-up on another chip's board. `is_radio()` matches `radio_*`, so they are also protected from deletion. Removing
+them from an install list to "restore compliance" leaves every non-IW416 unit with callers naming scripts it does
+not have, and an OCBM install without them is INCOMPLETE.
 
-But `ocbm_install.sh --full` ships `session_supervisor.sh`, which is the HAL's *caller*. So the
-OCBM installer must **assert** the seam exists on the target rather than assume it — which is
-exactly the manifest cross-reference check §7 lists: for every shipped `*.sh`, extract its
-absolute-path references and require each to be in the manifest, present on the target, or
-explicitly declared optional. Run against the manifest **as it stood before the seam landed**, on a
-Realtek unit, that check would have failed on `wlan_on.sh`, `bt_on.sh`, `wlan_off.sh` — catching the
-real failure three phases before anything switched.
+The OCBM set ships `session_supervisor.sh`, the HAL's *caller*. The OCBM installer must therefore
+**assert** that the seam exists on the target, not assume it. This is the manifest cross-reference
+check listed in §7: for every shipped `*.sh`, extract its absolute-path references and require each
+to be in the manifest, present on the target (provided by the base conversion), or explicitly
+declared an optional reference. Run against the
+manifest **as it stood before the seam landed**, on a Realtek unit, that check would have failed on
+`wlan_on.sh`, `bt_on.sh`, `wlan_off.sh`, three phases before anything switched.
 
-> **DO NOT READ THE NEXT SENTENCE AS "THIS CLASS OF FAILURE IS CLOSED." IT IS NOT, AND IT COST A
-> FULL DAY ON 2026-08-28.** What was re-checked on 2026-08-16 is narrow: the supervisor no longer
-> names `wlan_on.sh`/`bt_on.sh` (the old paths survive there only as a comment), and `--full` ships
-> the seam. The *mechanism* that made those failures silent is untouched and is still live today:
+> **Warning: this class of failure is not closed (it cost a full day on 2026-08-28).** The
+> 2026-08-16 re-check is narrow: the supervisor no longer names `wlan_on.sh`/`bt_on.sh` (the old
+> paths remain there only as a comment), and the one OCBM set includes the seam. The *mechanism*
+> that made those failures silent is narrowed but still live:
 >
-> - `tools/session_supervisor.sh` (`wireless_up` for `wifi_ap_on`/`bt_on`, `wireless_down` and its teardown
->   branches for `wifi_ap_off`/`bt_off`) calls
->   `sh /script/radio_hal.sh <verb> >/tmp/{wlan,bt}.log 2>&1` inside a detached `setsid`
->   wrapper. **There is no `$?` check at any of those call sites** (the `bt_on` call pipes through `tee`,
->   so even the pipeline's status is `tee`'s).
-> - So if `/script/radio_hal.sh` or `/script/radio_detect.sh` is simply ABSENT from the target, the
->   shell writes `sh: /script/radio_hal.sh: not found` into `/tmp/bt.log` and the supervisor carries
->   on exactly as if the radios had converged.
-> - **Nothing else notices.** The OCBM claim, `CT_HELLO_ACK`, the MFi relay (a real 945-byte
+> - `tools/session_supervisor.sh` calls `sh /script/radio_hal.sh <verb>` inside detached `setsid`
+>   wrappers. `wireless_up` checks the `wifi_ap_on` (`/tmp/wlan.log`) and `bt_on` (`/tmp/bt.log`)
+>   status: any status other than 0 or 2 logs `[radio_startup] event=ap_failed` or
+>   `event=bluetooth_failed` and `[sup] ... bring-up stopped (radio HAL status N)` to `/tmp/box.log`
+>   and ends the bring-up before `btd` starts. The `wireless_down` teardown calls (`wifi_ap_off`
+>   to `/tmp/wlan_off.log`, `bt_off` to `/tmp/bt_off.log`) have no status check.
+> - If `/script/radio_hal.sh` or `/script/radio_detect.sh` is ABSENT from the target, the
+>   shell writes `sh: /script/radio_hal.sh: not found` into the verb's log and the bring-up stops
+>   with a non-zero status in `/tmp/box.log`. That line reaches the host only through `CH_LOG`,
+>   after the host enables it with `CT_LOG_CTL`.
+> - **No protocol step detects it.** The OCBM claim, `CT_HELLO_ACK`, the MFi relay (a real 945-byte
 >   certificate and 128-byte signature), `CT_SUBSCRIBE` and `HOST_PRESENT` all still succeed,
->   because none of them touch the radio path. The box looks healthy from every angle the host can
->   see, and Bluetooth simply never exists.
+>   because none of them touch the radio path. The box looks healthy to the host while
+>   Bluetooth never comes up.
 >
-> **If you are debugging "BT does nothing", do these two things first:**
-> 1. `ls /script/radio_hal.sh /script/radio_detect.sh` on the target. A targeted `ocbm_push.sh` does
->    NOT install them — its default set is `ocbmd` + `btd` — so a box can hold a
->    supervisor that depends on files it never received.
-> 2. `cat /tmp/bt.log /tmp/wlan.log`. That is the ONLY place the failure is written.
+> **When debugging "BT does nothing", check these first:**
+> 1. `ls /script/radio_hal.sh /script/radio_detect.sh` on the target. A box that received hand-copied
+>    parts (for example from the removed subset tool `ocbm_push.sh`, whose default set was `ocbmd` +
+>    `btd`, or a manual `box_deploy.sh`/`scp` transfer) can hold a supervisor that depends on files it
+>    never received. Such a box is an INCOMPLETE install and must not be distributed; reinstall the
+>    complete set with `tools/ocbm_install.sh` (or reflash the overlay from `tools/ocbm_overlay.sh`).
+> 2. `cat /tmp/bt.log /tmp/wlan.log` for the HAL's own output, and `grep radio_startup /tmp/box.log`
+>    for the supervisor's stop status.
 >
 > Then read `CT_BOX_HEALTH` bit 0 (`BH_HCI_PRESENT`), which since 2026-08-29 means `hci0` is UP via
-> `HCIGETDEVINFO`. A health of `0x50` (`btd|rootfs-ok`) with bit 0 clear is this fault's
-> exact signature. Full account: `../ops/06_CORRECTIONS_LEDGER.md` `R-20W-5`.
+> `HCIGETDEVINFO`. A health of `0x50` (`btd|rootfs-ok`) with bit 0 clear was this fault's exact signature on 2026-08-28;
+> since the 2026-11-28 status checks stop the bring-up before `btd` starts, bit 4 (`btd`) is now clear too. Full account: `../ops/06_CORRECTIONS_LEDGER.md` `R-20W-5`.
 >
-> Two facts this document predates and does not otherwise mention: `hci_uart` is a **loadable
-> module** on the CCPA, shipped inside `/lib/firmware/nxp/iw416_ko.tar.gz` — if nothing `insmod`s it
-> the `n_hci` line discipline is never registered and `hciattach` fails `EINVAL`. And the box's
-> `/tmp` is a **tmpfs on a USB-powered device**, so unplugging it to move it between bench and head
-> unit IS a power loss: `/tmp/radio_caps` and any extracted `.ko` vanish on every move. `radio_hal.sh`
-> now re-derives both, but any future step that caches into `/tmp` must assume it starts empty.
+> Two related facts: `hci_uart` is a **loadable module** on the CCPA, shipped inside
+> `/lib/firmware/nxp/iw416_ko.tar.gz`; if nothing `insmod`s it, the `n_hci` line discipline is
+> never registered and `hciattach` fails `EINVAL`. The box's `/tmp` is a **tmpfs on a USB-powered
+> device**, so unplugging it to move it between bench and head unit IS a power loss:
+> `/tmp/radio_caps` and any extracted `.ko` vanish on every move. `radio_hal.sh` re-derives both;
+> any future step that caches into `/tmp` must assume it starts empty.
 
-The narrow re-check: the supervisor names only `radio_hal.sh`, and `--full` now ships the seam. The
-generic assertion is still unwritten — see §7, and note that `tools/ocbm_push.sh` now warns when the
-supervisor is pushed to a box missing the seam, which is a guard at the point the mistake is made
-rather than a check in an installer nobody ran.
+Current state: the supervisor names only `radio_hal.sh`, and the one OCBM set includes the seam,
+so every installer ships it with the supervisor. The generic assertion is still unwritten (§7).
+The warning once in `tools/ocbm_push.sh` for a supervisor pushed to a box missing the seam was
+removed with that tool: `ocbm_push.sh` installed a subset of OCBM and has been deleted.
 
-That is the correct framing of what went wrong: **not a rule violation, a rule gap.** The WLAN
-variant rule policed radio *files* in both directions but had no assertion over radio
-*references inside non-radio files the installer ships*.
+Classification: **a rule gap, not a rule violation.** The WLAN variant rule policed radio *files*
+in both directions but had no assertion over radio *references inside non-radio files the
+installer ships*.
 
 ### 6b. Wireless CarPlay session, RTL8822CS, 2026-08-15
 
@@ -712,16 +724,15 @@ With the radios up through the seam and the macOS host app connected over OCBM:
     100+ iAP2 metadata messages; three album artworks up to 141 KB
     steady state: 33-36 fps, jitter 24-30 ms, AVmon gaps=0 fails=0
 
-**One transient worth chasing.** During establishment the video decoder produced bursts of
+**Open: startup decode transient.** During establishment the video decoder produced bursts of
 `Frame enqueued with decode failures — requesting keyframe to re-sync`, peaking at 136 in a
 single second, with `hvcC` re-parsed repeatedly alongside them. It self-clears within ~90 s and
-the session then runs cleanly, so it is a startup-latency annoyance rather than a session
-killer. The shape — an IDR request following each failure, and a fresh `hvcC` parse following
-each IDR — suggests the decoder session is being rebuilt against every re-sync request in a
-brief feedback loop. Note the *decrypt* counters are clean (`fail=0`) throughout, so this is
-strictly downstream of decryption.
+the session then runs cleanly: a startup-latency issue, not a session failure. The pattern (an
+IDR request after each failure, a fresh `hvcC` parse after each IDR) suggests the decoder
+session is rebuilt on every re-sync request in a brief feedback loop. The *decrypt* counters
+are clean (`fail=0`) throughout, so the fault is downstream of decryption.
 
-**Interface selection (corrected 2026-10-30).** This Realtek run used `wlan0`, the name
+**Interface selection (2026-10-30).** This Realtek run used `wlan0`, the name
 the Rust side hardcoded at the time. Shared Rust now enumerates wireless interfaces through
 `/sys/class/net/*/phy80211`, prefers `wlan0` among multiple candidates and falls back to
 `wlan0` if enumeration finds none. Mainline IW416 uses `mlan0`. For radio tuning, identify
@@ -746,12 +757,13 @@ characters). What survives after that depends on the role:
 
 The box-AP SSID overwrite is long-standing — the old `wlan_on.sh` did the identical `sed` — but
 it sits awkwardly against docs/carplay/04_CAPABILITIES_AND_CONFIG.md's doctrine that configurable CarPlay state is app-driven and
-the box presents app-pushed config. In box-AP mode the box currently names its own AP and the
-app cannot override it. Left as-is for now because changing it would alter behaviour on the
-IW416 baseline too, but it is a doctrine gap, not a design decision.
+the box presents app-pushed config. In box-AP mode the box names its own AP and the app cannot
+override it. Status: unchanged, because changing it would also alter IW416 baseline behaviour.
+It is a doctrine gap, not a design decision.
 
-**Bluetooth: the app pushes no name at all.** There is no `bt_name` key; the box self-derives
-`ccpa-<4hex>`. Naming is a *box* concern in both roles, so an app that wants to brand the BT
+**Bluetooth: the app pushes no name at all.** There is no `bt_name` key; the box names itself. The seam's `bt_on`
+sets `ccpa-<4hex>`, then `btd` overwrites it with `CarLink-<suffix>` (`accessory_name("CarLink")`), which is what the
+phone sees; only the box-AP SSID uses `ccpa-<4hex>` (see "One box, one name" below and §7). Naming is a *box* concern in both roles, so an app that wants to brand the BT
 identity currently cannot.
 
 #### One box, one name — the intent, and why it is NOT yet achieved
@@ -765,16 +777,16 @@ raises none, so "one name" does not apply there; the adapter still advertises `C
 Wi-Fi and Bluetooth must advertise the same `ccpa-<4hex>`, and deriving it per-radio does not
 achieve that. The sources disagree: on the RTL8822CS unit the Wi-Fi MAC and the BT controller
 address share no octets at all (Realtek programs no `bd_addr`, so the controller uses its own
-efuse), so the two derivations yield different suffixes. Which name a radio picked would depend on
-which radio happened to be up when it was asked — and in the BT-only bridge role the WLAN driver is
-never loaded at all, so Bluetooth would silently take the *other* name. It could also change between
-boots, and the phone stores the name in its bonded record.
+efuse), so the two derivations yield different suffixes. The name a radio picked would depend on
+which radio was up when asked. In the BT-only bridge role the WLAN driver is never loaded, so
+Bluetooth would silently take the *other* name. The name could also change between boots, and the
+phone stores it in its bonded record.
 
-So the **shell** side resolves the identity once and persists it to `/etc/carplay_ident`:
+The **shell** side therefore resolves the identity once and persists it to `/etc/carplay_ident`:
 `radio_hal.sh`'s `box_name()` writes it and passes it to `radio_ap_up.sh` as `RADIO_BOX_NAME`, and
 `radio_ap_up.sh` re-reads the same file when invoked directly, so the SSID and the seam's BT name
-come from one decision rather than two derivations. A placeholder is deliberately never persisted —
-if every source fails the next call retries rather than freezing `ccpa-0000` into flash.
+come from one decision rather than two derivations. A placeholder is never persisted: if every
+source fails, the next call retries rather than writing `ccpa-0000` to flash.
 
 **One exception, AirPlay-only mode (2026-11-12).** There the host app names the AP: `tools/airplay_mode.sh`
 calls `radio_hal.sh wifi_ap_on` with `RADIO_AP_SSID=<the requested SSID>`, and `ap_layer_up` passes that as
@@ -787,10 +799,10 @@ pristine copy, here `/etc/hostapd.conf.pre_airplay`, which is put back when the 
 supervisor at start if a power cut skipped that). Protocol side: [../ocbm/00_PROTOCOL.md](../ocbm/00_PROTOCOL.md),
 AirPlay-only mode.
 
-> **⚠️ CORRECTED: `/etc/carplay_ident` is NOT yet the single source of truth.** `radio_hal.sh` and
+> **⚠️ `/etc/carplay_ident` is not yet the single source of truth.** `radio_hal.sh` and
 > `radio_ap_up.sh` are its only readers; `btd`, `bt_on.sh` and `ocbmd` each derive a
-> name independently, and `btd` overwrites the advertised BT name every session — so
-> the divergence §6c claims to have eliminated is still live. Closing it is tracked in §7, not here.
+> name independently, and `btd` overwrites the advertised BT name every session, so
+> the name divergence described above persists. Closing it is tracked in §7.
 > Full detail, including the platform split (`hciconfig` on the CCPA, raw HCI only on the Raspberry
 > Pi under `BT_HCI_BACKEND=native`) and the correction history behind it:
 > [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-57-1`.
@@ -804,20 +816,22 @@ shell variables resolved elsewhere in the dispatcher:
     insmod /tmp/moal.ko "mod_para=$nxpWiFiConfig"
     brcm_patchram_plus --patchram /lib/firmware/bcm/$bcmBTFirmware ... --bd_addr "$bcmBTMac" &
 
-Captured verbatim those are not commands, only text shaped like one. And writing them into
-`/tmp/radio_caps` made `. "$CAPS"` abort under `set -u` with **status 2** — which this seam
-defines as *already converged*. Every verb died inside `caps()` before the backend switch,
-reporting success, on **every NXP and Broadcom unit including the IW416 baseline**. Measured, not
-theorised: sourcing a poisoned descriptor returns 2 on the box's own shell.
+Captured verbatim, these are not executable commands. Writing them into `/tmp/radio_caps` made
+`. "$CAPS"` abort under `set -u` with **status 2**, which this seam defines as *already converged*.
+Every verb died inside `caps()` before the backend switch, reporting success, on **every NXP and
+Broadcom unit including the IW416 baseline**. Measured: sourcing a poisoned descriptor returns 2 on
+the box's own shell.
 
-Fixed in two independent places, because either alone leaves a sharp edge: `radio_detect.sh`
-refuses to emit a mapping it cannot faithfully execute (a trailing `&` is stripped; anything
-still carrying `$`, a backtick or quotes becomes an empty mapping, so the seam reports
-*unsupported* honestly), and `caps()` can no longer be killed by any descriptor. The usage-error
-exit moved off 2, which it had been colliding with.
+Fixed in two independent places:
 
-**So the honest scope of the design claim:** RTL8822BS/CS and RTL8733BS resolve on paper;
-Broadcom and NXP currently resolve to an honest "unsupported" rather than to a wrong command.
+* `radio_detect.sh` refuses to emit a mapping it cannot faithfully execute. A trailing `&` is
+  stripped; anything still carrying `$`, a backtick or quotes becomes an empty mapping, so the
+  seam reports *unsupported*.
+* `caps()` can no longer be killed by any descriptor. The usage-error exit moved off 2, which it
+  had collided with.
+
+**Scope of the design claim:** RTL8822BS/CS and RTL8733BS resolve on paper;
+Broadcom and NXP currently resolve to "unsupported" rather than to a wrong command.
 Making those two families work needs the extraction to resolve the dispatcher's own literal
 variable assignments within the unit's branch — tracked in §7, not claimed here.
 
@@ -839,7 +853,7 @@ flashed overlay (baseline/README.md §7.0f): both faults heal in 23 s with class
 EIR, and the bonded phone re-links by itself.
 
 In the GM bridge role a CarPlay session does not need Bluetooth once it streams (phone → vehicle hotspot → app): the
-video ran on through each of those restarts and through a box reboot. The restart is still right, because without it
+video ran on through each of those restarts and through a box reboot. The restart is still required: without it
 the box cannot be reached by Bluetooth for the *next* session.
 
 ### 7. Not yet done / not yet proven
@@ -850,35 +864,45 @@ the box cannot be reached by Bluetooth for the *next* session.
   not working wireless.
 * `RADIO_BT_PRELOAD_CMD` is consumed by `radio_hal.sh` but **never emitted** by
   `radio_detect.sh`, so a mapped-path unit needing `fw_loader_linux` before attach would never
-  run it. Moot while IW416 resolves to the `owned` backend, latent otherwise.
+  run it. Moot while IW416 resolves to the `owned` (stock kernel) or `baseline` (mainline) backend,
+  latent otherwise.
 * `ocbm_install.sh`: the generic manifest cross-reference assertion (§6). The specific Realtek
-  failure it would have caught is now closed — `--full` ships the seam alongside the supervisor
-  (the `FULL` branch of `tools/ocbm_install.sh`) — but a future shipped script referencing a path the target lacks
+  failure it would have caught is now closed — the seam is part of the one OCBM set
+  (`baseline/common/shared/ocbm-set`), which every installer ships whole — but a future shipped script referencing a path the target lacks
   would still slip through.
 * A reversible radio verification gate in the baseline, run while still on NCM.
-* Rust parameterisation: `WLAN_IFACE` (`av.rs`) and `AP_IP` (`box_common::net`) from the seam. **Done
-  differently, 2026-10-30: the Rust side ENUMERATES the interface itself** (`box_common::net::wlan_iface()`:
-  the first `/sys/class/net/*/phy80211`, `wlan0` first among several, `wlan0` when there is none), which is
-  the seam's own rule (`radio_hal.sh` `wlan_iface`), so no export was needed; `av.rs` passes it as carplayd's
-  `RX_IFACE` (the `WLAN_IFACE` constant is gone). `AP_IP` stays one constant (the AP layer owns the address).
-  Also the identity chain (`box_identity.rs` `hardware_id()`, `iap2-core/src/message.rs` `device_suffix()`,
-  and the `/sys/class/net/wlan0/address` read in ocbmd's `bt_name_from` caller — all read `wlan0` *(ALL FIXED
-  2026-10-30: ocbmd's `wifi_mac()`; `hardware_id()` through `wlan_iface()`; `device_suffix()` with the same
-  rule inline, test `wlan_mac_path_enumerates_the_wifi_interface`. On the mainline baseline (IW416 `mlan0`)
-  the box's BT name, SSID suffix and MGMT_INFO name now agree, `ccpa-fe01` / `CarLink-fe01` on the bench unit;
-  before, `btd` named it after the SoC serial)* — a
-  live bug on IW416 too, since `/sys/class/net/wlan0/address` is absent whenever the driver is
-  unloaded, which under on-demand radios is most of the time). *(The hardcoded Raspberry Pi BT MAC that
-  was listed here is fixed: `bt_driver.rs` `accessory_bt_mac()` reads sysfs, 2026-09-03.)* **Fallback marker, 2026-11-02 (reorganisation phase 1c):** a box with none of the three hardware-id sources readable hashes the fixed marker `box-fallback` (`FALLBACK_HWID` in `box_identity.rs`; it was `ccpa-fallback` before). Only the AirPlay `deviceid`, the HomeKit `pi` and the Ed25519 accessory seed derive from it (the BT name, SSID and iAP2 accessory name use the MAC/serial suffix instead), so such a box got a new identity once and its iPhone re-pairs once; every box with a readable id is unchanged (golden-vector tests in `box_identity.rs`). **Added 2026-08-16:** that same chain is why §6c's "one box, one name" is
-  **not yet achieved**. `/etc/carplay_ident` is read only by `radio_hal.sh` and `radio_ap_up.sh`;
-  `btd` (`main.rs` → `bt_bringup::bring_up`), `bt_on.sh` and `ocbmd`'s `bt_name_from()`
-  each derive independently, and because the supervisor execs `btd` *after*
-  `radio_hal.sh bt_on` the controller ends up advertising `CarLink-<suffix>` rather than the seam's
-  `ccpa-<4hex>`. In the BT-only bridge role the suffixes can differ too, not just the prefixes.
-  Closing it means the Rust side reading the ident file first — a behaviour change, so it is listed
-  here rather than done.
+* Rust parameterisation: `WLAN_IFACE` (`av.rs`) and `AP_IP` (`box_common::net`) from the seam.
+  **Done differently, 2026-10-30:** the Rust side enumerates the interface itself
+  (`box_common::net::wlan_iface()`: the first `/sys/class/net/*/phy80211`, `wlan0` first among
+  several, `wlan0` when there is none). This is the seam's own rule (`radio_hal.sh` `wlan_iface`),
+  so no export was needed. `av.rs` passes it as carplayd's `RX_IFACE` (the `WLAN_IFACE` constant is
+  gone). `AP_IP` stays one constant (the AP layer owns the address).
+  - **Identity chain — fixed 2026-10-30.** `box_identity.rs` `hardware_id()`,
+    `iap2-core/src/message.rs` `device_suffix()`, and the `/sys/class/net/wlan0/address` read in
+    ocbmd's `bt_name_from` caller all read `wlan0`. That was a live bug on IW416 too, because
+    `/sys/class/net/wlan0/address` is absent whenever the driver is unloaded (most of the time
+    under on-demand radios). Fixes: ocbmd's `wifi_mac()`; `hardware_id()` through `wlan_iface()`;
+    `device_suffix()` with the same rule inline (test `wlan_mac_path_enumerates_the_wifi_interface`).
+    On the mainline baseline (IW416 `mlan0`) the box's BT name, SSID suffix and MGMT_INFO name now
+    agree (`ccpa-fe01` / `CarLink-fe01` on the bench unit); before, `btd` named it after the SoC
+    serial.
+  - **Raspberry Pi BT MAC — fixed 2026-09-03.** The hardcoded value is replaced: `bt_driver.rs`
+    `accessory_bt_mac()` reads sysfs.
+  - **Fallback marker, 2026-11-02 (reorganisation phase 1c):** a box with none of the three
+    hardware-id sources readable hashes the fixed marker `box-fallback` (`FALLBACK_HWID` in
+    `box_identity.rs`; it was `ccpa-fallback` before). Only the AirPlay `deviceid`, the HomeKit `pi`
+    and the Ed25519 accessory seed derive from it (the BT name, SSID and iAP2 accessory name use the
+    MAC/serial suffix instead), so such a box got a new identity once and its iPhone re-pairs once.
+    Every box with a readable id is unchanged (golden-vector tests in `box_identity.rs`).
+  - **Open (added 2026-08-16): §6c's "one box, one name" is not yet achieved.** `/etc/carplay_ident`
+    is read only by `radio_hal.sh` and `radio_ap_up.sh`; `btd` (`main.rs` → `bt_bringup::bring_up`),
+    `bt_on.sh` and `ocbmd`'s `bt_name_from()` each derive independently. Because the supervisor
+    execs `btd` *after* `radio_hal.sh bt_on`, the controller advertises `CarLink-<suffix>` rather
+    than the seam's `ccpa-<4hex>`. In the BT-only bridge role the suffixes can differ too, not just
+    the prefixes. Closing it requires the Rust side to read the ident file first; that is a
+    behaviour change, so it is listed here rather than done.
 * The startup decode transient described in §6b.
-* **Broadcom is entirely untested** and is the known-hardest case: `wlan0` there does not exist
+* **Broadcom is untested** and is the hardest known case: `wlan0` there does not exist
   until it is explicitly created on top of `sta0` (`iw dev sta0 interface add wlan0 type
   managed`). No Broadcom hardware is available to this project. RTL8733BS has an
   untested stock mapping. SD8987 and Broadcom require dispatcher variable resolution
@@ -890,10 +914,10 @@ the box cannot be reached by Bluetooth for the *next* session.
 
 <!-- absorbed: ../wireless/01_BT_AND_RADIO.md -->
 
-Goal: the box should reconnect a **known/bonded** iPhone to wireless CarPlay on boot with **no user
-interaction** — the behavior native head units and the stock Carlinkit firmware both have. This doc
-records what was tried on hardware, what was eliminated with evidence, and the one path left to
-implement (**Model B**). It is the authoritative pickup point; do not re-derive the dead-ends.
+Goal: the box reconnects a **known/bonded** iPhone to wireless CarPlay with **no user
+interaction**, as native head units and the stock Carlinkit firmware do. This section records the
+hardware trials, the models eliminated with evidence, and the implemented path (**Model B**). Do
+not re-derive the eliminated models.
 
 ---
 
@@ -905,18 +929,19 @@ implement (**Model B**). It is the authoritative pickup point; do not re-derive 
 > the `wired_iphone_on_usb` and per-call-site strategies both failed. Full reasoning:
 > [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-51-1`–`R-51-3`.
 
-The box now boots, autonomously pages the bonded phone, connects OUT, and brings up wireless CarPlay
-with **zero user interaction**. Implemented in `crates/vendor/wireless/`: `rfcomm::connect_to` +
-`sdp_client.rs` (new) + `reconnect.rs` (new) + `ssp_agent::bonded_addrs` + `main.rs` wiring. The
-byte-pinned Identify and the accept path are untouched — purely additive.
+On 2026-08-01 the box booted, paged the bonded phone, connected OUT, and brought up wireless
+CarPlay with **zero user interaction**. Implemented in `crates/vendor/wireless/`: `rfcomm::connect_to` +
+`sdp_client.rs` (new) + `reconnect.rs` (new) + `ssp_agent::bonded_addrs` + `main.rs` wiring
+(`rfcomm.rs`, `ssp_agent.rs` and `sdp_server.rs` are now in `crates/bt-common`). The
+byte-pinned Identify and the accept path are untouched; the change is purely additive.
 
-**The one fact that unlocked it — the phone's iAP2 service UUID is NOT the accessory's.** Our
+**Key fact: the phone's iAP2 service UUID differs from the accessory's.** Our
 `sdp_server.rs` advertises the accessory-side iAP2 UUID `00000000-deca-fade-deca-deafdeca**caff**`.
-Searching the *phone's* SDP server for that UUID returns an empty `35 00` — iOS does not expose it.
+Searching the *phone's* SDP server for that UUID returns an empty `35 00`; iOS does not expose it.
 Browsing the phone's **full** SDP catalog (L2CAP-UUID `19 01 00` search, 1889 bytes) shows iOS
-actually exposes its iAP2 endpoint as service **"Wireless iAP v2"** under UUID
-**`02030302-1d19-415f-86f2-22a2106a0a77`** on **RFCOMM channel 1**. (Two red herrings sit next to it:
-the accessory UUID ends `…caff`; iOS's *"Wireless iAP5"* service is `…deca**cafe**`, one byte off; the
+exposes its iAP2 endpoint as service **"Wireless iAP v2"** under UUID
+**`02030302-1d19-415f-86f2-22a2106a0a77`** on **RFCOMM channel 1**. (Do not confuse: the
+accessory UUID ends `…caff`; iOS's *"Wireless iAP5"* service is `…deca**cafe**`, one byte off; the
 real iAP2-v2 service is the unrelated `02030302…` UUID.) `sdp_client.rs` searches for that UUID,
 reads channel 1, and `rfcomm::connect_to` opens it.
 
@@ -943,10 +968,10 @@ reads channel 1, and `rfcomm::connect_to` opens it.
 [bt-driver] RX 0x4E0E DeviceTransportIdentifier: param0=<phone bdaddr>, param1=<phone UDID>
 [av] started /usr/sbin/carplayd (detached) → transport=wireless → CarPlay active
 ```
-Also learned, correcting two of this doc's eliminated-models notes: **an active SDP transaction TO the
-phone holds the ACL** (Model A's idle L2CAP got reaped; a live ServiceSearchAttributeRequest does not),
-and **the accessory drives everything** — iOS never self-initiates (accessoryd stays silent until the
-outbound RFCOMM + iAP2 SYN arrives), which is why Models A and the bare page could never have worked.
+Two findings that correct the eliminated-models notes below: **an active SDP transaction TO the phone holds
+the ACL** (Model A's idle L2CAP got reaped; a live ServiceSearchAttributeRequest does not), and
+**the accessory drives everything**: iOS never self-initiates (accessoryd stays silent until the
+outbound RFCOMM + iAP2 SYN arrives), which is why Model A and the bare page could not work.
 
 Everything below is the pre-solution investigation, kept for the record.
 
@@ -954,13 +979,12 @@ Everything below is the pre-solution investigation, kept for the record.
 
 ### Ground truth
 - The owner confirms native CarPlay AND the original Carlinkit CPC200-CCPA firmware autoconnect wireless
-  on boot. So the feature is real and the mechanism is discoverable — per CLAUDE.md, "Carlinkit does X"
-  means X can be made to work.
+  on boot. Per CLAUDE.md, "Carlinkit does X" means X can be made to work.
 - Test rig this session: box BT bdaddr redacted (the box advertised `CarLink-b0df`); phone bdaddr and
   UDID redacted (iPhone18,4, iOS 27.0). Bond persists at
   `/etc/carplay/bt_link_keys` (25-byte record, JFFS2). iPhone connected to the Mac over USB with Apple's
   CarPlay/iAP2/BT/WiFi diagnostic profiles installed → `idevicesyslog -u <udid>` gives iOS's own view
-  (this is the method that made the difference; keep using it).
+  (the decisive diagnostic method; keep using it).
 
   (Addresses redacted 2026-08-16, same rationale as commit 42f5052: this repo is public and a BT
   address is broadcast over the air and trackable.)
@@ -1015,9 +1039,10 @@ peer bdaddr" gotcha — the real connect-success signal is the **RFCOMM accept /
 mgmt `DEVICE_CONNECTED`.
 
 ### Status of the code
-The Model-A `l2cap_connect` + reconnect scaffolding was **not committed** and is being reverted from the
-working tree; the box is rolled back to the item-1 (committed) `btd`. Re-create the socket
-scaffolding from this doc for the Model-B session.
+The Model-A `l2cap_connect` + reconnect scaffolding was **not committed** and was reverted from the
+working tree; the box was rolled back to the item-1 (committed) `btd` (a hand-swapped single binary on a
+development box: an incomplete install that predates Rule #1, not a supported configuration, must not be
+distributed). The plan at the time: re-create the socket scaffolding from this section for the Model-B session.
 
 ---
 
@@ -1030,10 +1055,9 @@ STATUS: FIXED in source and at HEAD, verified by review against the real kernel 
 **Live-hardware confirmation: strong indirect evidence only — see the note below.**
 
 > **⚠️ The "pending live-hardware confirmation" caveat is DOWNGRADED, not retired (2026-08-16).**
-> docs/wireless/01_BT_AND_RADIO.md §6b's 2026-08-15 RTL8822CS session almost certainly included a fresh SSP pairing, which is
-> inference from a working session rather than a logged pairing — and it exercised only the
-> **daemon-side** half of the fix (`bt_bringup.rs`); the `attach_bluetooth.sh` half remains
-> reviewed-not-retested on IW416. Full reasoning: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-41-1`.
+> §6b's 2026-08-15 RTL8822CS session very likely included a fresh SSP pairing (inferred from a
+> working session, not a logged pairing). It exercised only the **daemon-side** half of the fix
+> (`bt_bringup.rs`); the `attach_bluetooth.sh` half remains reviewed but not retested on IW416. Full reasoning: [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-41-1`.
 
 ### The symptom
 
@@ -1106,26 +1130,26 @@ evidence at the mgmt layer and zero in `dmesg`.
 
 Bonded **reconnects** use Link_Key_Request (0x17), which *is* inside the default mask — so a
 previously-bonded phone reconnects fine with a wiped mask. That is exactly what the 2026-07-14 log
-shows. The 30-minute soak on 2026-07-17 (docs/wireless/00_WIRELESS_CARPLAY.md) evidently rode a bring-up ordering in which a kernel
+shows. The 30-minute soak on 2026-07-17 (docs/wireless/00_WIRELESS_CARPLAY.md) evidently ran with a bring-up ordering in which a kernel
 re-init landed last.
 
-docs/wireless/01_BT_AND_RADIO.md's `bt_on.sh` fix then made the bring-up sequence deterministic — and the raw reset became
-reliably the final word. The pairing failure went from intermittent to every-time. It also retroactively
-explains docs/wireless/00_WIRELESS_CARPLAY.md's "accumulated IW416 controller wedge... cleared by a power-cycle": a power cycle
-forces a genuine cold `hci_dev_do_open`.
+The `bt_on.sh` fix (Fix 2 in "HISTORICAL — bring-up race and health check" below) then made the bring-up
+sequence deterministic, and the raw reset became reliably the last write. The pairing failure went from
+intermittent to every time. This also explains docs/wireless/00_WIRELESS_CARPLAY.md's "accumulated IW416
+controller wedge... cleared by a power-cycle": a power cycle forces a genuine cold `hci_dev_do_open`.
 
 Supporting detail: line 21 also undid the two vendor commands immediately preceding it (SCO routing,
-BLE power) — strong evidence it was a cargo-culted leftover rather than intentional.
+BLE power), which indicates a leftover rather than an intentional command.
 
 ### The fix
 
 1. **`boards/ccpa-imx6ul/rootfs/script/attach_bluetooth.sh`** — removed the trailing raw HCI_Reset entirely. Added
    `hciconfig hci0 down` + `up` after the `hciconfig hci0 reset` in the MAC-programming branch, since
-   that reset has the same defect. (Bonus: the `up` makes the kernel re-read BD_ADDR, so
-   `/sys/class/bluetooth/hci0/address` now reflects a freshly programmed MAC instead of a stale cache.)
-2. **`crates/vendor/wireless/src/bt_bringup.rs`** — `bring_up()` now does a best-effort `down` before
-   `up`, forcing `hci_dev_do_open` regardless of what the boot scripts did to the controller. This makes
-   the daemon self-sufficient rather than dependent on script history.
+   that reset has the same defect. (The `up` also makes the kernel re-read BD_ADDR, so
+   `/sys/class/bluetooth/hci0/address` reflects a freshly programmed MAC instead of a stale cache.)
+2. **`crates/vendor/wireless/src/bt_bringup.rs`** — `bring_up()` does a best-effort `down` before
+   `up`, forcing `hci_dev_do_open` regardless of what the boot scripts did to the controller, so the
+   daemon does not depend on script history.
 
 #### Side effect — REPAIRED 2026-09-03 (this section used to say "accepted")
 
@@ -1133,34 +1157,32 @@ The controller is `hciattach`'d over UART, so it carries `HCI_QUIRK_RESET_ON_CLO
 the kernel issue a real HCI_Reset on close, and the `up` re-reads `Read_Buffer_Size`. That discards
 `attach_bluetooth.sh`'s HFP setup (`scomtu 240:32` plus the SCO-routing and BLE-power vendor commands).
 
-**This section used to read "deliberately not re-issued: CarPlay carries all audio — including
-telephony — over the AirPlay/WiFi session, never over SCO/HFP, so nothing in the proven path depends
-on them."** Every clause of that is still true *of CarPlay* and the conclusion no longer holds,
-because wireless **Android Auto** does the opposite: gearhead routes calls AND the Assistant through
-the connected Bluetooth headset (`kxr.java:118-150`), so the audio arrives on an (e)SCO channel on our
-own HFP link. The discarded setup is load-bearing again.
+CarPlay carries all audio, including telephony, over the AirPlay/Wi-Fi session, never over SCO/HFP.
+Wireless **Android Auto** does the opposite: gearhead routes calls AND the Assistant through the
+connected Bluetooth headset (`kxr.java:118-150`), so the audio arrives on an (e)SCO channel on our
+own HFP link. The discarded setup is therefore required.
 
 **The repair** (`bt_bringup::restore_sco_setup`): after the `up`, the daemon runs
 `timeout 20 sh /script/radio_hal.sh sco_on`, which re-applies the *unit's own* extracted SCO lines.
-(That `scomtu 240:32` is `mtu:pkts` — 240 bytes over 32 packets — so it comfortably carries the 60 B
+(`scomtu 240:32` is `mtu:pkts`, 240 bytes over 32 packets, so it carries the 60 B
 transparent-eSCO writes HFP **wideband** needs; `sco_send_frame` only rejects a write longer than the
 MTU. `sco_audio` still logs an `EINVAL`/`EMSGSIZE` uplink write once, with the downlink packet size,
 because a unit whose scomtu was reset to something smaller would otherwise be a silent mute.)
-Three properties, each deliberate:
+Three properties:
 
 * **It never composes raw HCI itself.** Which command a unit needs is a per-chipset fact only that
-  unit's dispatcher knows; `0x3f 0x1c …` is BCM4358's and `0x3f 0x1d 0x00` is NXP's, and firing
-  either at the wrong controller is precisely what the seam exists to prevent.
+  unit's dispatcher knows; `0x3f 0x1c …` is BCM4358's and `0x3f 0x1d 0x00` is NXP's, and the seam
+  exists to prevent sending either to the wrong controller.
 * **It is bounded.** `sco_on` takes radio_hal's `bt` lock, and `bt_on` can legitimately hold that
   lock for minutes; `bring_up` is on the session's critical path, so an unbounded call would stall a
   session start behind a bring-up already doing the work. Exit 124 is logged as a timeout.
 * **It is never fatal.** No mapping → exit 3, logged, Bluetooth still comes up. A box with no SCO
   loses call audio; a box that refuses to bring Bluetooth up loses everything.
 
-The BLE-power command is deliberately NOT restored: nothing in this stack uses BLE, and re-issuing a
-vendor-opaque power write for no consumer is an untested write to the controller for no gain.
+The BLE-power command is NOT restored: nothing in this stack uses BLE, and re-issuing a
+vendor-opaque power write with no consumer is an untested controller write with no benefit.
 
-Note also that `bring_up` runs **once per active session** (re-entered from the arbiter loop on every
+`bring_up` runs **once per active session** (re-entered from the arbiter loop on every
 wired→wireless handback), not once per process. The down/up is safe because within
 `run_active_session` the mgmt socket, SDP listener and RFCOMM listener are all spawned *after* it
 returns, the previous session's threads are joined *before* re-entry, and `noscan` blocks inbound ACLs
@@ -1181,7 +1203,7 @@ every unrecognized event. Now:
 - Removed a `param_len < 6` pre-filter that discarded every short event *before* the match — part of why
   the loop appeared never to fire.
 - Corrected the module doc, which claimed the agent "auto-accepts every pairing confirmation". On this
-  kernel it never sees one; it is really the settings setup, the NEW_LINK_KEY persistence path, the
+  kernel it never sees one; it is the settings setup, the NEW_LINK_KEY persistence path, the
   Numeric-Comparison code publisher, and (now) the connection/auth event logger.
 
 ### SSP pairing design (current)
@@ -1259,7 +1281,7 @@ user pairs from the phone's own Settings is Just-Works (row 3).
 
 ### If this does NOT fix it — the discriminating evidence
 
-The new logging makes the next test conclusive rather than another guess:
+The added logging discriminates the causes:
 
 - **Only `DEVICE_CONNECTED`/`DEVICE_DISCONNECTED`, nothing else** → still an event-mask problem.
 - **`AUTH_FAILED` (0x0011)** → stale/mismatched link key. Check `/etc/carplay/bt_link_keys` and the
@@ -1302,12 +1324,12 @@ This document covers the blocker. The same batch also fixed, from a 12-agent cod
 
 <!-- absorbed: ../wireless/01_BT_AND_RADIO.md -->
 
-STATUS: SHIPPED 2026-07-24. Written 2026-07-25 — the code comments in
+STATUS: SHIPPED 2026-07-24. Written 2026-07-25: the code comments in
 `boards/ccpa-imx6ul/rootfs/script/attach_bluetooth.sh` and `bt_on.sh` referenced "docs/wireless/01_BT_AND_RADIO.md" from the day they were
-written, but the document was never actually created (flagged as a loose end in a 2026-07-24 session note). This closes that.
+written, but the document had not been created (flagged in a 2026-07-24 session note).
 
-Both fixes are in the box's **shell bring-up scripts**, not in any Rust daemon. They are pre-existing
-vendor-script defects that happened to surface while chasing an unrelated problem.
+Both fixes are in the box's **shell bring-up scripts**, not in any Rust daemon. Both are pre-existing
+vendor-script defects found while investigating an unrelated problem.
 
 ### Fix 1 — `attach_bluetooth.sh`: the retry loop had no real health check
 
@@ -1316,16 +1338,15 @@ vendor-script defects that happened to surface while chasing an unrelated proble
 decided whether that worked by checking `hciconfig hci0`'s **exit code**.
 
 That only proves the net-device *object* exists. `fw_loader_linux` can report `Download Error` on the
-firmware push while `hciattach` and `hciconfig hci0 up` still succeed at the interface level — leaving
-a chip that never answers a single HCI command. Every subsequent read/write then times out at the
+firmware push while `hciattach` and `hciconfig hci0 up` still succeed at the interface level, leaving
+a chip that answers no HCI command. Every subsequent read/write then times out at the
 kernel HCI layer (~2-3 s each), and the box runs for the rest of boot with a dead radio that looks
 alive. Confirmed live via `dmesg`: repeated `hci0 command 0x0c56 / 0x0c24 / 0x0c13 / 0x0c14 tx
 timeout`.
 
 **Fix:** added `bt_responsive()`, which reads the local name back —
 `timeout 5 hciconfig hci0 name | grep -q "Name:"` — using the exact readback pattern already proven in
-`bt_on.sh`, bounded by `timeout` as a belt-and-suspenders on top of the kernel's own per-command HCI
-timeout. The retry loop now uses that as its health check instead of the exit code.
+`bt_on.sh`, bounded by `timeout` as a backstop to the kernel's own per-command HCI timeout. The retry loop now uses that as its health check instead of the exit code.
 
 ### Fix 2 — `bt_on.sh`: two uncoordinated bring-ups fighting each other
 
@@ -1335,12 +1356,11 @@ exec'd `btd`, which runs its **own independent** Bluetooth bring-up — `killall
 bluetoothDaemon hcid sdpd` plus its own `hciconfig` calls (`bt_bringup::bring_up`) — concurrently with
 `attach_bluetooth.sh`'s still-in-flight retry loop.
 
-The two uncoordinated bring-ups fought each other indefinitely. **Observed live: killed after 7+
-minutes without ever converging.**
+The two bring-ups did not converge. **Observed live: killed after 7+ minutes without converging.**
 
-**Fix:** `bt_on.sh` now waits (up to 500 s) for `/tmp/.hciattach_done` — a flag `attach_bluetooth.sh`
-already touched as its final statement and which nothing had ever read — before returning. So
-`btd` cannot start until BT has genuinely converged.
+**Fix:** `bt_on.sh` now waits (up to 500 s) for `/tmp/.hciattach_done` before returning. The flag
+was already touched by `attach_bluetooth.sh` as its final statement, and nothing had read it.
+`btd` therefore cannot start until BT has converged.
 
 ### Result
 
@@ -1349,27 +1369,28 @@ within seconds and the two bring-ups no longer collide.
 
 ### Important consequence (see docs/wireless/01_BT_AND_RADIO.md)
 
-Fix 2 made the bring-up **deterministic**. That is a good thing on its own, but it had a side effect
-nobody predicted: it also made deterministic the *order* in which the controller's last configuration
-write happened — and the last write was a raw `HCI_Reset` at the end of `attach_bt()` that wiped the
-kernel's SSP event mask. Before this fix, the racy interleaving sometimes left a kernel re-init as the
-final word, so fresh pairing sometimes worked; afterwards the raw reset always won, and fresh SSP
-pairing broke every time.
+Fix 2 made the bring-up **deterministic**, including the *order* of the controller's last
+configuration write. That last write was a raw `HCI_Reset` at the end of `attach_bt()`, which wiped
+the kernel's SSP event mask. Before this fix, the racy interleaving sometimes left a kernel re-init
+as the last write, so fresh pairing sometimes worked; afterwards the raw reset always won, and fresh
+SSP pairing failed every time.
 
-In other words: **this fix did not cause the pairing regression, but it is what turned an intermittent
-latent bug into a reproducible one.** That is a good trade — a reproducible bug is a fixable bug — and
-the actual defect is documented and fixed in
-`../wireless/01_BT_AND_RADIO.md`.
+**This fix did not cause the pairing regression; it made an intermittent latent bug
+reproducible.** The defect is documented and fixed in "HCI event-mask pairing regression" above
+(`../wireless/01_BT_AND_RADIO.md`).
 
 ### Deployed
 
 - `/script/attach_bluetooth.sh` — md5 `642b9a27786232fc8de6afc7e410a837`
 - `/script/bt_on.sh` — md5 `2184dbfb23b3a64a52fc77da2bdd9013`
 
-Both are plain shell pushed to `/script/`; no rebuild or UPX step.
+Both are plain shell copied to `/script/` (IW416 baseline bring-up scripts, not lines of the OCBM
+set); no rebuild or UPX step.
 
-> **⚠️ THE `attach_bluetooth.sh` MD5 ABOVE IS SUPERSEDED** (`bt_on.sh`'s is still current at HEAD).
-> It records what this fix deployed on 2026-07-24; docs/wireless/01_BT_AND_RADIO.md changed the file the next day, so a box
-> still matching `642b9a27…` is running the **pre-docs/wireless/01_BT_AND_RADIO.md** script. Such a box is not necessarily
-> unable to pair — but push the current file rather than reason about which.
+> **⚠️ BOTH MD5s ABOVE ARE SUPERSEDED.** They record what this fix deployed on 2026-07-24.
+> `bt_on.sh` has changed since (2026-08-31 and 2026-09-11; the repo file no longer matches `2184dbfb…`).
+> The event-mask fix ("HCI event-mask pairing
+> regression" above) changed `attach_bluetooth.sh` the next day, so a box still matching `642b9a27…` runs the
+> script from before that fix. Such a box is not necessarily unable to pair; update it to the
+> current file rather than reason about which.
 > [../ops/06_CORRECTIONS_LEDGER.md](../ops/06_CORRECTIONS_LEDGER.md) `R-40-1`.

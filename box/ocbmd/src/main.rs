@@ -1,7 +1,7 @@
 //! ocbmd — box-side OCBM daemon (Rust, armv7/musl). Owns `/dev/usb_accessory` and
 //! multiplexes CTRL (handshake), ECHO (loopback), CONSOLE (root PTY over bulk),
 //! MFI (genuine Apple MFi authentication bridge (2.0C on the CCPA) over `/dev/i2c-1`), IP (userspace
-//! TCP/UDP mux), and FILE (verified binary deploy). See ../../docs/ocbm/00_PROTOCOL.md.
+//! TCP/UDP mux), and FILE (verified single-file transfer: a manual, owner-authorized tool, never an OCBM install; Rule #1). See ../../docs/ocbm/00_PROTOCOL.md.
 
 use ocbm_proto as p;
 use std::collections::HashMap;
@@ -1074,7 +1074,7 @@ fn airplay_states(gen: &str) -> (u8, u8, u8) {
 
 // --- OCBM bundle identity (docs/ocbm/00_PROTOCOL.md "Bundle identity") ---
 /// What this box runs, as one set: `key=value` lines written into every overlay by tools/ocbm_overlay.sh
-/// (`commit`, `dirty`, `profile`, `built`, `content_id`). Read at run time on each HELLO / MGMT_GET_INFO and
+/// (`commit`, `dirty`, `built`, `content_id`). Read at run time on each HELLO / MGMT_GET_INFO and
 /// never compiled in: a binary pushed onto a box by hand must not carry a bundle's identity with it. An
 /// install older than the file has none, which is a state (`BUNDLE_ABSENT`), not an error.
 ///
@@ -1097,7 +1097,6 @@ struct BundleInfo {
     /// Built from a tree with uncommitted tracked changes. Anything but a literal `dirty=0` reads as dirty:
     /// "clean" is a claim, and a missing or mangled line does not make it.
     dirty: bool,
-    profile: String,
     built: String,
     /// `None` unless the file holds exactly 64 hex digits that are not all zero (the wire's "none" value).
     content_id: Option<[u8; p::BUNDLE_ID_LEN]>,
@@ -1132,7 +1131,8 @@ fn bundle_info_from(bundle: Option<&str>, checked: Option<&str>) -> BundleInfo {
         dirty: true,
         ..Default::default()
     };
-    // Bounded: these are echoed into MGMT_INFO. The tool writes a short hash, a profile word and a stamp.
+    // Bounded: these are echoed into MGMT_INFO. The tool writes a short hash and a stamp. A `profile=` line
+    // (bundles before the one-set rule) is an unknown key and ignored.
     let val = |v: &str| v.chars().take(64).collect::<String>();
     let mut ids = 0;
     for line in text.lines() {
@@ -1143,7 +1143,6 @@ fn bundle_info_from(bundle: Option<&str>, checked: Option<&str>) -> BundleInfo {
         match k {
             "commit" => b.commit = val(v),
             "dirty" => b.dirty = v != "0",
-            "profile" => b.profile = val(v),
             "built" => b.built = val(v),
             "content_id" => {
                 ids += 1;
@@ -1218,10 +1217,9 @@ fn hello_ack_mode(caps: u32, mode: u8, b: &BundleInfo, airplay: (u8, u8)) -> [u8
 /// The `bundle` object of MGMT_INFO. `content_id` is 64 lowercase hex digits, or "" when there is none.
 fn bundle_json(b: &BundleInfo) -> String {
     format!(
-        "{{\"commit\":\"{}\",\"dirty\":{},\"profile\":\"{}\",\"built\":\"{}\",\"content_id\":\"{}\",\"state\":\"{}\"}}",
+        "{{\"commit\":\"{}\",\"dirty\":{},\"built\":\"{}\",\"content_id\":\"{}\",\"state\":\"{}\"}}",
         json_escape(&b.commit),
         b.dirty,
-        json_escape(&b.profile),
         json_escape(&b.built),
         b.content_id.as_ref().map(|id| hex_lower(id)).unwrap_or_default(),
         p::bundle_state_name(b.state),
@@ -2256,7 +2254,7 @@ impl Daemon {
             return ack(self, p::MODE_ACK_BAD_PARAMS);
         };
         if !airplay_supported() {
-            eprintln!("[ocbmd] mode: AIRPLAY request refused — {AIRPLAY_SCRIPT} is not installed on this box");
+            eprintln!("[ocbmd] mode: AIRPLAY request refused — {AIRPLAY_SCRIPT} is missing: INCOMPLETE OCBM install (Rule #1)");
             return ack(self, p::MODE_ACK_UNSUPPORTED);
         }
         // Mutually exclusive with projection: end that session exactly as CT_STOP would (presence
@@ -3103,8 +3101,8 @@ impl Daemon {
         }
     }
 
-    /// Mirror the supervisor's `/tmp/phone_present` flag to the host as a session event on each
-    /// transition (2026-07-12): the app shows a TRUTHFUL "waiting for phone" the moment the box
+    /// Mirror the supervisor's `/tmp/phone_present` flag (wired OR wireless phone) to the host as a
+    /// session event on each transition (2026-07-12): the app shows a TRUTHFUL "waiting for phone" the moment the box
     /// knows, instead of a fixed 20 s no-A/V watchdog. `phone_state` is None until the first read
     /// after SUBSCRIBE, so a freshly-(re)subscribed host always learns the current state once.
     fn phone_tick(&mut self, now_t: Instant) {
@@ -3143,12 +3141,16 @@ impl Daemon {
                 p::SEV_PHONE_ABSENT
             };
             self.send(p::CH_CTRL, mirror_flags(replay), &[p::CT_SESSION_EVENT, sev]);
+            // The flag is transport-neutral: the supervisor's `phone_on_bus` also counts a live WIRELESS
+            // session (#87). Say which, so a wireless phone is never logged as one "on the bus" (the
+            // 2026-11-30 phantom-wired-iPhone diagnosis). Same flag the supervisor reads.
+            let wireless = read_trim(box_common::flags::CARPLAY_TRANSPORT) == "wireless";
             eprintln!(
                 "[ocbmd] session: phone {}",
-                if present {
-                    "PRESENT on bus"
-                } else {
-                    "ABSENT — waiting for plug"
+                match (present, wireless) {
+                    (true, true) => "PRESENT over wireless",
+                    (true, false) => "PRESENT on bus",
+                    (false, _) => "ABSENT — no wired or wireless phone",
                 }
             );
         }
@@ -5871,7 +5873,7 @@ mod tests {
 
     /// Byte for byte what tools/ocbm_overlay.sh prints into etc/BUNDLE.
     fn bundle_text(cid: &str) -> String {
-        format!("bundle_format=1\ncommit=b1d38af\ndirty=0\nprofile=full\nbuilt=20261111T0102Z\ncontent_id={cid}\n")
+        format!("bundle_format=1\ncommit=b1d38af\ndirty=0\nbuilt=20261111T0102Z\ncontent_id={cid}\n")
     }
 
     #[test]
@@ -5894,7 +5896,7 @@ mod tests {
             );
             assert_eq!(
                 bundle_json(&b),
-                r#"{"commit":"","dirty":false,"profile":"","built":"","content_id":"","state":"absent"}"#
+                r#"{"commit":"","dirty":false,"built":"","content_id":"","state":"absent"}"#
             );
         }
         let _ = std::fs::remove_file(&state);
@@ -5905,8 +5907,8 @@ mod tests {
         let text = bundle_text(CID);
         let b = bundle_info_from(Some(&text), Some("ok\n"));
         assert_eq!(
-            (b.commit.as_str(), b.dirty, b.profile.as_str()),
-            ("b1d38af", false, "full")
+            (b.commit.as_str(), b.dirty),
+            ("b1d38af", false)
         );
         assert_eq!(b.built, "20261111T0102Z");
         assert_eq!(hex_lower(&b.content_id.unwrap()), CID);
@@ -5914,7 +5916,7 @@ mod tests {
         assert_eq!(
             bundle_json(&b),
             format!(
-                r#"{{"commit":"b1d38af","dirty":false,"profile":"full","built":"20261111T0102Z","content_id":"{CID}","state":"ok"}}"#
+                r#"{{"commit":"b1d38af","dirty":false,"built":"20261111T0102Z","content_id":"{CID}","state":"ok"}}"#
             )
         );
         assert_eq!(
@@ -6010,6 +6012,7 @@ mod tests {
 
     #[test]
     fn bundle_unknown_keys_and_untidy_lines_are_skipped() {
+        // `profile=full` is a key bundles carried before the one-set rule: now unknown, so ignored.
         let text = format!(
             "bundle_format=2\r\nabi=7\r\n\r\n# a comment\r\nno equals sign here\r\ncommit= b1d38af \r\n\
              update_url=http://x/?a=b\r\ndirty=0\r\nprofile=full\r\nbuilt=20261111T0102Z\r\ncontent_id={CID}\r\nsig=\r\n"
@@ -6019,13 +6022,13 @@ mod tests {
         // Values reach MGMT_INFO's hand-rolled JSON: bounded and escaped.
         let b = bundle_info_from(
             Some(&format!(
-                "commit={}\nprofile=a\"b\\c\ncontent_id={CID}\n",
+                "commit={}\nbuilt=a\"b\\c\ncontent_id={CID}\n",
                 "x".repeat(500)
             )),
             None,
         );
         assert_eq!(b.commit.len(), 64);
-        assert!(bundle_json(&b).contains(r#""profile":"a\"b\\c""#));
+        assert!(bundle_json(&b).contains(r#""built":"a\"b\\c""#));
     }
 
     #[test]

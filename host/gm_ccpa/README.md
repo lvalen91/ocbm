@@ -5,8 +5,8 @@ Wireless CarPlay on a 2024 Silverado, as an ordinary non-privileged Android app.
 ## What it is
 
 The iPhone streams CarPlay to this app directly over the vehicle's own 5 GHz hotspot. A Carlinkit CPC200-CCPA
-adapter on USB, speaking [OCBM](../../docs/README.md), does two jobs only: it is the phone's Bluetooth radio and
-the MFi coprocessor. It is not the AirPlay endpoint, hosts no access point, and no media crosses it. The iPhone is
+adapter on USB, speaking [OCBM](../../docs/README.md), has two roles: the phone's Bluetooth radio and the MFi
+coprocessor. It is not the AirPlay endpoint, hosts no access point, and no media crosses it. The iPhone is
 never wired to the adapter.
 
 ```
@@ -32,13 +32,12 @@ mutually exclusive ways the app gets Bluetooth and MFi, `zeno.gmccpa.AppMode`:
   `00000000-deca-fade-deca-deafdecacaff`) and runs a ported iAP2 accessory driver on each. MFi is performed by
   the app itself, with a bundled native signer binary (`cert` / `sign <64 hex>`; see "Mode B's native signer"
   below) instead of a relay to a box. From the Wi-Fi handoff (`0x5703`) onward Mode B asks for and uses the
-  exact same hotspot credentials, and the exact same CarPlay receiver and rendering pipeline, as the default
-  mode — nothing downstream of the handoff differs. The app does not raise its own hotspot in either mode; the
-  user supplies the radio's existing SoftAP credentials by hand both ways.
+  same hotspot credentials, CarPlay receiver and rendering pipeline as the default mode. In both modes the app
+  raises no hotspot of its own; the user enters the radio's existing SoftAP credentials by hand.
 
-  Device-proven: Mode B reaches a complete, live, interactive CarPlay session (video, audio, touch) end to end
-  with a self-generated, non-Apple-issued test credential. Known current limitations, and why a Binder call into
-  GM's own CarPlay service was tried and is not viable here, are in
+  Device-proven: Mode B reaches a full interactive CarPlay session (video, audio, touch) with a self-generated,
+  non-Apple-issued test credential. Current limitations, and why a Binder call into GM's own CarPlay service was
+  tried and is not viable, are in
   [`docs/14_GM_BT_OPEN_TEST.md`](docs/14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of
   [`docs/11_HARDENING_PLAN.md`](docs/11_HARDENING_PLAN.md). Architecture: [`docs/04_SYSTEM_MODEL.md`](docs/04_SYSTEM_MODEL.md).
 
@@ -47,10 +46,10 @@ mutually exclusive ways the app gets Bluetooth and MFi, `zeno.gmccpa.AppMode`:
 Mode B's MFi is a pluggable native binary behind a minimal CLI contract: `cert` (prints a certificate) and
 `sign <64 hex chars>` (prints a 64-byte P-256 signature over that 32-byte digest). `tools/build_apk.sh` packages
 whatever satisfies that contract from `app/src/main/jniLibs/<ABI>/libauthv3_sign.so` into the APK's `jniLibs`
-(the one place an `untrusted_app` may execute a bundled file) if present; it is optional, and its absence only
-disables Mode B (Mode A is unaffected). No `gm_ccpa` source is tied to a specific credential — any binary
-satisfying the contract can be swapped in with no code change. The signer this project builds and ships that way
-is `box/software-authv3/rust-signer` (the `android-x86_64` target); see
+(the one place an `untrusted_app` may execute a bundled file) if present. It is optional: its absence disables
+Mode B only. No `gm_ccpa` source is tied to a specific credential; any binary satisfying the contract can be
+swapped in with no code change. The signer this project builds and ships that way is
+`box/software-authv3/rust-signer` (the `android-x86_64` target); see
 [`../../box/software-authv3/README.md`](../../box/software-authv3/README.md). This is a self-generated,
 non-Apple test identity, unrelated to the box-installed AuthV3 test signer described under "Adapter MFi source"
 below, which is reached over `CH_MFI` and applies to the default (OCBM) mode only.
@@ -59,9 +58,12 @@ below, which is reached over `CH_MFI` and applies to the default (OCBM) mode onl
 
 - Personal reference app for the owner's own hardware (interoperability and accessory development); published to
   document the approach.
-- CarPlay only. No Android Auto support, none planned.
-- Unprivileged: installed to `/data/app`, debug-signed, no privileged permission. Adb-granted extras: `READ_LOGS` (optional, widens log capture), the persistent USB
-  grant, and the optional `ASSISTANT` role (steering-wheel Voice key); see `docs/06_BRINGUP_RUNBOOK.md` §4, §8.1.
+- CarPlay only. No Android Auto support, none planned. This limits the app only: the adapter it drives still carries
+  the complete OCBM set, Android Auto parts included. An adapter with parts left out is an INCOMPLETE install and
+  must not be distributed.
+- Unprivileged: installed to `/data/app`, debug-signed, no privileged permission. Adb-granted extras: `READ_LOGS`
+  (optional, widens log capture), the persistent USB grant, and the optional `ASSISTANT` role (steering-wheel Voice
+  key); see `docs/06_BRINGUP_RUNBOOK.md` §4, §8.1.
 - Does not carry media through the adapter and does not use a cable to the phone.
 
 ## Specification
@@ -96,9 +98,12 @@ MFi-SAP and the iAP2 tunnel use the selected OCBM `CH_MFI` relay. Turn off the
 option and restart to return to hardware MFi.
 
 The adapter must advertise `CAP_MFI_TEST_SIGNER` for the opt-in. A missing
-capability stops subscription and reports the missing signer. Install the box
-build at `/opt/ocbm/bin/authv3-sign` on the adapter. The APK carries no signer
-executable or test identity. The Android app still owns the hotspot and CarPlay
+capability stops subscription and reports the missing signer. The adapter
+expects the box build at `/opt/ocbm/bin/authv3-sign`; it is a private bench
+add-on beside the complete OCBM set, not part of it. This option ships no signer
+in the APK; it uses the box's signer over `CH_MFI`. The APK carries a signer only
+for Mode B (`lib/<ABI>/libauthv3_sign.so`, packaged when present; see "Mode B's
+native signer" above). The Android app still owns the hotspot and CarPlay
 receiver. See the
 [signer installation guide](../../box/software-authv3/README.md).
 
@@ -106,7 +111,7 @@ receiver. See the
 
 Gradle-free: `kotlinc → d8 → aapt2 → zipalign → apksigner`, plus a cargo cross-build of the JNI core; needs the
 Android SDK and NDK. The Gradle files are for Android Studio indexing only (a Gradle APK lacks the native
-`.so`). Build output goes to `$OCBM_CACHE`, never into the tree (`ocbm/CLAUDE.md`; rationale in
+`.so`). Build output goes to `$OCBM_CACHE`, never into the tree (rationale in
 [`docs/ops/00_BUILD_AND_DEPLOY.md`](../../docs/ops/00_BUILD_AND_DEPLOY.md)).
 
 ```bash
@@ -139,7 +144,7 @@ iAP2 tunnel, and first video after handoff still require a GM head-unit test.
 ## Layout
 
 ```
-app/src/main/     Kotlin app, zeno.gmccpa: ocbm/ pair/ av/ logging/ assist/ plus session core and launcher UI
+app/src/main/     Kotlin app, zeno.gmccpa: ocbm/ pair/ av/ bt/ logging/ assist/ plus session core and launcher UI
 app/src/nobench/  release stubs of the bench-only hooks (compiled unless GMCCPA_BENCH=1)
 app/src/bench/    bench-only hooks (mic_inject, finish_launcher)
 app/src/test/     host JVM tests, listed in tools/jvm_tests.txt

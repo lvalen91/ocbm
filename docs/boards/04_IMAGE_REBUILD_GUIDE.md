@@ -2,15 +2,19 @@
 
 > **STATUS:** HISTORICAL RECORD
 >
-> Moved from `pi/docs/04_IMAGE_REBUILD_GUIDE.md` on 2026-11-02. Marked HISTORICAL RECORD (not CURRENT) because the Phase 2 review step failed: it cites `crates/vendor/wireless/src/hci.rs` and `rfcomm_uspace.rs` (moved to `crates/bt-common`, 2026-09-01) and `pi/tools/hostapd_5g.conf` (the captured file is `pi/evidence/hostapd_5g.conf`), and 13 later commits touched `pi/` or `host/CarlinkAndroid/projection/` after its 2026-08-16 claims without a contradiction read. Promote to CURRENT after correcting those paths and re-reading the dated claims.
+> Moved from `pi/docs/04_IMAGE_REBUILD_GUIDE.md` on 2026-11-02. Marked HISTORICAL RECORD (not CURRENT) because the Phase 2 review step failed: later commits touched `pi/` (now `boards/rpi4-aaos/`) or `host/CarlinkAndroid/projection/` after its 2026-08-16 claims without a contradiction read. Its source paths are current (`hci.rs`, `rfcomm.rs` and `rfcomm_uspace.rs` are in `crates/bt-common/src/`; the captured AP config is `boards/rpi4-aaos/evidence/hostapd_5g.conf`). Promote to CURRENT after re-reading the dated claims.
 
-Organised by **where the change goes in the AOSP tree**, because that is the order you need when you
-have a build environment in front of you. What was observed on the device that led here is folded in
-under "Measured notes" near the end (it was a separate dated document before 2026-10-28).
+Organised by **where the change goes in the AOSP tree**, the order used with a build environment.
+The device observations behind these items are in "Measured notes" near the end (a separate dated
+document before 2026-10-28).
 
 Platform: `RaspberryVanillaAOSP16-20260413-rpi4_car.img`, kernel `6.12.73-g8af794a959ec-v8`,
 Raspberry Pi 4 Model B Rev 1.5. Upstream is the
-[raspberry-vanilla](https://github.com/raspberry-vanilla) project.
+[raspberry-vanilla](https://github.com/raspberry-vanilla) project. This is the 2026-08-16
+measurement basis. (Superseded: the 2026-08-22 rebuilt image, `android-16.0.0_r4` +
+raspberry-vanilla `android-16.0`, kernel `6.12.73-v8-gb9c076007b21` = `8af794a959ec` +
+`CONFIG_BT_RFCOMM=y`, with the privapp allowlist baked in; see
+`boards/rpi4-aaos/patches/README.md`.)
 
 **Confidence is marked per item.** *Verified* means measured on the running device (the raw capture
 is in `boards/rpi4-aaos/evidence/`). *Researched* means read from upstream source with a citation. *Inferred* means
@@ -20,8 +24,7 @@ reasoned from those two and not tested.
 
 ## Tier 1 — these delete code this port had to write
 
-Both are worth more than everything below combined, because the maintenance burden they remove is
-permanent.
+Highest value: both remove permanent maintenance burden.
 
 ### 1.1 Kernel: enable RFCOMM — *verified*
 
@@ -34,28 +37,29 @@ arch/arm64/configs/android_rpi4_defconfig
 Verified on device: `zcat /proc/config.gz | grep CONFIG_BT_RFCOMM` → `# CONFIG_BT_RFCOMM is not set`.
 
 `socket(AF_BLUETOOTH, SOCK_STREAM, BTPROTO_RFCOMM)` therefore returns `EPROTONOSUPPORT`, which is
-why `crates/vendor/wireless/src/rfcomm_uspace.rs` exists: a hand-written TS 07.10 implementation over
-L2CAP PSM 3, both directions, ~900 lines. Two of its bugs took hardware sessions to find — the credit
+why `crates/bt-common/src/rfcomm_uspace.rs` exists: a hand-written TS 07.10 implementation over
+L2CAP PSM 3, both directions (the file is about 1,470 lines). Two of its bugs needed hardware sessions to find: the credit
 octet must be **excluded** from the length field (RFCOMM 1.2 §6.5.2), and the FCS span differs by
 frame type (2 bytes for UIH, 3 for SABM/UA/DM/DISC).
 
-The omission is not an oversight upstream: Android's own Bluetooth stack implements RFCOMM in
-userspace over L2CAP, so AOSP has no reason to enable the module. It costs us because we bypass that
-stack (§1.2 below explains why).
+The omission is deliberate upstream: Android's own Bluetooth stack implements RFCOMM in userspace
+over L2CAP, so AOSP has no reason to enable the module. It costs this port because the port bypasses
+that stack (§1.2 below explains why).
 
-**After the change:** delete the `BT_RFCOMM_BACKEND=userspace` gate and the whole file. The
-kernel path is already implemented in `rfcomm.rs` and was the original code.
+**After the change:** delete the `BT_RFCOMM_BACKEND=userspace` gate and the userspace TS 07.10
+implementation. Keep `pairing_aware_connect` and `request_bonding`, which the kernel path also calls.
+The kernel path is already implemented in `crates/bt-common/src/rfcomm.rs` and was the original code.
 
 ### 1.2 Wi-Fi vendor HAL: `IWifiApIface.setCountryCode` must not return `NOT_SUPPORTED` — *verified earlier in this project*
 
-Recorded in the earlier round in the earlier Pi AAOS port workspace's `os-corrections-2026-08-16.md` (outside this repository). This is
-what blocks the framework's 5 GHz SoftAP, and it forced two workarounds:
+Recorded in the earlier Pi AAOS port workspace's `os-corrections-2026-08-16.md` (outside this repository).
+It blocks the framework's 5 GHz SoftAP and forced two workarounds:
 
-* standalone `hostapd` outside the Wi-Fi framework (`boards/rpi4-aaos/tools/hostapd_5g.conf`), and
-* **`boards/rpi4-aaos/apdhcpd`**, a DHCP server written from scratch — because Android's bundled `dnsmasq` is
-  version 2.51 (2009), a vestige left behind when tethering moved to NetworkStack's own
-  `DhcpServer`. It answered `DISCOVER` with an `OFFER` the phone never received, and
-  `--dhcp-broadcast` is unrecognised and **silently disables DHCP entirely** — no error, no bind.
+* standalone `hostapd` outside the Wi-Fi framework (captured config: `boards/rpi4-aaos/evidence/hostapd_5g.conf`), and
+* **`boards/rpi4-aaos/apdhcpd`**, a DHCP server written from scratch, because Android's bundled `dnsmasq` is
+  version 2.51 (2009), left behind when tethering moved to NetworkStack's own `DhcpServer`. It
+  answered `DISCOVER` with an `OFFER` the phone never received, and `--dhcp-broadcast` is
+  unrecognised and **silently disables DHCP entirely** (no error, no bind).
 
 With the HAL fixed, `CarProjectionManager.startProjectionAccessPoint()` (LocalOnlyHotspot) becomes
 usable. The device already reports `Stable local-only hotspot configuration: true`. That deletes
@@ -63,8 +67,8 @@ usable. The device already reports `Stable local-only hotspot configuration: tru
 platform.
 
 **Caveat, *inferred*:** LocalOnlyHotspot is a different `WifiManager` path from the tethered SoftAP
-that failed for us. It may or may not hit the same blocker. Worth an hour's test before deleting
-anything — `docs/boards/01_PROJECTION_APP_DESIGN.md` §4.3 tracks it.
+that failed here, and may or may not hit the same blocker. Test it (about an hour) before deleting
+anything; `docs/boards/01_PROJECTION_APP_DESIGN.md` §4.3 tracks it.
 
 ---
 
@@ -92,7 +96,7 @@ routing enabled, and a `car_audio_configuration.xml` that maps CarPlay's usages 
 `USAGE_MEDIA`, `USAGE_VOICE_COMMUNICATION`, `USAGE_ASSISTANT`, `USAGE_ASSISTANCE_NAVIGATION_GUIDANCE`
 — onto real zones and volume groups.
 
-**One trap, learned the hard way** (`os-corrections-2026-08-16.md`): in `car_audio_configuration.xml`
+**Trap** (`os-corrections-2026-08-16.md`): in `car_audio_configuration.xml`
 v3, `<device address>` matches the devicePort's **`address` attribute, never its `tagName`**. Getting
 that wrong produced a `SIGABRT` boot loop where `sys.boot_completed` was never set.
 
@@ -137,7 +141,7 @@ through ffmpeg's V4L2 stateless hwaccel, confirmed by 2.08 interrupts per frame 
 
 Pass 2 has identical source and destination dimensions *and* pixel format, so swscale takes its
 unscaled copy path. Measured cost: **~33% of one Cortex-A72 core** for a near-static 1080p stream,
-split 18.2% user / 18.7% system — a genuine zero-copy passthrough would be almost entirely system.
+split 18.2% user / 18.7% system; a zero-copy passthrough would be almost entirely system.
 
 **Needed**, in
 [`android_external_ffmpeg_codec2`](https://github.com/raspberry-vanilla/android_external_ffmpeg_codec2)
@@ -160,39 +164,44 @@ getenforce                                   Permissive
 ```
 
 Inert today because the board is permissive. **Under enforcing, hardware HEVC decode stops
-entirely** — rpivid is a stateless Request-API device and needs `/dev/media0` for control
+entirely**: rpivid is a stateless Request-API device and needs `/dev/media0` for control
 submission. Needed: a `media_device` type in the device's `file_contexts` plus allow rules for the
-codec2 HAL domain. Fix it *before* anyone tries enforcing, because the failure will present as a
+codec2 HAL domain. Fix it *before* switching to enforcing, because the failure will present as a
 codec regression rather than a policy one.
 
 ---
 
 ## Tier 3 — make the port stop being a bench setup
 
-None of this is a defect; it is the difference between a demo and a head unit.
+None of these are defects; they separate a bench setup from a head unit.
 
 * **Ship the projection app as a `priv-app`** with `privapp-permissions-com.carlink.projection.xml`
   (in `boards/rpi4-aaos/tools/`) baked into `/system/etc/permissions`. Without it `addKeyEventHandler` is denied
-  and **steering-wheel voice and call keys do not reach CarPlay** — the one user-visible feature
-  still gated on this. `boards/rpi4-aaos/tools/install_projection_app.sh --system` does it by hand today.
-* **Init `.rc` services** for `btd`, `hostapd`, `apdhcpd` and the app, with the binaries
-  somewhere other than `/data/local/tmp`. Today a reboot means a full manual restart, and nothing
-  respawns `btd` if it dies (the CCPA has `session_supervisor.sh`; the Pi has nothing).
+  and **steering-wheel voice and call keys do not reach CarPlay** (the one user-visible feature
+  still gated on this). `boards/rpi4-aaos/tools/install_projection_app.sh --system` does it by hand today.
+* **Install the complete OCBM set** (`baseline/common/shared/ocbm-set`, every line, including
+  `session_supervisor.sh`) with init `.rc` services, plus `hostapd`, `apdhcpd` and the app, with the
+  binaries somewhere other than `/data/local/tmp`. Parts this board cannot use yet (wired CarPlay)
+  are still installed and report themselves unsupported at run time. Until a complete set exists
+  for this board, the Pi 4 AAOS install and run paths refuse (owner decision, 2026-11-30). On the
+  bench port a reboot meant a full manual restart, and nothing respawned `btd` if it died: it ran
+  hand-placed `btd` and `carplayd` only *(incomplete install — predates Rule #1; not a supported
+  configuration, must not be distributed)*.
 * **SELinux policy** for those domains, needed before enforcing regardless of §2.4.
 * **The `from all lookup main` ip rule.** Android deletes it, so the connected route for the AP
   subnet sits in `main` the whole time and nothing consults it — any process outside the framework
-  gets `ENETUNREACH` to its own AP subnet. We add scoped rules by hand in `start_stack.sh`.
+  gets `ENETUNREACH` to its own AP subnet. The bench port added scoped rules by hand in `start_stack.sh` (which now refuses under Rule #1).
 
 ---
 
 ## Tier 4 — decisions, not fixes
 
 * **The instrument cluster on HDMI port 1.** `CarOccupantZoneService` maps `port=1` to
-  `displayType=2`, `cluster_service` is enabled by build config, and a renderer is bound. If you
-  never want an AAOS cluster there, disabling it frees the port. If you do, that is precisely why we
-  do **not** advertise CarPlay `altVideoStreams` — the two would contend.
+  `displayType=2`, `cluster_service` is enabled by build config, and a renderer is bound. If no AAOS
+  cluster is wanted there, disabling it frees the port. If the cluster stays, it is why this port
+  does **not** advertise CarPlay `altVideoStreams`: the two would contend.
 * **`dtoverlay=miniuart-bt` must stay removed.** It breaks Bluetooth *and* the serial console.
-  Recorded in the earlier round; repeated because it is the kind of change that gets re-added.
+  Recorded in the earlier round; repeated here because it tends to be re-added.
 
 ---
 
@@ -201,14 +210,14 @@ None of this is a defect; it is the difference between a demo and a head unit.
 * **Adding a hardware HEVC entry to `media_codecs_v4l2_c2_video.xml`.** Upstream removed it
   deliberately ([commit `846ea6f78`](https://github.com/raspberry-vanilla/android_external_v4l2_codec2/commit/846ea6f78)):
   `V4L2Decoder.cpp` maps `VideoCodec::HEVC` to `V4L2_PIX_FMT_HEVC` — the **stateful** fourcc — and the
-  ChromeOS-derived codebase has no Media Request API code at all. It cannot drive rpivid, which is
+  ChromeOS-derived codebase has no Media Request API code. It cannot drive rpivid, which is
   stateless and takes `V4L2_PIX_FMT_HEVC_SLICE`. An XML entry would fail at component creation.
 * **Chasing `CCodecBufferChannel: Query output surface allocator returned 0 params => BAD_INDEX`.**
-  Benign — it is the designed trigger for the fallback **to** `BUFFERQUEUE` (allocatorID 18), a
+  Benign: it is the designed trigger for the fallback **to** `BUFFERQUEUE` (allocatorID 18), a
   surface-backed gralloc pool. Every component that does not override the allocator logs it.
 * **`ro.boot.audio.tinyalsa.simulate_input=true`.** It looks like it should suppress capture and it
-  does not — measured speech at −4 dBFS peak through it. See "Measured notes" below for the retraction and,
-  more usefully, for how the wrong conclusion was reached.
+  does not: measured speech at −4 dBFS peak through it. See "Measured notes" below for the retraction
+  and the reasoning error behind it.
 * **True zero-copy SAND scanout.** The silicon and the DRM/Mesa layers both understand SAND (vc4 KMS
   handles the modifiers, Mesa v3d can import them), but gralloc cannot describe or allocate one and
   Codec2 has no path to wrap an externally-allocated V4L2 DMABuf. It needs upstream work in minigbm,
@@ -218,19 +227,19 @@ None of this is a defect; it is the difference between a demo and a head unit.
 
 ## Uncertain, and worth someone checking
 
-**Could Android's Bluetooth stack stay enabled?** We disable it (`settings put global bluetooth_on 0`)
+**Could Android's Bluetooth stack stay enabled?** The port disables it (`settings put global bluetooth_on 0`)
 so `btd` can own `hci0` through raw HCI, because **mgmt synthesises the EIR itself and
-cannot express the CarPlay marker UUID**. That is a stack limitation rather than a config one as far
-as I know — but I have not checked whether Fluoride's configuration can inject a custom EIR, and if
-it can, the raw-HCI layer (`crates/vendor/wireless/src/hci.rs`) could go too. Note this is
-independent of §1.1: even with `CONFIG_BT_RFCOMM=y` we would still need the EIR control.
+cannot express the CarPlay marker UUID**. This appears to be a stack limitation, not a configuration
+one. Unchecked: whether Fluoride's configuration can inject a custom EIR. If it can, the raw-HCI layer
+(`crates/bt-common/src/hci.rs`) could go too. This is independent of §1.1: even with
+`CONFIG_BT_RFCOMM=y` the EIR control is still needed.
 
 ---
 
 ## Measured notes (folded in from the former observation-ordered corrections document, 2026-08-16)
 
-That document was a dated sibling of this guide and was removed (folded here, 2026-10-28). It recorded
-what was observed on the device; items already covered by Tier 1-4 above are not repeated. Platform
+That document was a dated sibling of this guide, folded here on 2026-10-28. It recorded device
+observations; items already covered by Tier 1-4 above are not repeated. Platform
 and image as at the top of this file. These changes are `/vendor` build-config and HAL changes: none
 can be made from userspace with root, each needs an image rebuild. The earlier round (UART overlay,
 Wi-Fi country code, SoftAP HAL, `CONFIG_BT_RFCOMM`) is in the earlier Pi AAOS port workspace's `os-corrections-2026-08-16.md` (outside this repository).
@@ -250,11 +259,13 @@ LD-SBR (ASC `f8f0312c00bc00`), which iOS never negotiated (fixed in `536dfb8`); 
 capture or this image.
 
 **Box-side defect found alongside (not image).** `uplink::clear()` is called only from full session
-teardown (`session.rs:473`), never on per-stream teardown. iOS creates and destroys a type-100
+teardown (now `crates/vendor/receiver/src/session.rs:588`), never on per-stream teardown. iOS creates and destroys a type-100
 `speechRecognition` stream per Siri turn, but the box's `UPLINK` state stays armed: 424 `armed=true`
 lines and 0 `armed=false` over a session with a completed Siri round trip. The mic is held open
 continuously and RTP is sent to a dataPort iOS already closed. The app-side half (capture not released
-on any pump exit path, `stop()` undoable by an in-flight arm) is fixed in `f3ee653`.
+on any pump exit path, `stop()` undoable by an in-flight arm) is fixed in `f3ee653`. (Superseded for
+the box side: `crates/vendor/receiver/src/session.rs` now also calls `uplink::clear()` when stream type
+100 is torn down, at `session.rs:1975-1976`; verified on the Pi wireless path only.)
 
 **ALSA capture overruns and restarts about every 2 s (not resolved).** `trigger_time` advances every
 1.5-3.5 s with `hw_ptr` resetting (26352 to 912), and `avail`/`avail_max` reach 3000-4800 frames

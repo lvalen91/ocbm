@@ -16,7 +16,7 @@ diff); their diff bodies are GPL-2.0 kernel derivatives. The GPL-2.0 text is
 `baseline/COPYING-GPL-2.0`.
 
 The programs `baseline/build.sh` fetches (Linux, musl, BusyBox, dropbear, the OpenSSH
-sftp-server, mtd-utils, exfatprogs, libnl, iw, wpa_supplicant, BlueZ, ncurses, readline,
+sftp-server, mtd-utils, exfatprogs, libnl, iw, wpa_supplicant, hostapd, BlueZ, ncurses, readline,
 wireless-regdb) keep their own licences and are not stored in this repository; the pinned
 tarballs are listed in `baseline/common/versions.env`. Radio firmware the build or a unit uses
 (linux-firmware blobs, AIC8800 and other vendor firmware) is not covered by this notice; its
@@ -90,8 +90,8 @@ deliberately opposed to aasdk's:
 
 What is genuinely shared is the wire format itself — frame flags FIRST/LAST/BULK, the
 encryption and message-type bits — which are protocol facts every correct implementation
-carries identically. No aasdk code is present here, and the AA client is Rust and Swift with
-no structure in common with aasdk's C++. aasdk's head-unit certificate and key are **not**
+carries identically. No aasdk code is present here, and the AA clients are Rust, Swift and
+Kotlin with no structure in common with aasdk's C++. aasdk's head-unit certificate and key are **not**
 distributed with this repository; `host/aa-headunit/README.md` explains where to obtain them.
 
 **gearhead** (the Android Auto phone app) — decompiled to establish protocol facts:

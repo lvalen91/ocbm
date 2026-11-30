@@ -8,22 +8,22 @@ Two repos: `gm_ccpa` (Android app + JNI), `ocbm` (box firmware + vendored Rust).
 Every finding below carries an agent's code citation; log-backed ones carry file+timestamp.
 "UNVERIFIED" = source-only, no hardware evidence. Hardware was disconnected for most of the audit.
 
-> **ADJUDICATED 2026-08-27 by six adversarial reviewers.** The severities and claims in the
-> tier sections below are the *first-pass* record. Where the review section at the end of this
-> document ("Adversarial review verdicts") differs, **the review wins** — it is the authoritative
-> severity and the only text cleared for planning. Several first-pass findings were refuted
-> outright; do not act on a tier entry without checking its verdict.
+> **ADJUDICATED 2026-08-27 by six adversarial reviewers.** The tier sections below are the
+> *first-pass* record. Where the review section at the end ("Adversarial review verdicts") differs,
+> **the review wins**: it holds the authoritative severities and is the only text cleared for
+> planning. Several first-pass findings were refuted outright; check an entry's verdict before acting
+> on it.
 
 ## Tier 0 — Security
 
 **0.1 CRITICAL — accessory private key is a public constant.**
 `CarPlayRx.kt:84` `edSeed = ByteArray(32){ (it*31+7).toByte() }` is the Ed25519 long-term
-private key (→ `Identity::new` → `SigningKey::from_bytes`). Pair-verify's whole authenticity
-guarantee is the signature at `verify.rs:132`. Anyone can recompute it, stand up a rogue
-receiver on the same SoftAP, and be authenticated by an already-paired iPhone — no setup code.
-Also signs pair-setup M6. Key-compromise-impersonation. Tracked as deferred T6.5, which
-undersells it: it is the only finding with a remote attacker. Fix = SecureRandom seed persisted
-beside the peer store; invalidates all pairings; must ship alone.
+private key (→ `Identity::new` → `SigningKey::from_bytes`). Pair-verify's authenticity rests
+entirely on the signature at `verify.rs:132`. Anyone can recompute the key, stand up a rogue
+receiver on the same SoftAP, and be authenticated by an already-paired iPhone, with no setup code.
+Also signs pair-setup M6. Key-compromise-impersonation. Tracked as deferred T6.5, which understates
+it: it is the only finding with a remote attacker. Fix: SecureRandom seed persisted beside the peer store; invalidates
+all pairings; must ship alone.
 
 **0.2 HIGH — peer store accepts hostile (id, LTPK) with no validation on load**; pair-verify then
 treats it as a paired controller. JNI writer uses a fixed `bin.tmp` (box side uses unique temps),
@@ -42,14 +42,14 @@ calls `Sink.release()` (`MediaCodec.stop()/release()`) while `route()` calls `si
 OUTSIDE the `sinks` lock on the :9003 thread. Unmaps direct ByteBuffers under a feeding thread —
 SIGSEGV class. `lastAudioAt` advances only on energetic PCM, so a sink idles out *while AUs arrive*
 (digital silence). Sweeps observed live: `[voice] call: idle 3s — released`. Comment at
-`VoiceRouter.kt:254` asserts consume-thread-only ownership; the sweep was moved off that thread and
-the invariant broke silently.
+`VoiceRouter.kt:254` asserts consume-thread-only ownership; moving the sweep off that thread broke
+the invariant without any error.
 
 **1.2 HIGH — panic can unwind across the JNI boundary → SIGABRT.** `lib.rs:522`
 `byte_array_from_slice` sits outside `catch_unwind`, as do `eprintln!` in the catch handlers.
 `eprintln!` panics if stderr fails; stderr is the logcat pipe; since Rust 1.81 unwinding out of
 `extern "system"` aborts. Trigger: drain-thread death → EPIPE. The file's own comment (`:74-78`)
-worries about that scenario. UNVERIFIED on hardware.
+names that scenario. UNVERIFIED on hardware.
 
 **1.3 HIGH — `std::env::set_var` in `JNI_OnLoad` is a data race (UB).** ART threads run before
 `JNI_OnLoad`, and the drain thread is spawned *before* the `set_var` calls. Compiles silently only
@@ -67,7 +67,7 @@ live, and this unit runs `OMX.Intel.hw_vd.h265`.
 **1.6 HIGH — `wireless/src/mfi_local.rs` accepts a partial I2C transfer.** It checks `>= 0` where its
 claimed byte-for-byte twin `mfi-i2c-local` checks `== 2`/`== 1`. `I2C_RDWR` may legally return a
 positive partial count; a partial on the final signature read returns an **all-zero buffer as a valid
-RSA signature**. Fix is two constants.
+RSA signature**. Fix: two constants.
 
 ## Tier 2 — Brick / recovery paths
 
@@ -75,7 +75,9 @@ RSA signature**. Fix is two constants.
 `touch /script/ncm_only || echo WARNING; rm -f /script/ocbm_trial; sync; reboot`. If the touch fails
 (jffs2 full — `/script/*.log` accumulate there, ~4 MB free) the trial flag is removed and the box
 boots into OCBM with no dead-man and no NCM: unreachable without UART. Failover watchdog has the
-mirror bug (boot→fail→reboot loop). This is the exact mechanism relied on when flashing `ocbmd`.
+mirror bug (boot→fail→reboot loop). This is the mechanism relied on when flashing `ocbmd`
+(a single-binary flash: incomplete install — predates Rule #1; not a supported configuration. Every
+install/update is the complete `ocbm-set` via the one installer).
 
 **2.2 HIGH — L2 escalation is broken three ways.** `pkill -f ocbmd` also kills the inittab wrapper;
 the wrapper watches `/usr/sbin/ocbmd` and is blind to L2's bare-name `setsid ocbmd`, so it starts a
@@ -111,7 +113,7 @@ Already-bound sockets kept working; only new binds fail.
 unlinks the file. It means "deepest phase since boot". `ocbmd` re-emits it to every fresh subscriber.
 Observed false "PHONE DETECTED" windows: 47 s, 78 s, 133 s, 5 m 47 s. Confirmed independently by
 three agents (log-first, source-first, daemon-side). Daemon-side agent narrowed the blast radius:
-of the six re-emitted values, **`bt_phase` is the only liar** — `phone_state`/`proj_mode` read live
+of the six re-emitted values, **`bt_phase` is the only stale value** — `phone_state`/`proj_mode` read live
 flags, `pairing_code`/`phone_ident` were observed correctly cleared, `box_health` is sampled live.
 Fix: publish `BTP_IDLE` at `bt_driver.rs`'s exit funnel, in `run_active_session` teardown and at
 process start; `rm -f /tmp/bt_phase` in `wireless_down`. Do NOT add an Idle arm to `phase_for`.
@@ -128,8 +130,8 @@ class at once.
 
 ## Tier 4 — Defects in changes made 2026-08-27 (mine)
 
-**4.1 — `armHandoffWatchdog` calls `escalate()` with no `to(...)`.** I fixed exactly this in the
-grace and inbound timers and missed this one. Confirmed live 17:28:14: phase stranded in
+**4.1 — `armHandoffWatchdog` calls `escalate()` with no `to(...)`.** The same defect was fixed in
+the grace and inbound timers, not here. Confirmed live 17:28:14: phase stranded in
 `HANDOFF_SENT` with zero timers armed.
 
 **4.2 — ladder cooldown skip is INVERTED.** A cooling cheap rung *promotes* to a more expensive one.
@@ -142,8 +144,8 @@ the on-edge makes it green → `cancelRecovery()` resets `rung`. Observed 49 s w
 
 **4.4 — `CT_HELLO` host label consumes the protocol's only host→box extension point.** Defined as
 "everything after the nonce", undelimited UTF-8. Once shipped, no field can ever be appended. Repeats
-the documented `0x13` caps-era mistake. **Still uncommitted — fix now** as TLV `[type][len][val]`.
-(RFC 6709 §4.2.)
+the documented `0x13` caps-era mistake. **Uncommitted at audit time; fix before it ships** as TLV
+`[type][len][val]` (RFC 6709 §4.2).
 
 **4.5 — MFi correlation tag exists only as an ocbmd comment.** Absent from `ocbm-proto` and
 `docs/02` (which still specifies the 3-byte header). A third implementation would silently break.
@@ -156,8 +158,8 @@ coincidence returns a truncated body as OK. One line.
 SUBSCRIBE, while the supervisor is cycling radios; `hci0` is down, false is cached for the session.
 The SSP bit is clear in every captured sample. Also stale across `MGMT_RESTART_WIRELESS`/`CT_RADIO`.
 
-**4.8 — my deadline fix was half a fix.** Tunnel got 4 s (correctly wired, empirically sufficient:
-cert ~1.1 s, sign ~1.7 s). The control path I deliberately left alone runs **12 s cert / 15 s sign**
+**4.8 — the deadline fix is partial.** Tunnel got 4 s (correctly wired, empirically sufficient:
+cert ~1.1 s, sign ~1.7 s). The control path, deliberately left unchanged, runs **12 s cert / 15 s sign**
 against the phone's **10 s** request timeout.
 
 **4.9 — 4 s alone is insufficient.** A cert/sign failure yields `NoCommit`; the tunnel link-ACKs
@@ -169,7 +171,7 @@ one-shot per session and already consumed. Zero tunnel lines after give-up, conf
 
 **4.11 — mutex poisoning is silent and permanent, and reachable** (`carplay-jni` is `panic=unwind`,
 contradicting `plock`'s "production is panic=abort" rationale). `set_remote_signer` no-ops silently;
-`remote_signer()` maps poison to `None` → "no signer installed", a lie. One caught panic disables
+`remote_signer()` maps poison to `None` → "no signer installed", which is false. One caught panic disables
 every future tunnel handshake for the process.
 
 **4.12 — first re-subscribe after `HOST_GONE` is immediate**, and the 2/4/8/15 s ramp keeps the first
@@ -183,7 +185,7 @@ synthetic re-arms from real ones; rapid settings toggling can reach 5-edges/20 s
 
 **5.1** `SessionSummary` `frames`/`no_video` are false on every non-clean exit — `framesRendered` is
 populated only by `HevcRenderer.stop()`, which does not run on `host_gone`/supersede/shutdown.
-Proof: `ttff_ms=292075 frames=0 no_video=true`. **This invalidates evidence I previously relayed.**
+Proof: `ttff_ms=292075 frames=0 no_video=true`. **Evidence previously relayed from these fields is invalid.**
 `ttff_ms` also measures subscribe→frame, not connect→frame.
 
 **5.2** Log `sweep()` applies the running session's budget across every `netprobe-*.log`, so an
@@ -261,13 +263,12 @@ idle, ~207 kbps avg · **0 AUs dropped in 15,531 frames** · a healthy session s
 
 ## Cross-cutting observation
 
-The recurring failure mode is not sloppiness — it is **comments asserting invariants the adjacent
-code violates**. `CT_BT_PHASE` "must never gate the LinkState machine" sits directly above the line
-that gates it. `VoiceRouter`'s "only the consume thread may release" sits above a sweeper that
+Recurring failure mode: **comments asserting invariants the adjacent code violates**. `CT_BT_PHASE`
+"must never gate the LinkState machine" sits directly above the line that gates it. `VoiceRouter`'s "only the consume thread may release" sits above a sweeper that
 releases. "One bring-up per process" is documented and only instance-enforced. `SessionSummary`
 promises a redactor behaviour the redactor does not implement. `mfi_local.rs` claims to be a
-byte-for-byte port and has diverged. The comments are unusually good, which is exactly why they are
-trusted and why the drift is expensive.
+byte-for-byte port and has diverged. The comments are otherwise high quality, so they are trusted;
+that makes the drift costly.
 
 ---
 
@@ -301,8 +302,8 @@ authoritative and supersede the tier sections above. Identifiers are placeholder
 - **1.1 → MEDIUM** (was CRITICAL). MediaCodec throws ISE, which is caught; native-crash dropbox empty.
 - **1.3 → LOW** (was HIGH), **and the reorder fix proposed for it was wrong.**
 - **4.1 → LOW-MED**, not stranding: `escalate()` does arm `retryTimer`.
-- **4.3 → UNDERSTATED.** The dead window was **unbounded**; 48.5 s is only when the phone
-  rescued it of its own accord.
+- **4.3 → UNDERSTATED.** The dead window was **unbounded**; 48.5 s was observed only because the
+  phone recovered on its own.
 - **4.8 → the 10 s phone timeout is unsourced.** It appears only in comments written
   2026-08-27 in `NativeCore.kt` / `OcbmClient.kt` and in the audit that cites them. No capture,
   no doc. Nearest real numbers: CINEMO CT5's 10 s×3 (different layer) and a
@@ -316,7 +317,7 @@ authoritative and supersede the tier sections above. Identifiers are placeholder
   `dumpsys car_service CarAudioService` reports `Use hal ducking signals true`, and the focus
   log shows `sendFocusLoss … LOSS` at 16:01:23 plus a `LOSS_TRANSIENT` to our media client at
   16:15:23. `AacPlayer.requestFocus` attaches no listener and discards the result;
-  `VoiceRouter`'s listener only logs. We are being ducked and we ignore it.
+  `VoiceRouter`'s listener only logs. The app is ducked and ignores it.
 - **5.5 → LOW / diagnostic.** The wedge is real but `AvSink` is started only by the `av_sink`
   serial command and is never up during a real session; the real path
   (`CarPlayActivity.stopSession`) does close live sockets.
@@ -330,7 +331,7 @@ authoritative and supersede the tier sections above. Identifiers are placeholder
 
 0.1 (mechanism), 3.1–3.5, 4.2, 5.1, 5.3, 5.7, 5.9, 5.10, 5.11, 5.12, 5.13 (a)–(c).
 
-**4.2 is confirmed and indefensible as shipped.** **5.1** is confirmed with a self-contradictory
+**4.2 is confirmed in the shipped code.** **5.1** is confirmed with a self-contradictory
 line on hardware: `SESSION … ttff_ms=292075 frames=0 no_video=true exit=host_gone` — a first
 frame was observed yet `frames=0`, because `framesRendered` is only written by
 `HevcRenderer.stop()`, which never runs on `superseded`/`process_death` and races on `host_gone`.
@@ -343,10 +344,10 @@ Both ends are now direct observation:
   (`MdnsResponder.kt:77`, `MdnsInspect.kt:38`, `:143`). Live: `ip route get 224.0.0.251` →
   `Network is unreachable`; `ip rule` shows `32000: from all unreachable` with no path to a
   table carrying 224/4. **Understated in the first pass:** all three sites *already* call
-  `setNetworkInterface()` before the join and still fail — so `IP_MULTICAST_IF` does not feed
-  the join on this kernel, which forecloses the cheapest objection to the two-arg fix.
+  `setNetworkInterface()` before the join and still fail, so `IP_MULTICAST_IF` does not feed
+  the join on this kernel and `setNetworkInterface()` is not an alternative to the two-arg fix.
 - **Phone side.** 29 `No matching endpoint found for deviceID <PHONE_BT_ID>` lines, cadence
-  matching head-unit nudges 1:1 at a constant ~9.3 s clock skew — not cherry-picked. The
+  matching head-unit nudges 1:1 at a constant ~9.3 s clock skew (all lines, not a selection). The
   TXT gate is *shown, not inferred*: `airplayd APBonjourCache ### Ignoring device found
   without pairing ID: … 'gm-ccpa'` at 17:26:33, 16:01:41 and 16:17:27. The pairing ID lives in
   TXT, so SRV/A alone do **not** suffice — iOS discards the browse result before endpoint
@@ -372,8 +373,10 @@ nudges rarely can hit it.
   trusted controller. Pairs with 0.1.
 - **N2 — the box does not run the audited scripts.** Installed `/script/ocbm_boot.sh` is the
   34-line stale copy; the first pass had the "stale duplicate" relationship inverted. The
-  deploy dead-man guarding a bad `ocbmd` flash is dead code that was never deployed.
-- **N3 — L2 escalation success check lies.** Proven empirically on the box: `pgrep -f ocbmd`
+  deploy dead-man guarding a bad `ocbmd` flash is dead code that was never deployed. (That box
+  did not carry the complete current set — incomplete install, predates Rule #1; not a supported
+  configuration and must not be distributed.)
+- **N3 — L2 escalation success check reports false success.** Proven empirically on the box: `pgrep -f ocbmd`
   matches the wrapper (PID 71), so the check reports success with zero daemons alive.
 - **N4 — REBOOT_BUDGET write failure → unbounded L3 reboots.** In the *running* code.
 - **N5 — `/etc/hostapd.conf` holds `ssid=<AP_SSID>` with a live passphrase**, plus a `.stock`
@@ -382,8 +385,8 @@ nudges rarely can hit it.
 - **N7 — rung 0 is a silent no-op on this head unit.** `reannounce()` delegates to the
   self-hosted responder, which is never up (ENODEV). Every rung-0 pass does nothing, logs
   `reannounce: self-hosted responder is not up`, and **still returns `true`** — consuming the
-  rung, its 30 s cooldown and the 20 s retry slot. The ladder's cheapest rung is fictitious in
-  exactly the situation the ladder exists for.
+  rung, its 30 s cooldown and the 20 s retry slot. The ladder's cheapest rung does nothing in
+  the situation the ladder exists for.
 - **N8 — overlapping timers double-fire the ladder.** `inboundTimer` expiry moves the phase to
   `ARMED`, re-qualifying the still-armed `handoffTimer`; nothing cancels it on dial-accept.
   Observed at 17:31:17.732 and 17:31:21.243 — two rungs burned in four seconds for one fault,

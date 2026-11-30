@@ -1,7 +1,13 @@
 #!/bin/bash
-# One-command box deploy: latch on wherever the box is, flip it to NCM, push over scp, put it back.
+# Manual box file transfer: latch on wherever the box is, flip it to NCM, push files over scp, put it back.
 #
-# WHY THIS EXISTS. Deploying a box binary used to be a manual mode flip: open the macOS app, click
+# MANUAL TOOL — NOT AN OCBM INSTALLER (Rule #1). OCBM installs only as the complete set
+# (baseline/common/shared/ocbm-set) via tools/ocbm_install.sh or tools/ocbm_overlay.sh. Copying single files with
+# this tool is a manual change made only on the owner's direct authorization; a unit changed this way is an
+# INCOMPLETE OCBM install/update and must not be distributed. (Carrying a whole ocbm-overlay-<stamp>.img to /tmp for
+# `ocbm-overlay write` is transport for the complete set, not a partial install.)
+#
+# WHY THIS EXISTS. Copying a box binary used to be a manual mode flip: open the macOS app, click
 # "Enter NCM maintenance mode", CLOSE the app so it releases the USB device, wait, then push — and
 # the push itself went over telnet, because that is what `ncm_base_install.sh` defaults to. Telnet is
 # the EMERGENCY RESCUE PATH: it exists so a box with broken ssh can be repaired. Routing a 1.8 MB
@@ -58,10 +64,11 @@ done
 say()  { printf '[deploy] %s\n' "$*"; }
 die()  { printf '[deploy] ERROR: %s\n' "$*" >&2; exit 1; }
 
+printf '%s\n' "[manual] Rule #1: hand-copied OCBM parts are NOT an OCBM install/update. Owner-authorized only; such a unit is INCOMPLETE and must not be distributed (a whole overlay image for ocbm-overlay write is fine)." >&2
+
 ssh_ok()  { ssh -o ConnectTimeout=4 -o BatchMode=yes "$BOX_SSH" true 2>/dev/null; }
 # ioreg, not `system_profiler SPUSBDataType` — the latter returns an empty document on this Mac, so a
-# poll built on it spins the full timeout and reports "no adapter" with one plugged in. Same reasoning
-# as tools/ocbm_push.sh.
+# poll built on it spins the full timeout and reports "no adapter" with one plugged in.
 usb_ok()  { ioreg -p IOUSB -w0 -l 2>/dev/null | grep -qi "idProduct.*$((16#$PID))"; }
 
 wait_for() { # wait_for <predicate-fn> <seconds> <label>

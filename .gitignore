@@ -15,3 +15,7 @@
 # Xcode-bundled agent skills — regenerate with:
 #   xcrun agent skills export --output-dir "$PWD/.claude/skills" --replace-existing
 .claude/skills/
+
+# Agent instruction files stay local, never published
+CLAUDE.md
+AGENTS.md

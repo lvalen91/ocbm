@@ -31,6 +31,13 @@ fi
 # three projection failures and answered with ESCALATE L1 twice, resetting a phone that was perfectly
 # healthy. Naming it here also ends the bench misdiagnosis (it reads exactly like a locked phone or a
 # bad cable) that cost the better part of a session.
+# No Android USB gadget at all = this KERNEL cannot do wired CarPlay (the mainline baseline: no
+# /sys/class/android_usb or /dev/android_iap2, and the phone port is a host port). Say that, before the
+# tool check below, whose "install it" advice cannot help such a box (baseline/README.md §7.0e).
+[ -d "$A" ] || {
+  echo "[proj] wired CarPlay not supported on this kernel: no Android USB gadget ($A). Wireless only (baseline/README.md §7.0e)."
+  exit 2
+}
 for _t in iap_role_switch iap2d; do
   command -v "$_t" >/dev/null 2>&1 || {
     echo "[proj] BOX MISCONFIGURED: '$_t' is not installed (PATH=$PATH) — wired CarPlay cannot start."

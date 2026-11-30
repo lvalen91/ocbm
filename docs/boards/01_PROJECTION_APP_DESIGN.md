@@ -2,14 +2,21 @@
 
 > **STATUS:** HISTORICAL RECORD
 >
-> Moved from `pi/docs/01_PROJECTION_APP_DESIGN.md` on 2026-11-02. Marked HISTORICAL RECORD (not CURRENT) because the Phase 2 review step failed: it cites `gm_ccpa/docs/09`, which does not exist (`host/gm_ccpa/docs/` holds 00, 01, 03, 04, 05, 06, 11, 12, 13), and 13 later commits touched `pi/` or `host/CarlinkAndroid/projection/` after its 2026-08-16 claims without a contradiction read. Promote to CURRENT after correcting that cite and re-reading the dated claims.
+> Moved from `pi/docs/01_PROJECTION_APP_DESIGN.md` on 2026-11-02. HISTORICAL RECORD, not CURRENT, because it failed the Phase 2 review:
+> - It cites `gm_ccpa/docs/09`, which does not exist (`host/gm_ccpa/docs/` holds 00, 01, 04, 05, 06, 11, 12, 13, 14).
+> - 13 later commits touched `pi/` or `host/CarlinkAndroid/projection/` after its 2026-08-16 claims, with no contradiction read.
+>
+> Promote to CURRENT after correcting that cite and re-reading the dated claims.
 
-Companion to `00_PI_AAOS_PORT.md`, which covers the accessory stack underneath. That stack is
-device-proven; **nothing consumes `127.0.0.1:9001` yet**, so this document is about the piece that
-turns a working session into a usable product.
+Companion to `00_PI_AAOS_PORT.md`, which covers the device-proven accessory stack underneath.
+**Nothing consumes `127.0.0.1:9001` yet.** This document designs the consumer: the app that turns a
+working session into a usable product. *(Superseded: `host/CarlinkAndroid/projection`
+(`com.carlink.projection`) implements it: `ProjectionSeamServer` binds `:9001`, alongside
+`ProjectionService`, `ProjectionActivity`, `LaunchTileActivity`, `CarProjectionBridge` and
+`VehicleConfigGenerator`.)*
 
-Scope: **wireless only.** Wired CarPlay needs OTG/UDC role toggling on the USB-C port that currently
-carries adb, and is deliberately out of scope.
+Scope: **wireless only.** Wired CarPlay is out of scope: it needs OTG/UDC role toggling on the USB-C
+port that currently carries adb.
 *(Scope, 2026-11-27: this design only, not OCBM or SBCs; [support and requirements](../ocbm/01_ROLES_AND_MFI_SOURCE.md#projection-support-and-hardware-requirements).)*
 
 ---
@@ -32,16 +39,16 @@ carries adb, and is deliberately out of scope.
 
 ## 2. The constraint everything follows from
 
-`btd` drives `hci0` **directly** and Android's Bluetooth stack is disabled
-(`svc bluetooth disable`) so it can. There is one controller and one owner.
+`btd` drives `hci0` **directly**; Android's Bluetooth stack is disabled (`svc bluetooth disable`) so
+that it can. One controller, one owner.
 
-**Therefore the stock Settings ▸ Bluetooth pane cannot pair the phone.** It has no stack behind it.
-Any device list we show must be *our* list, backed by `btd`, regardless of where it is
-rendered.
+Consequences:
+- The stock Settings ▸ Bluetooth pane cannot pair the phone; it has no stack behind it.
+- Any device list shown is *our* list, backed by `btd`, wherever it is rendered.
 
-This is not a workaround forced on us — it is what the OEM does too (§3). Returning to Android's BT
-stack would mean the ROM-change path already costed and rejected: Class of Device, EIR layout and
-SDP richness are not app-settable, and the raw-HCI route is the one that demonstrably works.
+The OEM uses the same split (§3). Returning to Android's BT stack means the ROM-change path, already
+costed and rejected: Class of Device, EIR layout and SDP richness are not app-settable. The raw-HCI
+route is the one that works on the device.
 
 ---
 
@@ -57,17 +64,16 @@ Decompiled from `reference/gm_cinemo/` (GM Info 3.7 / Silverado AAOS 12, and CT5
 `WifiHotspotNameActivity`, `WifiHotspotPasswordActivity`, `WifiNetworksActivity`,
 plus `evG_ProjectionPopUpTermsOfUse` and `evG_BluetoothPairingPttParkMode`.
 
-It also exposes a request-broker API — `IConnectionBluetoothReqHandler`,
-`IConnectionWifiHotspotReqHandler`, `IConnectionWifiNetworkReqHandler` — so other apps ask
-Connections to do connectivity work rather than doing it themselves.
+It also exposes a request-broker API (`IConnectionBluetoothReqHandler`,
+`IConnectionWifiHotspotReqHandler`, `IConnectionWifiNetworkReqHandler`): other apps ask
+Connections to do connectivity work instead of doing it themselves.
 
-> **The load-bearing observation: GM does NOT reuse the generic Bluetooth phone list for
-> projection.** `ProjectionPhonesActivity` is a separate screen with its own semantics, next to
-> `PhonesActivity`. Our constraint in §2 forces the same split, so we arrive where the OEM already is.
+> **GM does NOT reuse the generic Bluetooth phone list for projection.** `ProjectionPhonesActivity`
+> is a separate screen with its own semantics, next to `PhonesActivity`. §2 forces the same split here.
 
 ### `GMCarPlay` — a privileged service
-A single component, `com.gm.server.carplay.service.CarPlayService`, with a system permission set
-that reads as a specification for what a projection owner needs:
+A single component, `com.gm.server.carplay.service.CarPlayService`. Its system permission set lists
+what a projection owner needs:
 
 | Permission | What it buys |
 |---|---|
@@ -79,17 +85,16 @@ that reads as a specification for what a projection owner needs:
 | `WRITE_SECURE_SETTINGS`, `MANAGE_USB` | Platform state |
 
 ### SpeedPlay
-`reference/tbox_speedplay/` is a shipped Carlinkit implementation — useful as evidence of *what can
-be made to work*, never as a correctness reference. Per `CLAUDE.md`, its iAP2 link layer is a
-re-derivation, not a licensed drop.
+`reference/tbox_speedplay/` is a shipped Carlinkit implementation: evidence of *what can be made to
+work*, never a correctness reference. Per `CLAUDE.md`, its iAP2 link layer is a re-derivation, not a
+licensed drop.
 
 ---
 
 ## 4. The AAOS projection framework — Google's own integration surface
 
-**Google documents the AAOS-side hooks, but not the protocols.** There is a first-class projection
-framework in AAOS and it is already enabled on this Pi, with nothing bound to it — that slot is
-meant for an app like ours:
+**Google documents the AAOS-side hooks, not the protocols.** AAOS has a first-class projection
+framework. It is enabled on this Pi with nothing bound to it; that slot is for an app like ours:
 
 ```
 **CarProjectionService**
@@ -103,12 +108,12 @@ meant for an app like ours:
 AUDIO / WIFI / BLUETOOTH, and the platform declares `android.car.permission.CAR_PROJECTION`,
 `BIND_PROJECTION_SERVICE`, `ACCESS_CAR_PROJECTION_STATUS` and `TOGGLE_AUTOMOTIVE_PROJECTION`.
 
-This reframes §3: GM's permission set is not an OEM invention — `GMCarPlay` is a **consumer of this
-framework**. We should be one too.
+GM's permission set (§3) is therefore not an OEM invention: `GMCarPlay` is a **consumer of this
+framework**. Our app consumes it too.
 
 ### 4.1 What `CarProjectionManager` gives us
 
-From AOSP source (`car-lib/src/android/car/CarProjectionManager.java`), not summaries:
+From AOSP source (`car-lib/src/android/car/CarProjectionManager.java`):
 
 | API | Relevance |
 |---|---|
@@ -125,53 +130,54 @@ long-press-down / long-press-up).
 
 ### 4.2 What Google does NOT document
 
-There is no CarPlay implementation guide, and there will not be. The framework is deliberately
-protocol-agnostic — the javadoc says *"wireless projection receiver app"*, never "CarPlay". The
-protocol side is Apple/MFi licensed material, which is what `docs/ops/03_REFERENCE_INDEX.md` indexes. Google supplies the
-socket; Apple supplies the receiver spec. Android Auto's receiver is likewise Google's own
-proprietary implementation exposed through the same hooks.
+Google publishes no CarPlay implementation guide. The framework is protocol-agnostic: the javadoc
+says *"wireless projection receiver app"*, never "CarPlay". The protocol side is Apple/MFi licensed
+material, indexed in `docs/ops/03_REFERENCE_INDEX.md`. Google supplies the socket; Apple supplies the
+receiver spec. Android Auto's receiver is Google's own proprietary implementation behind the same hooks.
 
-**So: use the AAOS framework for platform integration, and `docs/ops/03_REFERENCE_INDEX.md`'s sources for the protocol.
-Neither substitutes for the other.**
+**Use the AAOS framework for platform integration and `docs/ops/03_REFERENCE_INDEX.md`'s sources for
+the protocol. Neither substitutes for the other.**
 
 ### 4.3 The tension, and what we adopt regardless
 
-The framework assumes **the platform owns Wi-Fi and Bluetooth**. We bypass both — raw `hci0`
-because Android's BT stack cannot express the CarPlay accessory identity (§2), and standalone
-`hostapd` because framework SoftAP would not start on 5 GHz. That does not disqualify the framework;
-it splits it into two halves.
+The framework assumes **the platform owns Wi-Fi and Bluetooth**. We bypass both:
+- raw `hci0`, because Android's BT stack cannot express the CarPlay accessory identity (§2);
+- standalone `hostapd`, because framework SoftAP would not start on 5 GHz.
+
+The framework still applies, split into two halves.
 
 **Adopt immediately — no dependency on the platform owning a radio:**
 
-* **`updateProjectionStatus`** — today the system has no idea CarPlay is running. This is what makes
-  projection legible to the HMI, the power policy and any other app.
-* **`addKeyEventHandler`** — the correct answer for the Siri / voice button and the call button.
-  Better than anything we would have invented, and it suppresses the default handler for us.
-* **`registerProjectionRunner`** / **`getProjectionOptions`** — cheap, and they place us where the
-  platform expects a projection app to be.
+* **`updateProjectionStatus`**: today the system does not know CarPlay is running. This call makes
+  projection visible to the HMI, the power policy and other apps.
+* **`addKeyEventHandler`**: handles the Siri / voice button and the call button, and suppresses the
+  default handler.
+* **`registerProjectionRunner`** / **`getProjectionOptions`**: low cost; they register the app where
+  the platform expects a projection app.
 
 **Conditional on testing:**
 
-* **`startProjectionAccessPoint`** is backed by **LocalOnlyHotspot**, which is a *different*
-  `WifiManager` path from the tethered SoftAP that failed for us — and the device already reports
-  `Stable local-only hotspot configuration: true`. It may or may not hit the same
-  `IWifiApIface.setCountryCode` → `NOT_SUPPORTED` blocker. **Untested, and worth an hour**: if it
-  works we can drop standalone `hostapd` *and* `boards/rpi4-aaos/apdhcpd` for platform-supported equivalents, and
-  inherit credential handling for free. If it fails, we keep what already works.
-* **`getAvailableWifiChannels(band)`** — only meaningful if we move to the platform AP.
-* **`requestBluetoothProfileInhibit`** — irrelevant while Android's BT stack is down, but the right
-  tool if it is ever re-enabled for A2DP/HFP alongside our raw-`hci0` CarPlay link.
+* **`startProjectionAccessPoint`** is backed by **LocalOnlyHotspot**, a *different* `WifiManager`
+  path from the tethered SoftAP that failed. The device reports
+  `Stable local-only hotspot configuration: true`. It may still hit the same
+  `IWifiApIface.setCountryCode` → `NOT_SUPPORTED` blocker. **Untested; about one hour to test.**
+  - Works: replace standalone `hostapd` *and* `boards/rpi4-aaos/apdhcpd` with platform-supported
+    equivalents, and inherit credential handling.
+  - Fails: keep the current AP.
+* **`getAvailableWifiChannels(band)`**: only meaningful on the platform AP.
+* **`requestBluetoothProfileInhibit`**: irrelevant while Android's BT stack is down; the right tool if
+  it is re-enabled for A2DP/HFP alongside the raw-`hci0` CarPlay link.
 
 ## 5. Capability specification
 
-The target is **integration as deep as a native OEM's**, not a video window. This section fixes what
-that means feature by feature, and — importantly — where each piece already exists.
+Target: **integration as deep as a native OEM's**, not a video window. This section defines each
+feature and where it already exists.
 
 **Most of this is wiring, not new protocol.** `crates/vendor/receiver/src/vehicle_config.rs` mirrors
-**Apple's own `VehicleConfig` format**; the tree even carries Apple's ten templates
+**Apple's own `VehicleConfig` format**; the tree carries Apple's ten templates
 (`reference/carplay_sdk/apple_vehicleconfigs/`: *Standard Navigation*, *Portrait*, *Widescreen
-Instrument Cluster*, *Minimum*, …). The knobs below are almost all present already. What is missing
-is the **source of their values** — nothing currently reads them from AAOS.
+Instrument Cluster*, *Minimum*, …). Almost all knobs below exist. Missing: the **source of their
+values**; nothing reads them from AAOS yet.
 
 | Capability | Where it already lives | Work needed |
 |---|---|---|
@@ -188,29 +194,29 @@ is the **source of their values** — nothing currently reads them from AAOS.
 
 ### 5.1 Boot ordering
 
-The owner's sequence is correct and is adopted:
+Adopted sequence (owner):
 
 ```
 boot → OS settles → detect active display → generate VehicleConfig
      → bring up BT + WLAN → auto-connect (if enabled)
 ```
 
-This fits the existing design rather than fighting it: **`docs/carplay/04_CAPABILITIES_AND_CONFIG.md` already makes config app-driven**,
-pushed to the box rather than compiled into it. The generator is a new *producer* for a channel that
-exists.
+This fits the existing design: **`docs/carplay/04_CAPABILITIES_AND_CONFIG.md` already makes config
+app-driven**, pushed to the box rather than compiled into it. The generator is a new *producer* for an
+existing channel.
 
-One ordering constraint must be respected. Arming is **first-arm-wins per process**: `carplayd` is
-spawned per session so it picks up a regenerated config on the next session, but a long-lived process
-will not. Generating before anything arms — as specified — is what keeps that from biting.
+Ordering constraint: arming is **first-arm-wins per process**. `carplayd` is spawned per session, so it
+picks up a regenerated config on the next session; a long-lived process does not. Generate the config
+before anything arms.
 
 Measured today: **`1920x1080 @ 60`**, density 240, single mode, no HDR
 (`deviceProductInfo name=HDMI TO USB` — the display is a capture dongle, not a panel).
 
 ### 5.2 Why there is no cluster stream
 
-**`altVideoStreams` will not be implemented**, and the platform is the reason, not just scope.
+**`altVideoStreams` will not be implemented**, because the platform already owns the cluster.
 
-This AAOS build already reserves the second HDMI port for **its own** cluster UI:
+This AAOS build reserves the second HDMI port for **its own** cluster UI:
 
 ```
 **mDisplayConfigs**
@@ -229,37 +235,39 @@ This AAOS build already reserves the second HDMI port for **its own** cluster UI
 * Port 1 is given a **reduced input set** (one entry vs port 0's four) — consistent with a cluster,
   not a second interactive display.
 
-So attaching a second display brings up **AAOS's own cluster**, and a CarPlay cluster stream would be
-contending for a surface the platform already claims. Note this is also why GM's `CarPlayService`
-holds `CAR_DISPLAY_IN_CLUSTER` / `CAR_INSTRUMENT_CLUSTER_CONTROL` (§3): an OEM doing cluster
-projection has to *take* that surface from the platform. We are not doing that.
+Attaching a second display brings up **AAOS's own cluster**; a CarPlay cluster stream would contend
+for a surface the platform already claims. This is why GM's `CarPlayService` holds
+`CAR_DISPLAY_IN_CLUSTER` / `CAR_INSTRUMENT_CLUSTER_CONTROL` (§3): an OEM doing cluster projection
+*takes* that surface from the platform. This design does not.
 
 `mActiveOccupantConfigs` currently lists only `displayId=0`, because nothing is plugged into port 1.
 
 ### 5.3 Input — configurable now, untestable now
 
 Configure touch and multi-touch: AAOS declares `touchscreen.multitouch.jazzhand` and Apple's
-`hidConfig` has `touchScreenMode: "High Fidelty"` *(sic — Apple's own spelling)* for exactly this.
+`hidConfig` has `touchScreenMode: "High Fidelty"` *(sic — Apple's own spelling)* for this.
 
 **But this bench has no touchscreen.** `/proc/bus/input/devices` lists only `vc4-hdmi-0` /
 `vc4-hdmi-1 HDMI Jack`, a *Logitech USB Optical Mouse*, and *Apple, Inc. EarPods*. The Android feature
 declaration is derived from build config, not from hardware. The mouse exercises the **single-pointer**
 path only.
 
-**Multi-touch can therefore be declared and plumbed, but not validated** until real touch hardware is
-attached. Do not read a working session as evidence that multi-touch works.
+**Multi-touch can be declared and plumbed, but not validated** until real touch hardware is
+attached. A working session is not evidence that multi-touch works.
 
-Steering wheel is a **two-sided** job and both sides exist: Apple's `hidConfig` advertises the
-capability to the phone, and `CarProjectionManager.addKeyEventHandler` receives the keys from AAOS —
-which also *suppresses the platform's default handling* for us (§4.1). Available events are
-`KEY_EVENT_VOICE_SEARCH_*` (→ Siri) and `KEY_EVENT_CALL_*`. Anything beyond voice and call is not
-offered by that API and would need another route.
+Steering wheel has **two sides**, both present:
+- Apple's `hidConfig` advertises the capability to the phone.
+- `CarProjectionManager.addKeyEventHandler` receives the keys from AAOS and *suppresses the platform's
+  default handling* (§4.1).
+
+Available events: `KEY_EVENT_VOICE_SEARCH_*` (→ Siri) and `KEY_EVENT_CALL_*`. Other keys are not
+offered by that API and need another route.
 
 ### 5.4 Metadata — the part most likely to break a session
 
-Media metadata (so AAOS's media/radio HMI sees CarPlay as a source), telephony metadata, phonebook
-and call history are all wanted. **The declaration rules constrain how, and getting this wrong costs
-the whole session, not the feature.**
+Wanted: media metadata (so AAOS's media/radio HMI sees CarPlay as a source), telephony metadata,
+phonebook and call history. **The declaration rules constrain how; a wrong declaration costs the whole
+session, not the feature.**
 
 From `CLAUDE.md` and `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.6, device-proven:
 
@@ -271,35 +279,34 @@ From `CLAUDE.md` and `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.6, device-pr
 And a `0x1D03` reject is **unrecoverable within a session**: params 6/7 are un-strippable, so the
 retry is byte-identical and the second reject aborts.
 
-**The hard constraint: telephony, phonebook and call history go on the WIRED / AirPlay-tunnel arm
-only — never the Bluetooth-time arm.** The BT-time Identify is byte-pinned; `docs/wireless/00_WIRELESS_CARPLAY.md` §5.1/5.2
-recorded iOS rejecting params-6/7 growth there twice, and both times it broke the Wi-Fi handoff — the
-exact step this port depends on. That pin is *structural*, not conventional: the BT arm's param 6/7
-list is hardcoded in `message.rs` and never consults the pushed policy.
+**Telephony, phonebook and call history go on the WIRED / AirPlay-tunnel arm only, never the
+Bluetooth-time arm.** The BT-time Identify is byte-pinned. `docs/wireless/00_WIRELESS_CARPLAY.md`
+§5.1/5.2 records iOS rejecting params-6/7 growth there twice; both times it broke the Wi-Fi handoff
+this port depends on. The pin is *structural*: the BT arm's param 6/7 list is hardcoded in
+`message.rs` and never consults the pushed policy.
 
-The compiled default tier is `proven` deliberately. **Raising it is an explicit decision, not a
-default** — it is where sessions have historically been lost. Per `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` the tier is app-pushed, so
-the projection app is the right place to own that choice, and it should surface as a setting rather
-than a constant.
+The compiled default tier is `proven` by design. **Raising it is an explicit decision, not a default**; sessions
+have been lost there. Per `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` the tier is app-pushed, so the
+projection app owns that choice and surfaces it as a setting, not a constant.
 
-Also load-bearing for the wired-arm work: **the DataStream(130) iAP channel was observed open** in
-the proven session (`00_PI_AAOS_PORT.md` §5), and per `docs/carplay/05_METADATA_AND_CONTROLS.md` that — not `POST /command` — is the
-wireless iAP2 carrier. The transport for metadata already works; only the AAOS-side consumer is
-missing.
+For the wired-arm work: **the DataStream(130) iAP channel was observed open** in the proven session
+(`00_PI_AAOS_PORT.md` §5). Per `docs/carplay/05_METADATA_AND_CONTROLS.md`, that channel, not
+`POST /command`, is the wireless iAP2 carrier. The metadata transport works; only the AAOS-side
+consumer is missing.
 
 ### 5.5 oemIcon — leave, don't quit
 
 `OemIconConfig` / `OemIconImage` already exist. The icon returns the user to the AAOS home screen
-**without ending projection**, which is the same requirement the launcher tile (§7.4) satisfies from
-the other direction. Both depend on §7.1's split: the *service* owns the session, the *activity* owns
-only the surface.
+**without ending projection**; the launcher tile (§7.4) is the same requirement in the other
+direction. Both depend on §7.1's split: the *service* owns the session, the *activity* owns only the
+surface.
 
 ### 5.6 Focus transfer
 
-CarPlay's own model is `borrow` vs take, already present in `iap2-core/src/message.rs` and
-`receiver/src/events.rs`. A borrow is the right primitive for a transient nav prompt, call or message
-alert: temporary foreground, automatic return. This needs no invention — it needs the AAOS side to
-honour it rather than treating every transfer as a permanent takeover.
+CarPlay's own model is `borrow` vs take, present in `iap2-core/src/message.rs` and
+`receiver/src/events.rs`. A borrow fits a transient nav prompt, call or message alert: temporary
+foreground, automatic return. Work needed: the AAOS side honours borrows instead of treating every
+transfer as a permanent takeover.
 
 ### 5.7 Drive mode
 
@@ -310,7 +317,7 @@ CarlinkAndroid already watches the AAOS half. The work is propagating it into `r
 ### 5.8 Connection policy
 
 Following GM: **auto-connect** or **tap-to-connect** as a user setting, with a **first-to-connect
-hierarchy** over known devices — try the first, fall through to the second if unavailable.
+hierarchy** over known devices: try the first, fall through to the second if unavailable.
 
 Consequences for the app:
 
@@ -321,32 +328,32 @@ Consequences for the app:
 
 ### 5.9 Android Auto — a licensing question, not a technical one
 
-Correct that it needs no MFi. But **there is no public head-unit SDK**: the Android Auto *receiver*
-protocol is proprietary and licensed, which is why NXP and AllGo sell "Android Auto Projection" as a
-licensed product rather than it being something one builds against published docs. Google's
-documented AAOS surface (§4) is protocol-agnostic and gives us the *hooks*, not the receiver.
+Android Auto needs no MFi, but **there is no public head-unit SDK**. The Android Auto *receiver*
+protocol is proprietary and licensed; NXP and AllGo sell "Android Auto Projection" as a licensed
+product. Google's documented AAOS surface (§4) is protocol-agnostic: it provides the *hooks*, not the
+receiver.
 
-**Treat as a separate track gated on a Google agreement, and confirm current terms before planning
-around it.** Nothing in this document depends on it.
+**Separate track, gated on a Google agreement; confirm current terms before planning.** Nothing in
+this document depends on it.
 
 ---
 
 ## 6. Our starting point
 
-**`host/CarlinkAndroid` — not `gm_ccpa`.** `gm_ccpa/app` is an instrument that grew into a
-receiver; its UI is scaffolding and explicitly not a design reference.
+**`host/CarlinkAndroid`, not `gm_ccpa`.** `gm_ccpa/app` is an instrument that grew into a
+receiver; its UI is scaffolding, not a design reference.
 
-CarlinkAndroid already has the right shape:
+CarlinkAndroid already has:
 
 * Manifest declares `LAUNCHER` + `CAR_MODE` + `HOME` + `APP_MUSIC` categories, and foreground
   service types `mediaPlayback` / `connectedDevice` / `microphone`.
-* `HevcRenderer`, `AacPlayer`, `VoiceRouter`, `MicrophoneCaptureManager`, `DriveStateMonitor`,
-  `KnownDeviceStore`, `MainScreen` — plus a real unit-test suite.
-* It is the app that **rendered HEVC in the emulator's decoder**, which is the single most valuable
-  thing anyone has proven about the display path.
+* `VideoRenderer` (was `HevcRenderer`), `MediaAudioPlayer` (was `AacPlayer`), `VoiceRouter`,
+  `MicrophoneCaptureManager`, `DriveStateMonitor`,
+  `KnownDeviceStore`, `MainScreen`, plus a unit-test suite.
+* It **rendered HEVC in the emulator's decoder**, the strongest proof so far for the display path.
 
-The `HOME` category is present but, per §1, **will not be used**. Leave it declared or remove it —
-either way it must not be the default handler.
+The `HOME` category is present but, per §1, **will not be used**. Leave it declared or remove it; it
+must not be the default handler.
 
 ---
 
@@ -377,8 +384,8 @@ either way it must not be the default handler.
 ```
 
 ### 7.1 `CarPlayService` — the owner
-Privileged and long-lived. Owns the session so it **survives the user navigating away**, which is
-the whole point of the launcher tile. Responsibilities:
+Privileged and long-lived. Owns the session so it **survives the user navigating away** (the
+purpose of the launcher tile). Responsibilities:
 
 * Consume `:9001` (encrypted video) and `:9002` (ADTS audio); hold the per-stream key.
 * Drive `MediaCodec` (HEVC) and `AudioTrack`.
@@ -386,17 +393,17 @@ the whole point of the launcher tile. Responsibilities:
 * Track `CarUxRestrictions` via `DriveStateMonitor`.
 * Expose session state to the Settings screen and the tile.
 
-It is also **the app that binds the AAOS projection framework** (§4):
+It also **binds the AAOS projection framework** (§4):
 
-* `updateProjectionStatus()` on every session transition, so the platform and other apps can see
-  that projection is active — today nothing does.
+* `updateProjectionStatus()` on every session transition, so the platform and other apps see that
+  projection is active. Today nothing reports it.
 * `addKeyEventHandler()` for `KEY_EVENT_VOICE_SEARCH_*` (→ Siri) and `KEY_EVENT_CALL_*`.
 * `registerProjectionRunner()` on start, `unregisterProjectionRunner()` on stop.
 * Read `getProjectionOptions()` for OEM customisation rather than hardcoding.
 
-It must **not** own a UI surface. Separating this from the activity is what lets projection be left
-and returned to without tearing down the CarPlay session — the failure mode we already watched cost
-us a session when the AV layer was wrongly declared dead.
+It must **not** own a UI surface. Keeping it separate from the activity lets the user leave and
+return to projection without tearing down the CarPlay session. A session has already been lost this
+way, when the AV layer was wrongly declared dead.
 
 ### 7.2 `ProjectionActivity` — the surface
 A `SurfaceView`/`TextureView` and input forwarding, nothing else. Cheap to create and destroy.
@@ -406,12 +413,12 @@ Attaches to the running service; never starts a session itself.
 A Projection screen in AAOS Settings, backed by `btd` (§2), showing paired phones,
 which is active, and pair/forget/allow-projection controls.
 
-Two candidate mechanisms, to be decided when we build it:
-* An **injected Settings entry** (`com.android.settings.category` metadata) pointing at our activity
-  — small, and keeps our UI in our own app.
-* A **Settings overlay/extension** — deeper native integration, more ROM coupling.
+Two candidate mechanisms, decided at build time:
+* An **injected Settings entry** (`com.android.settings.category` metadata) pointing at our activity:
+  small, keeps our UI in our own app.
+* A **Settings overlay/extension**: deeper native integration, more ROM coupling.
 
-Given no ROM rebuild is available, the injected-entry route is the realistic first cut.
+No ROM rebuild is available, so the first cut is the injected entry.
 
 ### 7.4 Launcher tile — "return to projection"
 Its only job is `moveTaskToFront` on the existing projection task (`MANAGE_ACTIVITY_TASKS` /
@@ -421,22 +428,21 @@ Its only job is `moveTaskToFront` on the existing projection task (`MANAGE_ACTIV
 
 ## 8. Auto-start and take-the-screen
 
-Per §1 the session starts on its own and takes the foreground. The protocol already leans this way —
+Per §1 the session starts on its own and takes the foreground. The protocol does the same:
 `RECORD` sends `requestUI=true, takeScreen=true`, and the phone sends `disableBluetooth` once the
-handoff completes, so iOS believes it owns the experience from that moment.
+handoff completes; from then on iOS treats the experience as its own.
 
-**The risk, stated plainly:** an unconditional grab will fight the user if it fires while they are
-mid-task, and a reconnect storm (which we have already observed when a lower layer failed) would
-yank the screen repeatedly.
+**Risk:** an unconditional grab interrupts a user mid-task, and a reconnect storm (already observed
+when a lower layer failed) takes the screen repeatedly.
 
-Design it to take the screen **on session establishment, not on every `0x5702` retry**, and gate it:
+Take the screen **on session establishment, not on every `0x5702` retry**, and gate it:
 
 * Once per *session*, latched — retries and re-`SETUP`s do not re-grab.
 * Not while `CarUxRestrictions` indicates a state where a takeover is inappropriate.
 * A user who explicitly navigates away is not pulled back until the next fresh session.
 
-This keeps the chosen behaviour while removing the pathology. Make it a single flag so it can be
-reversed cheaply if it proves annoying in the vehicle.
+This keeps the chosen behaviour without the repeated grab. Implement it as a single flag so it can
+be reversed if it is disruptive in the vehicle.
 
 ---
 
@@ -444,51 +450,58 @@ reversed cheaply if it proves annoying in the vehicle.
 
 1. **HEVC decode on VideoCore VI is unvalidated on this hardware.** Every proven decode in this
    project is `OMX.Intel.hw_vd.h265` on Intel; `gm_ccpa/docs/09` calls HEVC MediaCodec
-   "first-of-kind" in this ecosystem. CarlinkAndroid decoding in the *emulator* is encouraging but
-   is not the Pi's decoder. **Validate this before building UI on top of it.**
+   "first-of-kind" in this ecosystem. CarlinkAndroid decoding in the *emulator* is not the Pi's
+   decoder. **Validate this before building UI on top of it.**
 2. **Privileged permissions need a system app.** `MANAGE_ACTIVITY_TASKS`, `MODIFY_AUDIO_ROUTING`,
    `CAR_UX_RESTRICTIONS_CONFIGURATION` are not grantable to an ordinary APK. With root and a
    writable `/system` this is reachable by installing to `priv-app` with the right
-   `privapp-permissions` allowlist — but it is a real integration step, not a manifest line.
+   `privapp-permissions` allowlist: an integration step, not a manifest line.
 3. **Audio currently has no route.** The Pi's audio HAL targets `vc4hdmi0`/the jack; nothing yet
    bridges CarPlay audio into AAOS's car audio zones.
 4. **We are not yet visible to the platform as a projection app.** `CarProjectionService` reports
    `Bound to projection app: false`, so the power policy's `PROJECTION` component, the HMI and any
-   other app have no idea a session exists. Cheap to fix (§4.3) and worth doing early — it is the
-   difference between a process that happens to be running and something AAOS understands.
-5. **The accessory stack is not persistent** — binaries in `/data/local/tmp`, started by hand. The
-   app cannot depend on it until it is an init service.
+   other app do not know a session exists. Low-cost fix (§4.3); do it early so AAOS treats the
+   session as projection, not as an unrelated running process. *(Superseded: `CarProjectionBridge`
+   in `com.carlink.projection` calls `updateProjectionStatus` and `addKeyEventHandler`.)*
+5. **The accessory stack is not persistent** — binaries in `/data/local/tmp`, started by hand
+   *(incomplete install — hand-copied parts, predates Rule #1; not a supported configuration)*. The
+   app cannot depend on it until it is an init service. A persistent install is the complete OCBM
+   set (`baseline/common/shared/ocbm-set`) like every other target, never a hand-picked subset. Owner
+   decision 2026-11-30: the Pi 4 AAOS install/run paths refuse until a complete set exists for them.
 6. **Multi-touch cannot be validated on this bench** — there is no touch hardware (§5.3). It can be
-   declared and plumbed; it cannot be proven until a real panel is attached.
+   declared and plumbed, not proven until a real panel is attached.
 7. **Widening metadata declarations can cost the whole session, not the feature** (§5.4). A `0x1D03`
    is unrecoverable within a session, and on the BT arm it breaks the Wi-Fi handoff this port
    depends on. Treat any tier change as a deliberate, reversible experiment.
 8. **Android Auto is licensing-blocked, not merely unbuilt** (§5.9). Do not schedule it as
-   engineering work until the licensing position is confirmed.
+   engineering work until the licensing position is confirmed. *(Superseded: `host/CarlinkAndroid`
+   carries an Android Auto engine, `com.carlink.aa`, and advertises `android_auto` only when its
+   build has the AA head-unit credential; `host/CarlinkAndroid/OCBMANDROID.md`.)*
 
 ---
 
 ## 10. Suggested order
 
 1. **Prove HEVC on the Pi's decoder** with a throwaway consumer on `:9001`. Highest-risk unknown,
-   cheapest to test, and it invalidates everything downstream if it fails.
-2. **Test `startProjectionAccessPoint`** (§4.3). Cheap, and the outcome changes what we build: a
-   working LocalOnlyHotspot removes standalone `hostapd` *and* `boards/rpi4-aaos/apdhcpd` in favour of platform
-   paths. Do it before investing further in the hand-rolled AP.
-3. Stand whatever survives step 2 up as init services, so the stack outlives a reboot.
-4. **Boot-time config generator** (§5.1) — read the active display from `DisplayManager`, emit the
-   `VehicleConfig`, push it before the radios come up. Small, self-contained, and it removes the last
-   hardcoded resolution. Independent of steps 1–3, so it can run in parallel.
-5. `CarPlayService` + `ProjectionActivity` in CarlinkAndroid, consuming the seams — and binding
+   lowest cost to test; a failure invalidates everything downstream.
+2. **Test `startProjectionAccessPoint`** (§4.3). Low cost; the outcome changes the build: a
+   working LocalOnlyHotspot replaces standalone `hostapd` *and* `boards/rpi4-aaos/apdhcpd` with platform
+   paths. Do it before further work on the hand-rolled AP.
+3. Stand whatever survives step 2 up as init services, so the stack outlives a reboot (the OCBM parts
+   as the complete set, never a subset — §9 item 5).
+4. **Boot-time config generator** (§5.1): read the active display from `DisplayManager`, emit the
+   `VehicleConfig`, push it before the radios come up. Self-contained; removes the last hardcoded
+   resolution. Independent of steps 1–3; can run in parallel.
+5. `CarPlayService` + `ProjectionActivity` in CarlinkAndroid, consuming the seams, binding
    `CarProjectionManager` (status + key events) from the start rather than retrofitting it.
-   Key events are half of the steering-wheel story; the `hidConfig` side (§5.3) is the other.
+   Key events are one side of steering-wheel support; the `hidConfig` side (§5.3) is the other.
 6. Launcher tile with `moveTaskToFront`.
 7. Settings injection for the device list, plus the connection policy it owns (§5.8) — ordering,
    auto vs tap, per-device timeout.
 8. Audio routing into car audio zones.
-9. **Metadata → AAOS media source**, on the wired/tunnel arm only (§5.4). Last because it is the
-   step most able to break a working session, and it should land against a stack that is otherwise
-   stable enough to attribute a regression to it.
+9. **Metadata → AAOS media source**, on the wired/tunnel arm only (§5.4). Last: it is the step most
+   able to break a working session, so it lands on an otherwise stable stack where a regression is
+   attributable to it.
 
 ---
 

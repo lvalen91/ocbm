@@ -10,7 +10,12 @@
 # stack (riddleBox: ARMadb-driver / ARMiPhoneIAP2 / AppleCarPlay / ARMAndroidAuto / ARMHiCar /
 # boa / riddle_top / …) removed, every remaining script owned and dead-reference-free, radios
 # on-demand, NCM always-on, UART root console armed before rcS. No ocbmd, no ocbm_boot.sh, no
-# daemons — this is the clean base OCBM is then installed onto.
+# daemons — this is the clean base OCBM is then installed onto, as the ONE complete set
+# (baseline/common/shared/ocbm-set, every line, via tools/ocbm_install.sh).
+# RULE #1, OWNER-APPROVED EXCEPTION (2026-11-30): the three radio seam scripts this tool installs (radio_detect.sh,
+# radio_hal.sh, radio_ap_up.sh) are also lines of that set. The owner approved installing them on the
+# NCM base as the base's radio platform. This is the ONLY exception: the base is not an OCBM install,
+# and OCBM itself still installs only as the complete set (tools/ocbm_install.sh).
 #
 # ============================== ORDER OF OPERATIONS ====================================
 # 1. preflight    identify the unit; refuse to touch a surprise
@@ -86,14 +91,16 @@
 #       protects against. `is_radio()` gains `radio_*` so they are also protected from deletion.
 #       See docs/wireless/01_BT_AND_RADIO.md. Do not "restore compliance" by removing them from the install list — that
 #       leaves every non-IW416 unit with callers naming scripts it does not have.
+#       These three are also lines of the one OCBM set; installing them on the base is the owner-approved
+#       Rule #1 exception in the header (the only one). OCBM still installs only as the complete set.
 # Preflight reports the detected variant for the log; it never gates behaviour.
 #
 # ============================== TRANSPORT ==============================================
-# Default is `busybox telnetd -l /bin/sh` on port 23 via tools/boxsh.py: no login, no
+# Default is SSH (VIA="ssh", changed 2026-09-05), with the legacy-algorithm overrides in
+# SSH_OPTS (SHA-1 kex, ssh-rsa host key) for an old dropbear. `--via telnet` selects the
+# rescue path: `busybox telnetd -l /bin/sh` on port 23 via tools/boxsh.py, no login, no
 # password, no crypto negotiation — the one channel that behaves identically on the shipped
-# .img, on a half-stripped unit, and on the finished base. The box's dropbear is old enough
-# (SHA-1 kex, ssh-rsa host key) that modern OpenSSH refuses it without a pile of overrides
-# and cannot be given a blank password without sshpass. `--via ssh` selects it anyway.
+# .img, on a half-stripped unit, and on the finished base.
 #
 # ============================== USAGE ==================================================
 #   tools/ncm_base_install.sh install             # interactive: connect, show specs, confirm
@@ -594,7 +601,8 @@ echo "--- /etc/inittab ---"; cat /etc/inittab
   #      mfgmode from sysfs and is 0 today, but leaving that loop running across a strip is
   #      not a risk worth carrying.
   say "installing the owned boot path (this is what disarms the vendor stack at next boot)"
-  # The radio seam ships with the BASELINE, not with OCBM. The radio platform is a property of
+  # The radio seam is also part of the one OCBM set (baseline/common/shared/ocbm-set); installing it
+  # on the base is the owner-approved Rule #1 exception (header), not an OCBM install. The radio platform is a property of
   # the converted unit: OCBM (and anything else above it) should be able to ask for "wifi up"
   # without knowing what silicon is on the board. These three carry NO chipset payload - no
   # firmware path, no module name, no attach helper - so installing them does not violate the
@@ -1212,7 +1220,7 @@ EOS
 
 phase_report() {
   box '
-echo "state=NCM BASE (Carlinkit projection stripped, owned scripts, no OCBM)"
+echo "state=NCM BASE (Carlinkit projection stripped, owned scripts, radio seam by owner-approved exception - no OCBM installed; OCBM installs only as the complete set)"
 echo "sw=$(cat /etc/software_version 2>/dev/null)"
 df -h / | tail -1
 echo "--- ps ---"; ps | grep -vE "\[.*\]"
@@ -1268,7 +1276,9 @@ run_phase() {
       gate "next: second reboot, to prove the STRIPPED box still self-arms NCM."
       phase_coldtest coldtest2
       phase_report
-      say "done — the adapter is at the NCM base. OCBM installs on top of this."
+      say "done — the adapter is at the NCM base. OCBM installs on top of this as the complete set"
+      say "(tools/ocbm_install.sh). The base carries the radio seam by owner-approved exception;"
+      say "it is not an OCBM install."
       ;;
     *) die "unknown phase: $1" ;;
   esac

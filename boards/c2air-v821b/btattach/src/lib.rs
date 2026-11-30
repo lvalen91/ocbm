@@ -2,8 +2,9 @@
 //!
 //! ## Why this exists at all, and why ONLY for the C2Air
 //!
-//! This is the one piece of genuinely board-specific Rust in the C2Air port. Everything else — ocbmd,
-//! iap2d, carplayd — builds from the shared box sources with no C2Air-specific code (see
+//! This is the one piece of genuinely board-specific Rust in the C2Air port. Everything else — every
+//! part of the one OCBM set (`baseline/common/shared/ocbm-set`), all of which the C2Air installs —
+//! builds from the shared box sources with no C2Air-specific code (see
 //! `boards/c2air-v821b/README.md`).
 //!
 //! The C2Air ships **no Bluetooth userspace whatsoever**. The vendor's `btapp` lived in the

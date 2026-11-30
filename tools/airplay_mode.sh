@@ -44,7 +44,7 @@ stop_receiver() {
 
 start_receiver() {
   _bin=$(command -v airplayd 2>/dev/null) || _bin=""
-  [ -n "$_bin" ] && [ -x "$_bin" ] || { log "airplayd is not installed (PATH=$PATH)"; return 1; }
+  [ -n "$_bin" ] && [ -x "$_bin" ] || { log "airplayd missing (PATH=$PATH) — INCOMPLETE OCBM install (Rule #1): reinstall the complete set"; return 1; }
   rm -f /tmp/airplay_state
   # --cfg carries name=, display= and hevc= only as far as airplayd is concerned; it never reads psk=
   setsid "$_bin" --cfg "$CFG" </dev/null >>/tmp/box.log 2>&1 &
