@@ -99,7 +99,8 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   results: Apple CarPlay and Android Auto, wired and wireless where the hardware allows. A newer image replaces it only
   after it tests positive. 2026-11-30: the IW416 unit (`OCBM-8db8bb9d0561`) runs overlay `20261130T1216Z`
   (`696b16aa…8ded`, content_id `732f1565fdee…`), the complete set (MANIFEST 22/22 OK, bundle state `ok`, supervisor
-  up); CarPlay and Android Auto tests on it are pending, so no complete-set overlay has tested positive yet.
+  up) on rootfs revision 11. **Overlay of record**: wireless Apple CarPlay and wireless Android Auto tested positive
+  from the macOS host app (§7.0i). Wired was not tested.
 - **Radios on hardware (2026-10-20, IW416 only)**: revision 2: `radio up` powered `reg_wlan`, found SDIO
   0x02df:0x9159, loaded `mwifiex_sdio` (`phy0`, `mlan0` admin-up) and `btnxpuart` (`hci0` UP); `radio down`
   returned to radios off (§7.4). Revision 3 (§7.5): the same with **0 `Unknown symbol` lines** (B10) and the
@@ -951,8 +952,16 @@ bootstate cleared, `reboot`.
 
 **Verified.** Hands-off boot to the OCBM accessory in about 29 s; `/etc/baseline-release` `20261130T1225Z`; `mtd3`
 prefix `98399428…5d00`; the seven `/usr/sbin` links resolve into `/opt/ocbm/bin`; overlay `20261130T1216Z` loaded,
-bundle `732f1565fdee` state `ok`, MANIFEST 22/22; `ocbmd` and the supervisor running. CarPlay and Android Auto tests
-from the macOS host app are next.
+bundle `732f1565fdee` state `ok`, MANIFEST 22/22; `ocbmd` and the supervisor running.
+
+**Tested positive (macOS host app, 2026-11-30, overlay `20261130T1216Z`).** Wireless Android Auto: `aa-bridge
+--wireless` launched by the supervisor, CH_IP to the app, protocol 6.2, TLS 1.2, 1280x720@30 declared, first video frame
+at 4 s, about 1,170 frames decoded with 0 slot drops; the session held 89 s until the phone disconnected. Wireless
+CarPlay: pair-verify and RECORD (session established), video 4.7 Mbps at 31 fps, audio stream 102 ended after 648
+frames with 0 drops. Wired CarPlay and wired Android Auto were not tested. Seen in the logs, not failures of these
+runs: `/sys/class/bluetooth/hci0/address` unreadable (iAP2 parameter 17 carries a placeholder BD address); after the
+Android phone left, an `AUTH_FAILED status=0x05` reconnect (stale link key) and an HFP `AT+CLIP` ERROR; `ocbmd` log
+tailer lines for logs that do not exist yet.
 
 ### 7.0h Revision 10 (2026-11-30): `usb-primer` IDLE re-prime; rootfs-only; FLASHED and VERIFIED
 
