@@ -208,12 +208,27 @@ private fun SessionEffects(
     // First-frame watch: while DEVICE_CONNECTED (video may already be decoding, STREAMING not yet
     // stamped) poll the frame counter so the overlay lifts on the first rendered frame, as the
     // carlink_native STREAMING edge did. Cancelled by the state change that keys it.
+    // It FOLLOWS the counter rather than latching once: the manager swaps in a fresh epoch (0 frames) when
+    // the phone session ends without a state change (wireless iPhone gone, video stalled), and that has to
+    // bring the dashboard back instead of leaving the last frame on screen with touch live (2026-11-30).
     LaunchedEffect(ui.connectionState) {
         ui.videoOnScreen = false
         if (ui.connectionState != CarlinkManager.State.DEVICE_CONNECTED) return@LaunchedEffect
-        while (carlinkManager.videoFramesRendered() == 0L) delay(FIRST_FRAME_POLL_MS)
-        logInfo("[UI_STATE] First video frame on screen in DEVICE_CONNECTED — lifting loading overlay", tag = "UI")
-        ui.videoOnScreen = true
+        while (true) {
+            val onScreen = carlinkManager.videoFramesRendered() > 0L
+            if (onScreen != ui.videoOnScreen) {
+                ui.videoOnScreen = onScreen
+                logInfo(
+                    if (onScreen) {
+                        "[UI_STATE] First video frame on screen in DEVICE_CONNECTED — lifting loading overlay"
+                    } else {
+                        "[UI_STATE] Video epoch reset (phone session ended) — dashboard back"
+                    },
+                    tag = "UI",
+                )
+            }
+            delay(FIRST_FRAME_POLL_MS)
+        }
     }
 
     // Forward the AAOS day/night state to CarPlay: on reaching STREAMING and on every mid-session

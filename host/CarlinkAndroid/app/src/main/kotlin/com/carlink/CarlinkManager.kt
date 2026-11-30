@@ -184,6 +184,9 @@ class CarlinkManager(
 
         /** Must hold one whole 2400x960 HEVC IDR; see [SeamPipe]'s capacity contract. */
         private const val VIDEO_PIPE_BYTES = 8 * 1024 * 1024
+        private const val VIDEO_WATCH_TICK_MS = 1_000L
+        private const val VIDEO_STALL_KEYFRAME_MS = 8_000L
+        private const val VIDEO_STALL_END_MS = 15_000L
         private const val VIDEO_PIPE_DEPTH = 64
 
         /** After an overlay closes, how long to wait for frames before assuming a stuck decoder. */
@@ -502,6 +505,15 @@ class CarlinkManager(
 
     // ---- microphone -------------------------------------------------------------------------
     private var microphoneManager: MicrophoneCaptureManager? = null
+
+    // ==================== Video watchdog ====================
+    // A session can die without any box event reaching us (phone out of range mid-stream). Once video has
+    // been on screen, frames that stop advancing are checked: a keyframe request first (a LIVE session,
+    // static screen included, answers it with an IDR), then the session view ends.
+    private var videoWatchJob: Job? = null
+    private var videoStallSince = 0L
+    private var videoLastFrames = -1L
+    private var videoStallKeyframeAsked = false
 
     @Volatile private var isMicrophoneCapturing = false
 
@@ -1445,6 +1457,24 @@ class CarlinkManager(
     }
 
     /** Main thread. */
+    private fun isCarPlayMode(m: Byte) = m == Ocbm.PM_WIRED_CP || m == Ocbm.PM_WIRELESS_CP
+
+    /**
+     * The phone session is over (the box left its CarPlay mode, or the video stalled for good). Leave
+     * STREAMING and swap in a FRESH video epoch: the OCBM session and its lanes stay up for the next phone,
+     * but the new renderer starts at 0 frames, which drops MainScreen back to the dashboard instead of
+     * leaving the last decoded frame on screen with touch still live. The fresh renderer waits for the next
+     * session's parameter sets, so no reopen trigger is needed.
+     */
+    private fun endPhoneSession(reason: String) {
+        logInfo("[SESSION] phone session ended: $reason", tag = Logger.Tags.ADAPTR)
+        if (state == State.STREAMING) setState(State.DEVICE_CONNECTED)
+        if (state != State.DISCONNECTED) setStatusText("Waiting for phone...")
+        videoStallSince = 0L
+        retireVideoEpoch(reason)
+        if (client?.lanes != null) videoSurface?.let { openVideoEpoch(it) }
+    }
+
     private fun onBoxStatus(
         mode: Byte,
         health: Int,
@@ -1814,7 +1844,18 @@ class CarlinkManager(
 
     /** CT_PROJ_MODE / CT_BOX_HEALTH — both re-emitted by the box on every fresh SUBSCRIBE, so nothing caches across reconnects. */
     private fun wireBoxStatus(c: OcbmClient) {
-        c.onProjMode = { mode -> scope.launch { if (client === c) onBoxStatus(mode, boxHealth, boxHealthKnown) } }
+        c.onProjMode = { mode ->
+            scope.launch {
+                if (client === c) {
+                    val prev = projectionMode
+                    onBoxStatus(mode, boxHealth, boxHealthKnown)
+                    // The box owns arbitration and says when a phone session ends: a CarPlay mode
+                    // giving way to anything else. Until 2026-11-30 this only updated the dashboard text,
+                    // so an unpaired / radio-off iPhone left its last frame on screen indefinitely.
+                    if (isCarPlayMode(prev) && mode != prev) endPhoneSession("box mode ${Ocbm.pmName(prev)} -> ${Ocbm.pmName(mode)}")
+                }
+            }
+        }
         c.onBoxHealth = { flags -> scope.launch { if (client === c) onBoxStatus(projectionMode, flags, true) } }
     }
 
@@ -1877,6 +1918,13 @@ class CarlinkManager(
         c.onPhonePresence = { present ->
             scope.launch {
                 if (present || state == State.DISCONNECTED) return@launch
+                // PHONE_ABSENT is the box's USB bus. In a wireless session there is no phone on it by
+                // design (the box even reports it as the wireless session starts), so it says nothing
+                // about this session; the end of a wireless session is the CT_PROJ_MODE change above.
+                if (projectionMode == Ocbm.PM_WIRELESS_CP || projectionMode == Ocbm.PM_WIRELESS_AA) {
+                    logInfo("[SESSION] PHONE_ABSENT (USB bus) ignored — wireless session", tag = Logger.Tags.ADAPTR)
+                    return@launch
+                }
                 // Drop out of STREAMING. MainScreen keys both the loading overlay and touch
                 // forwarding on STREAMING, so staying there leaves the last decoded frame frozen
                 // on screen with touch still live and this very status text invisible behind it.
@@ -1953,12 +2001,60 @@ class CarlinkManager(
 
         // The Surface may already be waiting; if not, initialize()'s debounce opens the epoch.
         scope.launch { startCodecIfDeferred() }
+        startVideoWatchdog()
+    }
+
+    private fun startVideoWatchdog() {
+        videoWatchJob?.cancel()
+        videoStallSince = 0L
+        videoLastFrames = -1L
+        videoWatchJob =
+            scope.launch {
+                while (isActive) {
+                    delay(VIDEO_WATCH_TICK_MS)
+                    checkVideoStall()
+                }
+            }
+    }
+
+    private fun checkVideoStall() {
+        val e = videoEpoch
+        val frames = e?.renderer?.framesRendered?.get() ?: 0L
+        // Nothing to watch: no epoch, no video yet (a fresh epoch waits for the phone), or no session.
+        val inSession = state == State.DEVICE_CONNECTED || state == State.STREAMING
+        val watching = e != null && frames > 0L && inSession
+        if (!watching) {
+            videoStallSince = 0L
+            videoLastFrames = frames
+            videoStallKeyframeAsked = false
+            return
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (frames != videoLastFrames) {
+            videoLastFrames = frames
+            videoStallSince = 0L
+            videoStallKeyframeAsked = false
+            return
+        }
+        if (videoStallSince == 0L) videoStallSince = now
+        val stalled = now - videoStallSince
+        if (stalled >= VIDEO_STALL_KEYFRAME_MS && !videoStallKeyframeAsked) {
+            videoStallKeyframeAsked = true
+            logWarn("[VIDEO] no frames for ${stalled / 1000} s — asking the phone for a keyframe", tag = Logger.Tags.VIDEO)
+            client?.requestKeyframe()
+        }
+        if (stalled >= VIDEO_STALL_END_MS) {
+            endPhoneSession("no video for ${stalled / 1000} s")
+            if (state != State.DISCONNECTED) setStatusText("No video from phone")
+        }
     }
 
     private fun onLanesRetired() {
         // Contract with OcbmAvLanes: the video pipe is OURS, so we must close it here. Lanes
         // close only the two audio pipes; a video consumer left parked on an open pipe would
         // hold its codec and burn the join timeout.
+        videoWatchJob?.cancel()
+        videoWatchJob = null
         retireVideoEpoch("lanes retired")
         releaseAudio()
     }
