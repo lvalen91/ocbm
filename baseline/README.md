@@ -909,6 +909,32 @@ images are rebuilt by `tools/ocbm_overlay.sh` into `$OCBM_CACHE/carlink-artifact
 
 > **Paths as of 2026-11-02:** `ccpa/rootfs` is now `boards/ccpa-imx6ul/rootfs`; `ccpa/overlay` is `boards/ccpa-imx6ul/overlay`; `ccpa/<daemon>` (ocbmd, iap2d, carplayd, mfid, aa-bridge, aa-wireless) is `box/<daemon>`; `accessory_init/` is `boards/ccpa-imx6ul/tools/`. The records below (§7.0c-§7.0f) keep the paths they were written with.
 
+### 7.0h Revision 10 (2026-11-30): `usb-primer` IDLE re-prime; rootfs-only; FLASHED and VERIFIED
+
+**What changed.** `common/shared/usb-primer` only (`2724930`): per-box key `IDLE` (default 0 = off). While the UDC is
+configured and ocbmd reports no session (`/tmp/host_present` not 1), the watcher primes again after `IDLE` s, then
+2x/4x/8x `IDLE`, until a session opens or the host is lost. It covers a head unit behind QEMU restarted while macOS
+keeps the link configured: the new guest meets OCBM directly and GM denies it (`isDenyListed 1314/2d00`); a prime
+that lands before the guest's `system_server` is up is denied too, hence the retries. Real head units keep it off.
+Kernel unchanged (revision 5's).
+
+**Build.** `ccpa-build` VM chroot from `git archive HEAD baseline` into `/work/src10`, `build.sh rootfs`,
+`TOP=/work/build3`, `out/default/release` removed first. `rootfs.img` 3,862,528 B, sha256 `6125c336…1706`, release
+`20261130T0920Z`; its `/usr/sbin/usb-primer` is byte-identical to `2724930`'s. Rollback: revision 9 kept in the VM
+as `/work/rootfs.rev9.img`.
+
+**Flash (the IW416 unit, serial `OCBM-8db8…`).** Before: `mtd3`'s first 3,862,528 B hashed to revision 9's
+`e792e147…9153`. QEMU's `ccpa0` usb-host slot removed first (QMP `device_del`; its vendor-ID match would otherwise
+take the recovery NCM gadget), UART `reboot-recovery`, recovery NCM (host 192.168.50.100), `flash-rootfs
+192.168.50.100:5611 <sha256> </dev/null` with `serve_once.py` → "wrote and verified mtd3", bootstate cleared,
+`reboot`, slot re-added (`device_add usb-host,bus=xhci.0,id=ccpa0,vendorid=0x1314`).
+
+**Verified (GM VCUUM-470.3 realk VM, CCPA passed through).** Cold boot: primer at 18 s, OCBM bound at 22 s, app
+session (`/tmp/host_present` 1); `IDLE=20` read from the persist archive. The IDLE path itself was verified before the
+flash with the same script bytes in a RAM overlay: guest framework restart (link kept configured) → "configured 20s
+with no OCBM session; priming again" → admitted → app session, no manual step. Per-box bench setting on this unit:
+`/run/persist/usb-primer.conf` `PRE=3`, `HOLD=2`, `IDLE=20` (`persist save`).
+
 ### 7.0g Revision 9 (2026-11-30): GM AAOS 14 admission primer (`usb-primer`); rootfs-only; FLASHED and VERIFIED
 
 **What changed.** `common/shared/usb-primer` (new, also used by the C2Air product root), `net-up` (OCBM mode starts
