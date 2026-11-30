@@ -13,7 +13,7 @@ import androidx.compose.ui.platform.LocalContext
 import com.carlink.CarlinkManager
 import com.carlink.logging.logInfo
 import com.carlink.logging.logWarn
-import com.carlink.ui.DisplayModeOutcome
+import com.carlink.util.EdgeInsets
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -33,18 +33,18 @@ enum class DashboardModal {
     REBOOT_CONFIRM,
     DISCONNECT_ADAPTER_CONFIRM,
     DISPLAY_MODE,
-    DISPLAY_MODE_DEFERRED,
     RESET_CONNECTION_CONFIRM,
     CLOSE_APP_CONFIRM,
+    SAFE_AREA,
     ;
 
     /** Where a dismiss (Cancel / scrim tap / back) lands. */
     val parent: DashboardModal
         get() =
             when (this) {
-                NONE, ADAPTER_ACTIONS, APP_CONTROL_ACTIONS, DISPLAY_MODE_DEFERRED, RESET_CONNECTION_CONFIRM -> NONE
+                NONE, ADAPTER_ACTIONS, APP_CONTROL_ACTIONS, RESET_CONNECTION_CONFIRM -> NONE
                 RESTART_WIRELESS_CONFIRM, REBOOT_CONFIRM, DISCONNECT_ADAPTER_CONFIRM -> ADAPTER_ACTIONS
-                DISPLAY_MODE, CLOSE_APP_CONFIRM -> APP_CONTROL_ACTIONS
+                DISPLAY_MODE, CLOSE_APP_CONFIRM, SAFE_AREA -> APP_CONTROL_ACTIONS
             }
 }
 
@@ -143,7 +143,8 @@ internal fun DashboardModals(
     controller: DashboardController,
     connected: Boolean,
     displayMode: DisplayMode,
-    onDisplayModeSelected: (DisplayMode) -> DisplayModeOutcome,
+    onDisplayModeSelected: (DisplayMode) -> Unit,
+    onSafeAreaApplied: ((EdgeInsets?) -> Unit)? = null,
 ) {
     val activity = LocalContext.current as? Activity
     val open: (DashboardModal) -> Unit = { controller.modal = it }
@@ -163,9 +164,8 @@ internal fun DashboardModals(
         DashboardModal.APP_CONTROL_ACTIONS ->
             AppControlActionsDialog(
                 displayMode = displayMode,
-                isRestarting = controller.isRestarting,
-                onResetDecoder = controller::resetDecoder,
-                onOpen = open,
+                safeAreaAvailable = safeAreaAvailable(controller, onSafeAreaApplied),
+                controller = controller,
                 onDismiss = dismiss,
             )
 
@@ -184,17 +184,45 @@ internal fun DashboardModals(
                 onDismiss = dismiss,
                 onApply = { mode ->
                     logInfo("[DISPLAY] User applied display mode: ${mode.name}", tag = "UI")
-                    val outcome = onDisplayModeSelected(mode)
-                    controller.modal =
-                        if (outcome == DisplayModeOutcome.DEFERRED) DashboardModal.DISPLAY_MODE_DEFERRED else DashboardModal.NONE
+                    controller.modal = DashboardModal.NONE
+                    onDisplayModeSelected(mode)
                 },
             )
 
-        DashboardModal.DISPLAY_MODE_DEFERRED -> DisplayModeDeferredNotice(onDismiss = dismiss)
-
         DashboardModal.RESET_CONNECTION_CONFIRM -> ResetConnectionDialog(onConfirm = controller::resetConnection, onDismiss = dismiss)
+
+        DashboardModal.SAFE_AREA -> SafeAreaModals(controller, onSafeAreaApplied)
 
         DashboardModal.CLOSE_APP_CONFIRM ->
             CloseAppDialog(closing = controller.closing, onConfirm = { controller.closeApp(activity) }, onDismiss = dismiss)
     }
+}
+
+/** The editor button exists only when MainActivity offers the editor and a profile was detected. */
+private fun safeAreaAvailable(
+    controller: DashboardController,
+    onSafeAreaApplied: ((EdgeInsets?) -> Unit)?,
+): Boolean = onSafeAreaApplied != null && controller.carlinkManager.displayProfile != null
+
+/** [DashboardModal.SAFE_AREA]: the editor. */
+@Composable
+private fun SafeAreaModals(
+    controller: DashboardController,
+    onSafeAreaApplied: ((EdgeInsets?) -> Unit)?,
+) {
+    val dismiss: () -> Unit = { controller.dismiss() }
+    val profile = controller.carlinkManager.displayProfile
+    if (profile == null || onSafeAreaApplied == null) {
+        LaunchedEffect(Unit) { controller.modal = DashboardModal.NONE }
+        return
+    }
+    SafeAreaEditor(
+        profile = profile,
+        onApply = { insets ->
+            logInfo("[DISPLAY] User applied safe area: ${insets ?: "detected"}", tag = "UI")
+            controller.modal = DashboardModal.NONE
+            onSafeAreaApplied(insets)
+        },
+        onDismiss = dismiss,
+    )
 }

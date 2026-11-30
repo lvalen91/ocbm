@@ -16,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DisplaySettings
 import androidx.compose.material.icons.filled.PhoneDisabled
 import androidx.compose.material.icons.filled.PowerOff
@@ -148,11 +149,11 @@ internal fun AdapterActionsDialog(
 @Composable
 internal fun AppControlActionsDialog(
     displayMode: DisplayMode,
-    isRestarting: Boolean,
-    onResetDecoder: () -> Unit,
-    onOpen: (DashboardModal) -> Unit,
+    safeAreaAvailable: Boolean,
+    controller: DashboardController,
     onDismiss: () -> Unit,
 ) {
+    val onOpen: (DashboardModal) -> Unit = { controller.modal = it }
     ActionDialog(title = "App Control", icon = Icons.Default.DisplaySettings, onDismiss = onDismiss) {
         FilledTonalButton(
             onClick = { onOpen(DashboardModal.DISPLAY_MODE) },
@@ -169,8 +170,21 @@ internal fun AppControlActionsDialog(
                 modifier = Modifier.weight(1f, fill = false),
             )
         }
+        if (safeAreaAvailable) {
+            // Fullscreen on a panel with a cutout / curved edges only (MainActivity.customSafeAreaAllowed).
+            Spacer(modifier = Modifier.height(DashboardDimens.ButtonGap))
+            FilledTonalButton(
+                onClick = { onOpen(DashboardModal.SAFE_AREA) },
+                modifier = Modifier.fillMaxWidth().heightIn(min = AutomotiveDimens.ButtonMinHeight),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            ) {
+                Icon(imageVector = Icons.Default.Crop, contentDescription = "Adjust the CarPlay safe area", modifier = Modifier.size(AutomotiveDimens.IconSize))
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(text = "Safe Area", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
         Spacer(modifier = Modifier.height(DashboardDimens.ButtonGap))
-        ControlButton(RESET_DECODER, enabled = !isRestarting, onClick = onResetDecoder)
+        ControlButton(RESET_DECODER, enabled = !controller.isRestarting, onClick = controller::resetDecoder)
         Spacer(modifier = Modifier.height(DashboardDimens.ButtonGap))
         ControlButton(CLOSE_APP, enabled = true, onClick = { onOpen(DashboardModal.CLOSE_APP_CONFIRM) })
     }
@@ -272,21 +286,4 @@ internal fun CloseAppDialog(
     onDismiss: () -> Unit,
 ) {
     ConfirmDialog(CLOSE_APP_CONFIRM, onConfirm = onConfirm, onDismiss = onDismiss, confirmEnabled = !closing)
-}
-
-/** Shown when a display-mode choice was persisted but held back by a live phone session. */
-@Composable
-internal fun DisplayModeDeferredNotice(onDismiss: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = { Icon(imageVector = Icons.Default.DisplaySettings, contentDescription = null) },
-        title = { Text("Display mode saved") },
-        text = {
-            Text(
-                "A phone session is active, so the new display mode applies at the next connection. " +
-                    "The current session keeps its layout.",
-            )
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("OK") } },
-    )
 }

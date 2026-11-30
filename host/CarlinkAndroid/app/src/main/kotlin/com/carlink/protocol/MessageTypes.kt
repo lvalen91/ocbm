@@ -405,8 +405,6 @@ enum class FileAddress(
     ICON_120("/etc/icon_120x120.png"),
     ICON_180("/etc/icon_180x180.png"),
     ICON_256("/etc/icon_256x256.png"),
-    HU_VIEWAREA_INFO("/etc/RiddleBoxData/HU_VIEWAREA_INFO"),
-    HU_SAFEAREA_INFO("/etc/RiddleBoxData/HU_SAFEAREA_INFO"),
     UNKNOWN(""),
     ;
 
@@ -544,17 +542,13 @@ data class AdapterConfig(
     val oemIconVisible: Boolean = true,
     /** Hand drive mode: 0 = LHD (dock left, US/EU default), 1 = RHD (dock right, UK/JP/AU) */
     val handDriveMode: Int = 0,
-    /** ViewArea binary data (24B) for adapter — always sent */
-    val viewAreaData: ByteArray? = null,
-    /** SafeArea binary data (20B) for adapter — always sent */
-    val safeAreaData: ByteArray? = null,
 ) {
     companion object {
         val DEFAULT = AdapterConfig()
     }
 
     // equals/hashCode are PARTIAL by design: they cover only the resolution/DPI/format/
-    // box-name/view-area/safe-area fields whose change triggers a session re-init. The
+    // box-name fields whose change triggers a session re-init. The
     // hardcoded config fields (audioTransferMode, wifiType, micType, handDriveMode,
     // mediaDelay, etc.) are constant in this build and don't affect equality.
     //
@@ -569,9 +563,7 @@ data class AdapterConfig(
             fps == other.fps &&
             dpi == other.dpi &&
             format == other.format &&
-            boxName == other.boxName &&
-            viewAreaData.contentEquals(other.viewAreaData) &&
-            safeAreaData.contentEquals(other.safeAreaData)
+            boxName == other.boxName
     }
 
     override fun hashCode(): Int {
@@ -580,8 +572,6 @@ data class AdapterConfig(
         result = 31 * result + fps
         result = 31 * result + dpi
         result = 31 * result + boxName.hashCode()
-        result = 31 * result + (viewAreaData?.contentHashCode() ?: 0)
-        result = 31 * result + (safeAreaData?.contentHashCode() ?: 0)
         return result
     }
 }

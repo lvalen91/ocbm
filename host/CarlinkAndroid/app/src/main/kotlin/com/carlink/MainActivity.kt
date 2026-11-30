@@ -42,7 +42,6 @@ import com.carlink.media.MediaSessionManager
 import com.carlink.ocbm.Ocbm
 import com.carlink.protocol.AdapterConfig
 import com.carlink.protocol.KnownDevices
-import com.carlink.ui.DisplayModeOutcome
 import com.carlink.ui.MainScreen
 import com.carlink.ui.SettingsActions
 import com.carlink.ui.SettingsScreen
@@ -50,14 +49,14 @@ import com.carlink.ui.components.captureSurfaceBitmap
 import com.carlink.ui.components.rememberVideoSurfaceState
 import com.carlink.ui.settings.DisplayMode
 import com.carlink.ui.settings.DisplayModeStore
+import com.carlink.ui.settings.SafeAreaPreference
 import com.carlink.ui.theme.CarlinkTheme
 import com.carlink.util.DisplayProfile
+import com.carlink.util.EdgeInsets
 import com.carlink.util.LogCallback
 import com.carlink.voice.VoiceKeys
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 
 /**
  * Main Activity — Entry Point for Carlink Native.
@@ -91,6 +90,9 @@ class MainActivity : ComponentActivity() {
      * display is detected and a change of it rebuilds the session like a panel change does.
      */
     private lateinit var displayModeStore: DisplayModeStore
+
+    /** The user's own safe area (Fullscreen on a non-rectangular panel only, see [customSafeAreaAllowed]). */
+    private lateinit var safeAreaStore: SafeAreaPreference
     private var displayMode: DisplayMode = DisplayMode.DEFAULT
 
     /**
@@ -199,6 +201,7 @@ class MainActivity : ComponentActivity() {
         // The persisted display mode is applied to the window before the display is detected, so
         // the content area DisplayProfile.detect() derives matches the bars actually on screen.
         displayModeStore = DisplayModeStore(this)
+        safeAreaStore = SafeAreaPreference(this)
         displayMode = displayModeStore.get()
         appliedDisplayMode = displayMode
         applyDisplayMode()
@@ -237,6 +240,12 @@ class MainActivity : ComponentActivity() {
                             carlinkManager = manager,
                             displayMode = displayMode,
                             onDisplayModeSelected = { onDisplayModeSelected(it) },
+                            onSafeAreaApplied =
+                                if (customSafeAreaAllowed(manager.displayProfile)) {
+                                    { onSafeAreaApplied(it) }
+                                } else {
+                                    null
+                                },
                         )
                     }
                 }
@@ -345,22 +354,10 @@ class MainActivity : ComponentActivity() {
         // corners. This — not a stored setting — is what the CT_SUBSCRIBE config declares, what
         // the decoder is sized to, and what the video surface is laid out to (MainScreen pads by
         // the same barInsets), so touch is normalised over the rectangle iOS encodes for.
-        val profile = DisplayProfile.detect(this, appliedDisplayMode.visibleBarTypes)
+        val profile = detectProfile()
         activeProfile = profile
         val g = profile.geometry
         val cutout = profile.cutout
-
-        // ViewArea/SafeArea binary blobs for the adapter (safeArea ⊆ viewArea ⊆ content area).
-        val viewAreaData = buildViewAreaData(g.width, g.height)
-        val safeAreaData =
-            buildSafeAreaData(
-                g.width,
-                g.height,
-                cutout.top,
-                cutout.bottom,
-                cutout.left,
-                cutout.right,
-            )
 
         // Hardcoded adapter config (cp-stripped): adapter audio, 48kHz, app mic, 5GHz, 60fps,
         // 1000ms media delay, LHD. AdapterConfig defaults bake the rest. width/height are the
@@ -374,8 +371,6 @@ class MainActivity : ComponentActivity() {
                 dpi = g.dpi,
                 // Show the CarPlay OEM "Exit" host-UI icon (airplay.conf oemIconVisible=1).
                 oemIconVisible = true,
-                viewAreaData = viewAreaData,
-                safeAreaData = safeAreaData,
             )
 
         logInfo(
@@ -391,9 +386,7 @@ class MainActivity : ComponentActivity() {
         applyAudioTransferModeToMediaSession(false)
 
         carlinkManager =
-            CarlinkManager(this, config, mediaSessionManager, profile).also {
-                it.addBoxStatusListener(displayModeApplier)
-            }
+            CarlinkManager(this, config, mediaSessionManager, profile)
         carlinkManagerState.value = carlinkManager
     }
 
@@ -409,7 +402,7 @@ class MainActivity : ComponentActivity() {
         super.onConfigurationChanged(newConfig)
         val before = activeProfile ?: return
         if (carlinkManager == null || pendingReinitRunnable != null) return
-        val now = DisplayProfile.detect(this, appliedDisplayMode.visibleBarTypes)
+        val now = detectProfile()
         if (now.geometry == before.geometry && now.barInsets == before.barInsets) return
         logInfo(
             "[DISPLAY] content area changed ${before.widthPx}x${before.heightPx} -> ${now.widthPx}x${now.heightPx} " +
@@ -420,31 +413,69 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
-     * The user applied a display mode (Settings > Control): persist it, then rebuild the session — the
-     * bars the mode leaves visible change the content area, which is a new CT_SUBSCRIBE, a new
-     * decoder size and a new surface rect, exactly like a panel change. [reinitialize] applies the
-     * mode to the window before it re-detects.
-     *
-     * MID-SESSION RULE (MacHost's, `OCBMClient.swift` `sessionConfigChanged`): while a phone session
-     * owns the box (`CT_PROJ_MODE` wired/wireless CarPlay) the change is only PERSISTED and applied
-     * at the next connection — rebuilding under a live session would tear the phone's session down
-     * for a geometry change. With no phone session it applies immediately, as before. The deferred
-     * apply fires from [displayModeApplier] when the box reports the session gone.
+     * The user pressed Apply & Restart on a display mode (App Control > Display Mode): persist it and
+     * rebuild the session NOW — the bars the mode leaves visible change the content area, which is a
+     * new CT_SUBSCRIBE, a new decoder size and a new surface rect, exactly like a panel change.
+     * [reinitialize] applies the mode to the window before it re-detects. A live phone session is
+     * rebuilt too: applying on the press is the point of the button (owner, 2026-11-30); the phone
+     * reconnects into the new geometry.
      */
-    private fun onDisplayModeSelected(mode: DisplayMode): DisplayModeOutcome {
-        if (mode == displayMode) return if (mode == appliedDisplayMode) DisplayModeOutcome.APPLIED else DisplayModeOutcome.DEFERRED
-        logInfo("[DISPLAY] mode ${displayMode.name} -> ${mode.name}", tag = "MAIN")
+    private fun onDisplayModeSelected(mode: DisplayMode) {
+        if (mode == displayMode && mode == appliedDisplayMode) return
+        logInfo(
+            "[DISPLAY] mode ${displayMode.name} -> ${mode.name} — applying now" +
+                if (phoneSessionActive()) " (rebuilding the live ${Ocbm.pmName(carlinkManager?.projectionMode ?: Ocbm.PM_NONE)} session)" else "",
+            tag = "MAIN",
+        )
         displayModeStore.set(mode)
         displayMode = mode
-        if (phoneSessionActive()) {
-            logInfo("[DISPLAY] phone session active (${Ocbm.pmName(carlinkManager?.projectionMode ?: Ocbm.PM_NONE)}) — mode saved, applies at next connection", tag = "MAIN")
-            // The dialog previewed the new bars live; the session is still built for the APPLIED
-            // mode, so put the window back to match it or the video sits under the wrong insets.
-            applyDisplayMode()
-            return DisplayModeOutcome.DEFERRED
+        reinitialize()
+    }
+
+    /**
+     * The custom safe area is offered only in Fullscreen, on a panel with a cutout, waterfall edges or
+     * rounded corners, and when the stream is not scaled. Every other display mode keeps the detected
+     * offsets: a visible status bar or dock already decides those edges, and a user offset would
+     * fight them. A stored value is kept (not deleted) while the mode is not Fullscreen.
+     */
+    private fun customSafeAreaAllowed(p: DisplayProfile?): Boolean =
+        p != null && appliedDisplayMode == DisplayMode.FULLSCREEN_IMMERSIVE && p.hasNonRectangularEdges && !p.panelClamped
+
+    /** [DisplayProfile.detect] for the applied mode, with the user's safe area applied where it is allowed. */
+    private fun detectProfile(): DisplayProfile {
+        val p = DisplayProfile.detect(this, appliedDisplayMode.visibleBarTypes)
+        if (!customSafeAreaAllowed(p)) return p
+        val custom = safeAreaStore.get(p.panelWidth, p.panelHeight) ?: return p
+        val withCustom = p.copy(customSafeInsets = custom)
+        if (!withCustom.safeAreaIsCustom && custom != p.detectedSafeAreaInsets) {
+            logWarn(
+                "[DISPLAY] stored safe area $custom is not legal for ${p.panelWidth}x${p.panelHeight} " +
+                    "(outside the detected ${p.detectedSafeAreaInsets}, odd, or below the floor) — using the detected one",
+                tag = "MAIN",
+            )
+            return p
+        }
+        logInfo(
+            "[DISPLAY] custom safe area $custom -> ${withCustom.safeArea} (detected ${p.detectedSafeArea})",
+            tag = "MAIN",
+        )
+        return withCustom
+    }
+
+    /**
+     * The user applied a safe area in the editor (null = Reset to detected): persist it and rebuild the
+     * session now, like [onDisplayModeSelected] — a live phone session included.
+     */
+    private fun onSafeAreaApplied(insets: EdgeInsets?) {
+        val p = activeProfile ?: return
+        if (insets == null) {
+            safeAreaStore.clear()
+            logInfo("[DISPLAY] safe area reset to detected ${p.detectedSafeArea}", tag = "MAIN")
+        } else {
+            safeAreaStore.set(p.panelWidth, p.panelHeight, insets)
+            logInfo("[DISPLAY] safe area set to $insets for ${p.panelWidth}x${p.panelHeight}", tag = "MAIN")
         }
         reinitialize()
-        return DisplayModeOutcome.APPLIED
     }
 
     /** A phone session owns the box right now (the box's own word, not the app's state machine). */
@@ -453,33 +484,8 @@ class MainActivity : ComponentActivity() {
         return m == Ocbm.PM_WIRED_CP || m == Ocbm.PM_WIRELESS_CP
     }
 
-    /**
-     * The display mode the window and the current manager were BUILT with. Differs from
-     * [displayMode] only while a mid-session choice is waiting for the session to end.
-     */
+    /** The display mode the window and the current manager were BUILT with ([reinitialize] sets it from [displayMode]). */
     private var appliedDisplayMode: DisplayMode = DisplayMode.DEFAULT
-
-    /**
-     * Applies a deferred display mode once the box reports no phone session — `CT_PROJ_MODE`
-     * leaving wired/wireless CarPlay, or the session-clear on teardown. Registered on every
-     * manager the activity builds; `reinitialize` releases that manager, listener included.
-     *
-     * NOT while a clean-slate reset is in flight: that reset's own teardown posts the same
-     * `PM_NONE`, and rebuilding the manager under a reset that holds the lifecycle mutex would
-     * release it mid-sequence. The reset brings the phone back with the old geometry; the pending
-     * mode then applies at the end of THAT session.
-     */
-    private val displayModeApplier =
-        CarlinkManager.BoxStatusListener {
-            val m = carlinkManager ?: return@BoxStatusListener
-            if (displayMode == appliedDisplayMode || phoneSessionActive()) return@BoxStatusListener
-            if (m.resetInFlight) {
-                logInfo("[DISPLAY] deferred mode ${displayMode.name} not applied — clean-slate reset in flight", tag = "MAIN")
-                return@BoxStatusListener
-            }
-            logInfo("[DISPLAY] phone session ended — applying the deferred display mode ${displayMode.name}", tag = "MAIN")
-            reinitialize()
-        }
 
     /**
      * Map the new config's `audioTransferMode` onto the app-scope [MediaSessionManager]
@@ -582,45 +588,6 @@ class MainActivity : ComponentActivity() {
         mainHandler.postDelayed(reinitRunnable, 200)
     }
 
-    /** Build HU_VIEWAREA_INFO (24 bytes): [screen_w, screen_h, view_w, view_h, originX, originY] */
-    private fun buildViewAreaData(
-        width: Int,
-        height: Int,
-    ): ByteArray =
-        ByteBuffer
-            .allocate(24)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(width)
-            .putInt(height) // screen dims
-            .putInt(width)
-            .putInt(height) // viewarea dims (same)
-            .putInt(0)
-            .putInt(0) // origin
-            .array()
-
-    /** Build HU_SAFEAREA_INFO (20 bytes): [safe_w, safe_h, originX, originY, drawOutside] */
-    private fun buildSafeAreaData(
-        videoW: Int,
-        videoH: Int,
-        insetTop: Int,
-        insetBottom: Int,
-        insetLeft: Int,
-        insetRight: Int,
-    ): ByteArray {
-        val safeW = videoW - insetLeft - insetRight
-        val safeH = videoH - insetTop - insetBottom
-        val hasInsets = (insetTop or insetBottom or insetLeft or insetRight) != 0
-        return ByteBuffer
-            .allocate(20)
-            .order(ByteOrder.LITTLE_ENDIAN)
-            .putInt(safeW)
-            .putInt(safeH)
-            .putInt(insetLeft)
-            .putInt(insetTop)
-            .putInt(if (hasInsets) 1 else 0) // wallpaper outside safe area only when cutouts exist
-            .array()
-    }
-
     private fun requestMicrophonePermission() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             == PackageManager.PERMISSION_GRANTED
@@ -703,7 +670,8 @@ class MainActivity : ComponentActivity() {
 fun CarlinkApp(
     carlinkManager: CarlinkManager,
     displayMode: DisplayMode = DisplayMode.DEFAULT,
-    onDisplayModeSelected: (DisplayMode) -> DisplayModeOutcome = { DisplayModeOutcome.APPLIED },
+    onDisplayModeSelected: (DisplayMode) -> Unit = {},
+    onSafeAreaApplied: ((EdgeInsets?) -> Unit)? = null,
 ) {
     var connectionState by remember(carlinkManager) { mutableStateOf(CarlinkManager.State.DISCONNECTED) }
     var statusText by remember(carlinkManager) { mutableStateOf("") }
@@ -763,6 +731,7 @@ fun CarlinkApp(
                     SettingsActions(
                         onReturnToProjection = if (projecting) returnToProjection else null,
                         onDisplayModeSelected = onDisplayModeSelected,
+                        onSafeAreaApplied = onSafeAreaApplied,
                     ),
                 sessionBackdrop = sessionBackdrop,
             )

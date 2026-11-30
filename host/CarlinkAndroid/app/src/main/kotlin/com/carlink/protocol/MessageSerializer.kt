@@ -335,12 +335,6 @@ object MessageSerializer {
 
         if (initMode == "FULL") {
             messages.add(serializeNumber(config.dpi, FileAddress.DPI))
-            config.viewAreaData?.let {
-                messages.add(serializeFile(FileAddress.HU_VIEWAREA_INFO.path, it))
-            }
-            config.safeAreaData?.let {
-                messages.add(serializeFile(FileAddress.HU_SAFEAREA_INFO.path, it))
-            }
             addFullSettings(messages, config)
         }
 

@@ -172,6 +172,7 @@ fun SettingsScreen(
         connected = connectionState != CarlinkManager.State.DISCONNECTED,
         displayMode = displayMode,
         onDisplayModeSelected = actions.onDisplayModeSelected,
+        onSafeAreaApplied = actions.onSafeAreaApplied,
     )
 }
 

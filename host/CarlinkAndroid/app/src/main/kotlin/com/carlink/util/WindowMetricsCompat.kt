@@ -36,6 +36,9 @@ object WindowMetricsCompat {
     fun stableWindowInsets(windowManager: WindowManager): WindowInsetsCompat = WindowInsetsCompat.toWindowInsetsCompat(windowManager.currentWindowMetrics.windowInsets)
 }
 
+/** One edge of a rectangle, for per-edge edits ([SafeAreaMath.step]). */
+enum class Edge { LEFT, TOP, RIGHT, BOTTOM }
+
 /** Left/top/right/bottom, pixels. Immutable, unlike `android.graphics.Insets`, and JVM-testable. */
 data class EdgeInsets(
     val left: Int = 0,
@@ -44,6 +47,25 @@ data class EdgeInsets(
     val bottom: Int = 0,
 ) {
     val isZero: Boolean get() = left == 0 && top == 0 && right == 0 && bottom == 0
+
+    fun get(edge: Edge): Int =
+        when (edge) {
+            Edge.LEFT -> left
+            Edge.TOP -> top
+            Edge.RIGHT -> right
+            Edge.BOTTOM -> bottom
+        }
+
+    fun with(
+        edge: Edge,
+        value: Int,
+    ): EdgeInsets =
+        when (edge) {
+            Edge.LEFT -> copy(left = value)
+            Edge.TOP -> copy(top = value)
+            Edge.RIGHT -> copy(right = value)
+            Edge.BOTTOM -> copy(bottom = value)
+        }
 
     companion object {
         val NONE = EdgeInsets()
@@ -126,6 +148,61 @@ object SafeAreaMath {
         return PixelRect(x, y, w, h)
     }
 
+    /**
+     * A USER-DEFINED safe area: [insets] off each edge of the declared panel, each at least [min] (Fullscreen on a
+     * non-rectangular panel only, see `MainActivity.customSafeAreaAllowed`). Null unless the result is
+     * legal as declared, with no rounding: every inset even and non-negative, the rectangle inside the
+     * panel and at or above the product floor for the panel's orientation. The editor only ever produces values this accepts.
+     */
+    fun fromInsets(
+        panelW: Int,
+        panelH: Int,
+        insets: EdgeInsets,
+        min: EdgeInsets = EdgeInsets.NONE,
+    ): PixelRect? {
+        val all = listOf(insets.left, insets.top, insets.right, insets.bottom)
+        if (all.any { it < 0 || it and 1 != 0 }) return null
+        // Never outside [min] (the detected safe area): a smaller offset would put CarPlay's controls
+        // under the cutout / curved edge (owner, 2026-11-30, seen on the CHEVROLET_12 panel).
+        if (Edge.entries.any { insets.get(it) < min.get(it) }) return null
+        val r = PixelRect(insets.left, insets.top, panelW - insets.left - insets.right, panelH - insets.top - insets.bottom)
+        if (ViewAreaRule.teardownVerdict(r, panelW, panelH) != null) return null
+        // The floor of the PANEL's orientation, not the area's own: a tall sliver of a landscape panel
+        // would otherwise pass as a portrait area (480x800) and flip CarPlay's layout.
+        val (fw, fh) = ViewAreaRule.minimumSize(panelW, panelH)
+        if (r.width < fw || r.height < fh) return null
+        return r
+    }
+
+    /**
+     * One editor step: move [edge] by [delta] px (even), stopping at the largest legal value in that
+     * direction; never below the [profile]'s detected inset, and always legal for its panel. Returns [insets] unchanged when no step of 2 is legal.
+     */
+    fun step(
+        profile: DisplayProfile,
+        insets: EdgeInsets,
+        edge: Edge,
+        delta: Int,
+    ): EdgeInsets {
+        val panelW = profile.panelWidth
+        val panelH = profile.panelHeight
+        val min = profile.detectedSafeAreaInsets
+        var d = delta and 1.inv()
+        while (d != 0) {
+            val c = insets.with(edge, (insets.get(edge) + d).coerceAtLeast(min.get(edge)))
+            if (c != insets && fromInsets(panelW, panelH, c, min) != null) return c
+            d -= if (d > 0) 2 else -2
+        }
+        return insets
+    }
+
+    /** [rect] as insets from the edges of a [panelW] x [panelH] panel. */
+    fun insetsOf(
+        rect: PixelRect,
+        panelW: Int,
+        panelH: Int,
+    ): EdgeInsets = EdgeInsets(rect.x, rect.y, panelW - (rect.x + rect.width), panelH - (rect.y + rect.height))
+
     private fun roundUpEven(v: Int) = (v + 1) and 1.inv()
 
     private fun roundDownEven(v: Int) = v and 1.inv()
@@ -172,7 +249,16 @@ data class DisplayProfile(
     val physicalHeightPx: Int = windowHeightPx,
     /** The system bars the display mode leaves visible, in window pixels — what the content area is inset by. */
     val barInsets: EdgeInsets = EdgeInsets.NONE,
+    /**
+     * The user's own safe area, as insets off the declared panel; null = the detected one. Set only by
+     * `MainActivity` and only in Fullscreen on a non-rectangular panel; ignored when illegal or when the
+     * stream is scaled ([panelClamped]), so [safeArea] is always legal.
+     */
+    val customSafeInsets: EdgeInsets? = null,
 ) {
+    /** The panel reports a cutout, waterfall edges or rounded corners: the only case a custom safe area is offered. */
+    val hasNonRectangularEdges: Boolean get() = !(cutout.isZero && waterfall.isZero && cornerRadiusPx == 0)
+
     /**
      * The only two rates the box honours. Rounded first (a 59.94 panel IS a 60 Hz panel), then 60
      * only for a genuine 60: advertising 60 to a 50 Hz panel makes iOS encode frames we drop.
@@ -200,7 +286,7 @@ data class DisplayProfile(
      * insets, then dropped back to the full panel when the insets leave less than the product floor
      * (a black lockout is worse than UI under a corner). Full-panel = the spec's default.
      */
-    val safeArea: PixelRect
+    val detectedSafeArea: PixelRect
         get() {
             val full = PixelRect(0, 0, panelWidth, panelHeight)
             if (cutout.isZero && waterfall.isZero && cornerRadiusPx == 0) return full
@@ -209,6 +295,20 @@ data class DisplayProfile(
             if (ViewAreaRule.teardownVerdict(s, panelWidth, panelHeight) != null) return full
             return s
         }
+
+    /** The custom safe area when one is set and legal ([customSafeInsets]), else [detectedSafeArea]. */
+    val safeArea: PixelRect
+        get() {
+            val c = customSafeInsets ?: return detectedSafeArea
+            if (panelClamped) return detectedSafeArea
+            return SafeAreaMath.fromInsets(panelWidth, panelHeight, c, detectedSafeAreaInsets) ?: detectedSafeArea
+        }
+
+    /** True when [safeArea] is the user's, not the detected one. */
+    val safeAreaIsCustom: Boolean get() = safeArea != detectedSafeArea
+
+    /** [detectedSafeArea] as insets: what the safe-area editor's Reset returns to. */
+    val detectedSafeAreaInsets: EdgeInsets get() = SafeAreaMath.insetsOf(detectedSafeArea, panelWidth, panelHeight)
 
     /**
      * How far the declared safe area sits inside each edge of the declared panel, in content-area
@@ -219,13 +319,7 @@ data class DisplayProfile(
     val safeAreaInsets: EdgeInsets
         get() {
             if (panelClamped) return EdgeInsets.NONE
-            val s = safeArea
-            return EdgeInsets(
-                left = s.x,
-                top = s.y,
-                right = panelWidth - (s.x + s.width),
-                bottom = panelHeight - (s.y + s.height),
-            )
+            return SafeAreaMath.insetsOf(safeArea, panelWidth, panelHeight)
         }
 
     /**
@@ -268,7 +362,7 @@ data class DisplayProfile(
         "content ${widthPx}x$heightPx@${"%.2f".format(refreshHz)}Hz ${densityDpi}dpi (${"%.1f".format(diagonalInches)}\")" +
             " window ${windowWidthPx}x$windowHeightPx physical ${physicalWidthPx}x$physicalHeightPx bars=$barInsets" +
             " -> panel ${panelWidth}x$panelHeight@$maxFps" + (if (panelClamped) " CLAMPED" else "") +
-            " safe ${safeArea.let { "${it.width}x${it.height}@${it.x},${it.y}" }}" +
+            " safe ${safeArea.let { "${it.width}x${it.height}@${it.x},${it.y}" }}" + (if (safeAreaIsCustom) " (custom)" else "") +
             " cutout=$cutout waterfall=$waterfall corner=${cornerRadiusPx}px"
 
     /**

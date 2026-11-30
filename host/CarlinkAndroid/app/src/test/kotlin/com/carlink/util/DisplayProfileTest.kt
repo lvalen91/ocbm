@@ -188,4 +188,84 @@ class DisplayProfileTest {
         }
         assertTrue("an odd safe-area origin is unconstructible", threw)
     }
+
+    // ---- the user's own safe area (Fullscreen on a non-rectangular panel) ----------------------------
+
+    /** CHEVROLET_12 in Fullscreen: 2914x1134, 168 px cutout at the top, 286 px at the right. */
+    private fun chevy12() = panel(2914, 1134).copy(cutout = EdgeInsets(top = 168, right = 286))
+
+    @Test
+    fun `only a panel with a cutout, waterfall or rounded corners counts as non-rectangular`() {
+        assertFalse(panel(2400, 960).hasNonRectangularEdges)
+        assertTrue(chevy12().hasNonRectangularEdges)
+        assertTrue(panel(2400, 960).copy(waterfall = EdgeInsets(left = 4)).hasNonRectangularEdges)
+        assertTrue(panel(2400, 960).copy(cornerRadiusPx = 40).hasNonRectangularEdges)
+    }
+
+    @Test
+    fun `a legal custom safe area replaces the detected one and the detected one stays the reference`() {
+        val p = chevy12()
+        assertEquals(PixelRect(0, 168, 2628, 966), p.detectedSafeArea)
+        val c = p.copy(customSafeInsets = EdgeInsets(left = 40, top = 200, right = 300, bottom = 20))
+        assertEquals(PixelRect(40, 200, 2574, 914), c.safeArea)
+        assertTrue(c.safeAreaIsCustom)
+        assertEquals(EdgeInsets(left = 40, top = 200, right = 300, bottom = 20), c.safeAreaInsets)
+        assertEquals(EdgeInsets(top = 168, right = 286), c.detectedSafeAreaInsets)
+        assertTrue(c.geometry.drawUiOutsideSafeArea)
+        assertEquals(c.safeArea, c.geometry.safe)
+    }
+
+    @Test
+    fun `an illegal custom safe area falls back to the detected one`() {
+        val p = chevy12()
+        // odd inset
+        assertEquals(p.detectedSafeArea, p.copy(customSafeInsets = EdgeInsets(left = 3)).safeArea)
+        // below the 800x480 floor
+        assertEquals(p.detectedSafeArea, p.copy(customSafeInsets = EdgeInsets(left = 1200, right = 1000)).safeArea)
+        // negative
+        assertEquals(p.detectedSafeArea, p.copy(customSafeInsets = EdgeInsets(top = -2)).safeArea)
+        // outside the detected safe area (top 70 < detected 168): CarPlay would draw under the curve
+        assertEquals(p.detectedSafeArea, p.copy(customSafeInsets = EdgeInsets(top = 70, right = 286)).safeArea)
+        assertEquals(p.detectedSafeArea, p.copy(customSafeInsets = EdgeInsets(top = 168, right = 200)).safeArea)
+        assertFalse(p.copy(customSafeInsets = EdgeInsets(left = 3)).safeAreaIsCustom)
+    }
+
+    @Test
+    fun `a scaled stream ignores the custom safe area`() {
+        val small = panel(600, 400).copy(cutout = EdgeInsets(top = 20), customSafeInsets = EdgeInsets(top = 40))
+        assertTrue(small.panelClamped)
+        assertFalse(small.safeAreaIsCustom)
+    }
+
+    @Test
+    fun `editor steps stay even and stop at the largest legal value`() {
+        val p = chevy12()
+        val w = p.panelWidth
+        val h = p.panelHeight
+        val start = p.detectedSafeAreaInsets
+        assertEquals(170, SafeAreaMath.step(p, start, Edge.TOP, 2).top)
+        // never outward past the detected inset (168), never below zero on a detected-0 edge
+        assertEquals(168, SafeAreaMath.step(p, start, Edge.TOP, -20).top)
+        assertEquals(0, SafeAreaMath.step(p, start, Edge.LEFT, -20).left)
+        assertEquals(286, SafeAreaMath.step(p, start, Edge.RIGHT, -2).right)
+        val in40 = SafeAreaMath.step(p, start, Edge.TOP, 40)
+        assertEquals(188, SafeAreaMath.step(p, in40, Edge.TOP, -20).top)
+        assertEquals(168, SafeAreaMath.step(p, SafeAreaMath.step(p, in40, Edge.TOP, -20), Edge.TOP, -40).top)
+        // height floor: 1134 - top - bottom >= 480 -> top may reach 654 with bottom 0
+        var e = start
+        repeat(100) { e = SafeAreaMath.step(p, e, Edge.TOP, 20) }
+        assertEquals(654, e.top)
+        assertNotNull(SafeAreaMath.fromInsets(w, h, e, start))
+        assertEquals(e, SafeAreaMath.step(p, e, Edge.TOP, 2))
+        // an odd delta is evened, never producing an odd inset
+        assertEquals(170, SafeAreaMath.step(p, start, Edge.TOP, 3).top)
+    }
+
+    @Test
+    fun `fromInsets refuses what iOS refuses and accepts the panel itself`() {
+        assertEquals(PixelRect(0, 0, 2400, 960), SafeAreaMath.fromInsets(2400, 960, EdgeInsets.NONE))
+        assertNull(SafeAreaMath.fromInsets(2400, 960, EdgeInsets(left = 1)))
+        assertNull(SafeAreaMath.fromInsets(2400, 960, EdgeInsets(top = 482)))
+        assertNotNull(SafeAreaMath.fromInsets(2400, 960, EdgeInsets(top = 480)))
+    }
 }

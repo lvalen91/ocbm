@@ -113,8 +113,9 @@ sequenced popups and the frozen-frame backdrop.
   "Adapter": box status line, Disconnect Phone (disabled, "Requires adapter firmware support", until
   `phoneDisconnectSupported`), Restart Wireless (confirm → `MGMT_RESTART_WIRELESS`), Reboot Adapter
   (confirm → `rebootAdapter()`), Disconnect Adapter (confirm → `disconnect()`). "App Control":
-  Display Mode (`DisplayModeDialog`, live bar preview, Apply → `MainActivity.onDisplayModeSelected`,
-  "Display mode saved" notice when a phone session defers it), Reset Decoder (`resetVideoDecoder()`),
+  Display Mode (`DisplayModeDialog`, live bar preview, Apply & Restart → `MainActivity.onDisplayModeSelected`,
+  which rebuilds the session on the press, a live phone session included), Safe Area (Fullscreen on a
+  panel with a cutout / curved edges only; see "User safe area" below), Reset Decoder (`resetVideoDecoder()`),
   Close App (confirm → `disconnect()`, then `finishAffinity`). Mappings and evidence: "Settings →
   OCBM action mappings" below.
 - **Known devices** (`settings/KnownDevicesList.kt`) — USB slot, then the box's bonded phones merged
@@ -191,7 +192,7 @@ waiting on box verbs") and the proposed verbs in
 | Disconnect Adapter | `CarlinkManager.disconnect()` = `stopImpl` under the lifecycle mutex on IO, now confirmed; the stop path resets the status line to "Disconnected" | dialog screenshot |
 | Close App | the same `disconnect()`; `finishAffinity()` runs after it returns, so onDestroy's synchronous `release()` never overlaps a teardown in flight | code |
 | Phones cards | information-only (no tap; there is no targeted-connect verb, and the tap used to bounce wireless). Remove: bonded → `MGMT_FORGET_DEVICE`; **unbonded → local history delete, nothing sent** (the box holds no bond and its FORGET handler restarts wireless unconditionally) | screenshot `02_remove_unbonded_dialog` |
-| Display Mode ▸ Apply & Restart | MacHost's rule (`OCBMClient.swift` `sessionConfigChanged`): a phone session owns the box (`CT_PROJ_MODE` wired/wireless CP) → persist, "Display mode saved — applies at the next connection" dialog, window re-asserted to the APPLIED mode (the dialog's live preview would otherwise leave bars under a session built without them); applied by a `BoxStatusListener` when the box reports no phone session — skipped while a clean-slate reset is in flight. No phone session → rebuild now, as before | live: log `phone session active (WIRED_CP) — mode saved`; no `[REINIT]`; screenshot `09_display_mode_deferred_notice` |
+| Display Mode ▸ Apply & Restart | persist, then `reinitialize()` on the press, a live phone session included: applying on press is the button's purpose (owner, 2026-11-30). The 2026-09-25 mid-session deferral (MacHost's `sessionConfigChanged` rule: persist only, apply when the session ends) was removed with its notice and listener | GM 470.3 realk VM: `FULLSCREEN_IMMERSIVE -> SYSTEM_UI_VISIBLE — applying now (rebuilding the live WIRELESS_CP session)`, new `CT_SUBSCRIBE` 2914x968, phone back in ~20 s |
 | Return to CarPlay / Back (dashboard over a live session) | keyframe + 750 ms watchdog gated on a live video epoch, not `state == STREAMING` (OCBM stamps STREAMING on first media metadata, so wired sessions sit in DEVICE_CONNECTED with video) | live: `Recovering video after overlay close (state=DEVICE_CONNECTED)` |
 | Wireless pairing code | Pair / Cancel dialog on the main screen → `CT_PAIR_CONFIRM` 1/0 (`OcbmClient.sendPairConfirm`); one answer per prompt, box cancels on its own after 55 s | `OcbmClientTest` pins the bytes; NOT hardware-exercised (no wireless pairing today) |
 
@@ -1191,6 +1192,18 @@ the curve and the rect is wallpaper only — nothing interactive can land there.
 other CarPlay mechanism for shaped panels) is mutually exclusive with `safeArea` per display and
 paints opaque corner bitmaps; it does not describe a top/right notch, so it is not used. A second view
 area (narrower alternate layout) is a resize feature, not a shape hint, and is not pushed.
+
+**User safe area (2026-11-30).** In Fullscreen on a panel that reports a cutout, waterfall edges or
+rounded corners (and an unscaled stream), App Control offers "Safe Area": a full-screen editor drawn 1:1
+over the panel (red cutout bands, the detected safe area dashed, the user's filled) with a Fine (2 px) /
+Coarse (20 px, default) toggle, a compass pad of +/- per edge (north = top, east = right, south = bottom,
+west = left; the edge's pixel offset between its buttons) and Reset / Cancel / Apply & Restart. Offsets
+can only move INWARD from the detected ones, so CarPlay never reaches the curve; they also stay even,
+inside the panel and above the panel's own floor (`SafeAreaMath.fromInsets` / `step`). Stored per panel
+size (`SafeAreaPreference`); ignored in every other display mode and when illegal (warned at startup);
+Apply & Restart rebuilds the session like Display Mode. On CHEVROLET_12 the GM rectangle is conservative
+(168 px across the whole top, though only the top-right slopes), but the editor deliberately cannot
+claim that space back.
 
 **Runtime changes.** Detection runs at launch, in `MainActivity.onConfigurationChanged` (a changed
 `geometry` — which includes the safe rect — rebuilds the session with a fresh `CT_SUBSCRIBE`), on a

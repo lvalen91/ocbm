@@ -348,12 +348,7 @@ class MessageSerializerTest {
 
     @Test
     fun `generateInitRemainder FULL ends with WIFI_ENABLE as the last frame`() {
-        val config =
-            AdapterConfig(
-                viewAreaData = ByteArray(24) { it.toByte() },
-                safeAreaData = ByteArray(20) { (it + 100).toByte() },
-            )
-        val messages = MessageSerializer.generateInitRemainder(config, "FULL")
+        val messages = MessageSerializer.generateInitRemainder(AdapterConfig.DEFAULT, "FULL")
 
         assertTrue("FULL mode should emit multiple frames", messages.size > 1)
         val last = messages.last()
@@ -368,24 +363,18 @@ class MessageSerializerTest {
 
     @Test
     fun `generateInitRemainder FULL frame type sequence matches contract`() {
-        val config =
-            AdapterConfig(
-                viewAreaData = ByteArray(24),
-                safeAreaData = ByteArray(20),
-            )
-        val messages = MessageSerializer.generateInitRemainder(config, "FULL")
+        val messages = MessageSerializer.generateInitRemainder(AdapterConfig.DEFAULT, "FULL")
 
-        // DPI file, ViewArea file, SafeArea file, handDriveMode file, boxName file,
-        // chargeMode file, WiFi band command, BoxSettings JSON, AirPlay config file,
-        // mic command, audio-transfer command, WIFI_ENABLE command.
-        val expectedTypes = listOf(0x99, 0x99, 0x99, 0x99, 0x99, 0x99, 0x08, 0x19, 0x99, 0x08, 0x08, 0x08)
+        // DPI file, handDriveMode file, boxName file, chargeMode file, WiFi band command,
+        // BoxSettings JSON, AirPlay config file, mic command, audio-transfer command, WIFI_ENABLE command.
+        val expectedTypes = listOf(0x99, 0x99, 0x99, 0x99, 0x08, 0x19, 0x99, 0x08, 0x08, 0x08)
         assertEquals(expectedTypes, messages.map { frameTypeId(it) })
 
         // Default config: 5GHz band, OS mic (car mic), USB audio (transfer off).
-        assertEquals(25, commandId(messages[6])) // WIFI_5G
-        assertEquals(7, commandId(messages[9])) // MIC (car mic, micType="os")
-        assertEquals(23, commandId(messages[10])) // AUDIO_TRANSFER_OFF
-        assertEquals(1000, commandId(messages[11])) // WIFI_ENABLE last
+        assertEquals(25, commandId(messages[4])) // WIFI_5G
+        assertEquals(7, commandId(messages[7])) // MIC (car mic, micType="os")
+        assertEquals(23, commandId(messages[8])) // AUDIO_TRANSFER_OFF
+        assertEquals(1000, commandId(messages[9])) // WIFI_ENABLE last
     }
 
     @Test
