@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.InputType
+import android.text.Layout as TextLayout
+import android.text.TextPaint
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -20,6 +22,29 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+
+/** Prefer a single-line headline and allow wrapping at the readable minimum size. */
+private class StatusHeadline(context: Context) : TextView(context) {
+    var minSp = 32
+    var maxSp = 56
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        if (MeasureSpec.getMode(widthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+            val width = MeasureSpec.getSize(widthMeasureSpec) - compoundPaddingLeft - compoundPaddingRight
+            val probe = TextPaint(paint)
+            for (size in maxSp downTo minSp) {
+                probe.textSize = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP, size.toFloat(), resources.displayMetrics
+                )
+                if (size == minSp || TextLayout.getDesiredWidth(text, probe) <= width) {
+                    if (textSize != probe.textSize) setTextSize(TypedValue.COMPLEX_UNIT_PX, probe.textSize)
+                    break
+                }
+            }
+        }
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+}
 
 /*
  * The launcher screen's chrome. Kept out of [MainActivity] so the session logic there is not
@@ -79,6 +104,8 @@ class LauncherUi(private val act: Activity) {
     var onBoxAuthV3Preferred: (Boolean) -> Unit = {}
     /** Fired by the sheet's "Export logs" (D003: the scope/status pills went; their verbs stay). */
     var onExportLogs: () -> Unit = {}
+    /** Fired when the connection-mode picker is answered (first launch, or the sheet's "Switch mode"). */
+    var onModeChosen: (AppMode) -> Unit = {}
 
     // Credential state lives here as plain strings, NOT as EditTexts held across dialog lifetimes:
     // a dialog's views are torn down on dismiss, so keeping references to them means reading stale or
@@ -125,7 +152,7 @@ class LauncherUi(private val act: Activity) {
     // ---- views -------------------------------------------------------------------------------------
 
     private val dot = View(act)
-    private val stateText = TextView(act)
+    private val stateText = StatusHeadline(act)
     /** The driver line: transient result, else the state hint, else [driverLine]. */
     private val lineText = TextView(act)
     private val pairText = TextView(act)
@@ -173,12 +200,9 @@ class LauncherUi(private val act: Activity) {
             setTextColor(Palette.TEXT)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             gravity = Gravity.CENTER
-            // maxLines, not setSingleLine(): single-line scrolls horizontally, and autosize then
-            // measures against an unbounded width, so only the row height limited the size.
-            maxLines = 1
             letterSpacing = 0.02f
         }
-        left.addView(stateText, LinearLayout.LayoutParams(-1, 0))
+        left.addView(stateText, LinearLayout.LayoutParams(-1, -2))
         lineText.apply {
             setTextColor(Palette.TEXT_DIM)
             gravity = Gravity.CENTER_HORIZONTAL
@@ -270,10 +294,10 @@ class LauncherUi(private val act: Activity) {
         }
 
         (dot.layoutParams as LinearLayout.LayoutParams).apply { width = px(nm.dot); height = px(nm.dot); bottomMargin = px(nm.dotGap) }
-        // Headline: autosized to the row height AND the pane width (maxLines = 1 above), so
-        // "LOOKING FOR ADAPTER" fits rather than clipping.
-        (stateText.layoutParams as LinearLayout.LayoutParams).apply { height = px(nm.headlineH); bottomMargin = px(nm.headlineGap) }
-        stateText.setAutoSizeTextTypeUniformWithConfiguration(nm.headlineMinSp.toInt(), nm.headlineMaxSp.toInt(), 1, TypedValue.COMPLEX_UNIT_SP)
+        stateText.minimumHeight = px(nm.headlineH)
+        (stateText.layoutParams as LinearLayout.LayoutParams).bottomMargin = px(nm.headlineGap)
+        stateText.minSp = nm.headlineMinSp.toInt()
+        stateText.maxSp = nm.headlineMaxSp.toInt()
         lineText.setTextSize(TypedValue.COMPLEX_UNIT_SP, nm.driverSp)
         (lineText.layoutParams as LinearLayout.LayoutParams).bottomMargin = px(nm.driverGap)
         (pairText.layoutParams as LinearLayout.LayoutParams).apply { height = px(nm.pairingH); bottomMargin = px(nm.pairingGap) }
@@ -381,7 +405,8 @@ class LauncherUi(private val act: Activity) {
     private var confirmDialog: AlertDialog? = null
 
     private fun anyDialogShowing(): Boolean =
-        credDialog?.isShowing == true || sheetDialog?.isShowing == true || confirmDialog?.isShowing == true
+        credDialog?.isShowing == true || sheetDialog?.isShowing == true || confirmDialog?.isShowing == true ||
+        modeDialog?.isShowing == true
 
     /** R16: 24 sp body text, padded like the platform's own message area. */
     private fun dialogText(t: String, color: Int = Palette.TEXT) = TextView(act).apply {
@@ -459,6 +484,18 @@ class LauncherUi(private val act: Activity) {
                 topMargin = if (i == 0) 0 else act.dp(SHEET_GAP_DP)
             })
         }
+        // Change the connection mode (OCBM adapter <-> experimental Radio Bluetooth). Opens the picker
+        // from the sheet's dismiss listener, after the sheet is gone (never stacked).
+        body.addView(Button(act).apply {
+            text = ModePickerText.CHANGE_MODE_ITEM
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, DIALOG_TEXT_SP)
+            setTextColor(Palette.TEXT)
+            stateListAnimator = null
+            minHeight = act.dp(DIALOG_BUTTON_DP); minimumHeight = act.dp(DIALOG_BUTTON_DP)
+            background = pillBg(Color.TRANSPARENT, Palette.STROKE, act.dp(DIALOG_BUTTON_DP) / 2, act.dp(2))
+            setOnClickListener { afterDismiss = { promptForMode(forced = false) }; sheetDialog?.dismiss() }
+        }, LinearLayout.LayoutParams(-1, act.dp(DIALOG_BUTTON_DP)).apply { topMargin = act.dp(SHEET_GAP_DP) })
         body.addView(android.widget.CheckBox(act).apply {
             text = "Use adapter AuthV3 test signer"
             setTextColor(Palette.TEXT)
@@ -600,6 +637,41 @@ class LauncherUi(private val act: Activity) {
     }
 
     /**
+     * The first-launch connection-mode picker (also reachable later from the "Adapter & logs" sheet).
+     * OCBM is the recommended primary; the experimental "Radio Bluetooth (testing)" choice asks a
+     * confirmation before it commits. [forced] (first launch, nothing chosen yet) makes it
+     * non-cancelable so a mode must be picked. The choice is reported through [onModeChosen].
+     */
+    private var modeDialog: AlertDialog? = null
+
+    fun promptForMode(forced: Boolean) = act.runOnUiThread {
+        if (act.isFinishing || act.isDestroyed || anyDialogShowing()) return@runOnUiThread
+        val pad = act.dp(32)
+        val text = dialogText(ModePickerText.BODY).apply { setPadding(pad, act.dp(16), pad, act.dp(8)) }
+        // A second dialog (the testing-mode confirmation) opens only from this picker's dismiss
+        // listener, after it is gone — never stacked, matching the sheet/credentials pattern.
+        var afterDismiss: (() -> Unit)? = null
+        val b = AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+            .setTitle(ModePickerText.TITLE)
+            .setView(scrolling(text))
+            .setCancelable(!forced)
+            // Positive = the recommended, supported OCBM mode.
+            .setPositiveButton(ModePickerText.OCBM_LABEL) { _, _ -> afterDismiss = { onModeChosen(AppMode.OCBM) } }
+            // Neutral = the experimental mode, behind a confirmation shown after this dialog closes.
+            .setNeutralButton(ModePickerText.BT_DIRECT_LABEL) { _, _ ->
+                afterDismiss = {
+                    confirm(ModePickerText.BT_DIRECT_CONFIRM_TITLE, ModePickerText.BT_DIRECT_CONFIRM_BODY,
+                        positive = "Use testing mode", negative = "Cancel") { onModeChosen(AppMode.BT_DIRECT) }
+                }
+            }
+        if (!forced) b.setNegativeButton("Cancel", null)
+        modeDialog = b.setOnDismissListener {
+            modeDialog = null
+            val next = afterDismiss; afterDismiss = null; next?.invoke()
+        }.show().also { it.applyButtonFloors() }
+    }
+
+    /**
      * OD-7A: a start found no hotspot credentials. Open the dialog with [why] as its message (the
      * driver line already reads "Set the vehicle hotspot to start."). Safe from any thread; marshals
      * to main, and does nothing if a dialog is already up.
@@ -607,6 +679,25 @@ class LauncherUi(private val act: Activity) {
     fun promptForCredentials(why: String) = act.runOnUiThread {
         if (act.isFinishing || act.isDestroyed) return@runOnUiThread
         showCredentialsDialog(why)
+    }
+
+    /**
+     * Mode B (experimental): ask the system to make the radio discoverable for [seconds] so a NEW
+     * iPhone can find it. Shows the system confirmation dialog the driver taps. Called by
+     * SessionCore.autoStartBtDirect on every fresh Bluetooth bring-up (whatever path reached it);
+     * safe from any thread. Returns false when this view can no longer start activities.
+     */
+    fun requestBtDiscoverable(seconds: Int = 300): Boolean {
+        if (act.isFinishing || act.isDestroyed) return false
+        act.runOnUiThread {
+            if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+            runCatching {
+                act.startActivity(android.content.Intent(android.bluetooth.BluetoothAdapter.ACTION_REQUEST_DISCOVERABLE)
+                    .putExtra(android.bluetooth.BluetoothAdapter.EXTRA_DISCOVERABLE_DURATION, seconds))
+            }.onSuccess { ProbeLog.raw("Mode B: requested Bluetooth discoverable $seconds s (system dialog — tap Allow on the radio)") }
+             .onFailure { ProbeLog.raw("Mode B: discoverable request failed: ${it.javaClass.simpleName}: ${it.message}") }
+        }
+        return true
     }
 
     /** Set the credentials from outside the dialog — the `--es ssid/pass` scripted path (R14 trigger). */
@@ -696,8 +787,8 @@ class LauncherUi(private val act: Activity) {
      *  test `isDestroyed`, which `isFinishing` alone does not cover for a system-driven destroy. */
     fun release() {
         handler.removeCallbacks(expireTransient)
-        for (d in listOf(credDialog, sheetDialog, confirmDialog)) runCatching { if (d?.isShowing == true) d.dismiss() }
-        credDialog = null; sheetDialog = null; confirmDialog = null
+        for (d in listOf(credDialog, sheetDialog, confirmDialog, modeDialog)) runCatching { if (d?.isShowing == true) d.dismiss() }
+        credDialog = null; sheetDialog = null; confirmDialog = null; modeDialog = null
     }
 
     private companion object {

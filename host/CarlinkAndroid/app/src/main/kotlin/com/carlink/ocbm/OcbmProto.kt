@@ -97,7 +97,7 @@ object Ocbm {
     // ---- AirPlay-only mode (MODE_AIRPLAY, added 2026-11-12; docs/ocbm/00_PROTOCOL.md "AirPlay-only mode"). Constants only:
     // this client does not select the mode. Mirrors crates/ocbm-proto (tools/proto_check.py).
     const val CT_MODE_ACK: Byte = 0x1D // box->host [CT_MODE_ACK][mode u8][MODE_ACK_* u8]: the answer to CT_MODE_SELECT of MODE_PROJECTION / MODE_AIRPLAY
-    const val CT_AIRPLAY_STATE: Byte = 0x1E // box->host [CT_AIRPLAY_STATE][AIRPLAY_AP_*][AIRPLAY_SESSION_*][AIRPLAY_END_*]: on change while MODE_AIRPLAY is active; all zero when it is left
+    const val CT_AIRPLAY_STATE: Byte = 0x1E // box->host [CT_AIRPLAY_STATE][AIRPLAY_AP_*][AIRPLAY_SESSION_*][AIRPLAY_END_*]: on change in MODE_AIRPLAY; zero on leaving
     const val MODE_AIRPLAY: Byte = 0x02 // CT_MODE_SELECT mode: plain AirPlay receiver instead of CarPlay; request = AIRPLAY_REQ_* TLVs [tag u8][len u8][value]
     const val CAP_AIRPLAY: Int = 0x0000_0040 // HELLO_ACK caps bit: the box can run MODE_AIRPLAY
     const val MODE_ACK_OK: Byte = 0x00

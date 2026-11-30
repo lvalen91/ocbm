@@ -74,6 +74,12 @@ logs
 *.apk
 *.idsig
 
+# Mode B's native AuthV3 signer (tools/build_apk.sh packages whatever sits here): a built binary
+# derived from a specific test credential, same as box/software-authv3/.gitignore excludes the
+# built `authv3-sign` binary and key material there. Never commit a signer binary or its key/cert
+# inputs; build your own per host/gm_ccpa/README.md "Mode B's native signer" and box/software-authv3/README.md.
+jniLibs
+
 # iCloud conflict copies. They appear anywhere, are never wanted, and have broken builds here.
 *[ ]2.*
 *[ ]2

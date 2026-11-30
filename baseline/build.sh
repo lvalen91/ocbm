@@ -542,7 +542,7 @@ step_rootfs() {
     fi
     # macOS Finder/AppleDouble files in a tree edited on the Mac must never reach the image (B7).
     xsh "find '$W' \( -name .DS_Store -o -name '._*' \) -exec rm -f {} +"
-    for f in net-up net-down ocbm-identity ocbm-banner persist ssh-up usb-mount; do
+    for f in net-up net-down ocbm-identity ocbm-banner persist ssh-up usb-mount usb-primer; do
         x cp "$HERE/common/shared/$f" "$W/usr/sbin/$f"
     done
     x cp "$HERE/common/shared/mtd.sh" "$W/lib/baseline/mtd.sh"

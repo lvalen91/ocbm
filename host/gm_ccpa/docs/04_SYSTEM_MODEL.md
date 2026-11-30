@@ -44,6 +44,47 @@ never prompts: it logs `SKIP_NO_GRANT` and the driver's Start asks as before (`A
 
 ---
 
+## 1a. Connection modes: OCBM (default) and BT_DIRECT (experimental)
+
+Everything above describes **Mode A** (`AppMode.OCBM`), the shipping default and, before 2026-11-29, the only
+mode: a CCPA adapter supplies Bluetooth and MFi over OCBM. A first-launch picker (also reachable later from
+"Adapter & logs" → "Switch connection mode") now also offers **Mode B** (`AppMode.BT_DIRECT`), labelled
+"testing" in the picker UI. Nothing about Mode A changed when the picker was added; until a mode is chosen the
+app dispatches nothing (no OCBM claim, no Mode B start).
+
+**Mode B drives the GM radio's own Bluetooth itself, with no CCPA and no OCBM at all.**
+`zeno.gmccpa.bt.BtDirectController` makes the radio discoverable, opens two RFCOMM/SDP listeners under the real
+iAP2 service name (`"iAP2"`) — the CarPlay EIR marker UUID `d31fbf50-5d57-2797-a240-41cd484388ec` first, then
+the accessory UUID `00000000-deca-fade-deca-deafdecacaff`, the order GM's own `BtRfcommServer` uses — and runs
+`zeno.gmccpa.bt.Iap2Driver`, a Kotlin port of the accessory-side iAP2 link/identify state machine
+(`crates/vendor/wireless/src/bt_driver.rs`), on each inbound connection. MFi (both the Bluetooth-side iAP2 auth
+and, once the receiver is up, the AirPlay `/auth-setup` MFi-SAP and iAP2-tunnel calls — all of a session's chip
+calls, `zeno.gmccpa.bt.AuthV3MfiRelay`) is served by one bundled native signer instead of a relay to a box: a
+small CLI (`cert` prints a certificate; `sign <64 hex chars>` prints a 64-byte P-256 signature over that 32-byte
+digest), packaged into the APK's `jniLibs` by `tools/build_apk.sh` from `box/software-authv3/rust-signer`'s
+`android-x86_64` build. The signer is a self-generated, non-Apple test identity; no `gm_ccpa` source is tied to
+it specifically, and any binary meeting the CLI contract can be swapped in with no code change.
+
+Once an iAP2 link reaches Identified and the phone's `0x5702` request arrives, the driver replies with `0x5703`
+carrying the **same vehicle hotspot credentials the user already entered for Mode A** — Mode B asks for them
+with the identical prompt and storage (`HotspotPrefs`), not a separate flow. From there the iPhone joins the
+vehicle hotspot and the **existing, unmodified `CarPlayRx` receiver and A/V pipeline run exactly as in Mode A**;
+nothing downstream of the handoff differs between the two modes. The app does not host its own SoftAP in either
+mode (that is future work, out of scope today) — the user supplies the radio's existing hotspot credentials by
+hand in both.
+
+Device-proven (2026-11-29): Mode B reaches a complete, live, interactive CarPlay session end to end (real video
+decode/render, real audio, touch input) against a real iPhone, using the self-generated test credential above —
+the full chain (Bluetooth pairing → MFi cert/sign → Wi-Fi handoff → CarPlay session) works with no CCPA box
+involved. `zeno.gmccpa.BtReconnectReceiver`, a manifest-declared receiver matched to the one remembered
+CarPlay phone address, exists to re-launch the app on a Bluetooth reconnect while it is closed. Known current
+limitations (BT/telephony audio-focus contention with the radio's native Bluetooth stack, the reconnect
+receiver's launch reliability, and why GM's own production MFi path is not reachable from this app) are tracked
+in [`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of
+[`11_HARDENING_PLAN.md`](11_HARDENING_PLAN.md).
+
+---
+
 ## 2. Division of responsibility
 
 | Component | Owns | Explicitly does NOT |

@@ -109,6 +109,33 @@ enum class SheetItem(val label: String, val box: BoxAction?) {
 
 const val ADAPTER_SHEET_TITLE = "Adapter & logs"
 
+// ---- first-launch connection-mode picker ------------------------------------------------------------
+
+/**
+ * Copy for the mode picker ([AppMode]; shown by [LauncherUi.promptForMode]). Kept here with the rest of
+ * the pure UI model so the wording is testable. Mode B is clearly marked experimental/testing per the
+ * owner's requirement.
+ */
+object ModePickerText {
+    const val TITLE = "How does this app connect the iPhone?"
+    const val BODY =
+        "Choose how gm_ccpa gives the iPhone Bluetooth and MFi. You can change this later in " +
+        "“Adapter & logs”. Either way you then enter the vehicle hotspot, and CarPlay renders the same.\n\n" +
+        "• OCBM adapter — the normal, supported mode: a Carlinkit CCPA adapter on USB supplies " +
+        "Bluetooth and MFi.\n\n" +
+        "• Radio Bluetooth (testing) — experimental: the app uses the radio's OWN Bluetooth and a " +
+        "bundled test signer, with no adapter. Not fully verified end to end."
+    const val OCBM_LABEL = "OCBM adapter (recommended)"
+    const val BT_DIRECT_LABEL = "Radio Bluetooth (testing)"
+    /** Confirmation shown before committing to the experimental mode. */
+    const val BT_DIRECT_CONFIRM_TITLE = "Use the testing mode?"
+    const val BT_DIRECT_CONFIRM_BODY =
+        "Radio Bluetooth mode is EXPERIMENTAL. It drives the radio's own Bluetooth and authenticates " +
+        "with a self-generated test identity (not a real Apple MFi certificate), so a session may not " +
+        "complete. Use the OCBM adapter for normal use. Continue with the testing mode?"
+    const val CHANGE_MODE_ITEM = "Switch connection mode (testing)"
+}
+
 // ---- UI-3 C4: state-driven actions -----------------------------------------------------------------
 
 /** Every control the launcher's action column can show. Labels are rendered all-caps (R21). */

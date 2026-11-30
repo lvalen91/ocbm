@@ -19,9 +19,48 @@ The Android projection app and the AAOS integration points.
 **USB identities.** `1314:2d00` is the OCBM (open userspace) mode. `1314:1520` and `1314:1521` are the
 stock Carlinkit firmware only, not an NCM identity. A distinct NCM PID, `1314:2d10`, is decided; the code
 and tables have not been updated yet. The C2Air (a different box: Allwinner V821, AIC8800D80 radio, MFi 3.x)
-uses `1f3a:ace2`, which is in the macOS table only; the Android `KnownDevices` list
-(`protocol/MessageTypes.kt`) and `usb_device_filter.xml` do not contain it. OCBM on the C2Air's new baseline
-is untested.
+uses `1f3a:ace2`, in the macOS table and in the Android `KnownDevices` list and `usb_device_filter.xml`; the
+Android transport paces C2Air OUT writes like MacHost (511-byte packets, 20 ms gap). `1f3a:ace3` is the C2Air's
+GM admission primer (next section); no host app claims it.
+
+## GM AAOS 14 USB admission gate (VCU / VCUUM-470.3) and the MTP primer
+
+GM's AAOS 14 `UsbHostManager.usbDeviceAdded()` (VCUUM-470.3 `services.jar`, user builds) returns before
+`mDevices.put` for any device not on its allow-list, so no app ever sees it and RDMS shows "This USB device is
+not supported" (`isDenyListed.vid/pid: 1f3a/ace2 class: 0 subClass: 0`). The OCBM identity (one vendor interface
+ff/f0/00) is not on the list. Admitted: Apple, `18d1:2d0x`, mass storage, hubs, GM BCS/Aptiv hubs, a class-0/0/0
+device with an MTP (6/1/1) or ADB (ff/42/01) interface ("phone or tablet"), and a class-0/0/0 device whose trimmed
+serial equals `mLastRemovedDeviceSerial`, the serial of the last ADMITTED device removed
+(`isReconnectedPhoneOrTabletDevice`). That slot is cleared by a GM reboot and overwritten by the next admitted
+removal. The whole check is skipped only when `sys.usb.exit` and `Build.IS_DEBUGGABLE`, so the GM SDK emulator image
+(`ro.debuggable=1`) never shows the gate; the realk VM (GM user build) and real cars do.
+
+The box therefore enumerates first as an MTP device with the OCBM identity's serial, holds it ~2 s, drops it and
+binds OCBM with the same serial. GM admits the primer as a phone/tablet, records its serial on removal and admits
+OCBM as a reconnect; the app then gets the normal permission prompt (one tap per connect, see the next section).
+Requirements: a fixed per-unit serial on both identities, class 0/0/0, an MTP 6/1/1 interface on the primer, and
+the primer again on every enumeration a GM reboot could follow. The interface is FunctionFS descriptors, so no
+kernel MTP or mass-storage function is needed and nothing answers MTP. An ADB-class OCBM interface would be admitted
+without a primer but would draw every adb server on a connected computer, so it is not used.
+
+- **Implementation:** `baseline/common/shared/usb-primer`, one script for every OCBM adapter, gated on the SoC
+  (device-tree compatible): CCPA `fsl,imx6ull`/`fsl,imx6ul` → primer `1314:2d0a`; C2Air `allwinner,sun300i-v821b`
+  → `1f3a:ace3`; any other SoC binds OCBM directly. Called by the CCPA's `net-up ocbm` and the C2Air's
+  `c2air-ocbm-start`; the serial is the gadget's own (`OCBM-…` from the chip ID, `C2A…` made once on the C2Air).
+- **Verified 2026-11-29 in the GM 470.3 realk VM, each with GM's serial slot first overwritten by an unrelated
+  device:** C2Air from a cold boot through wireless CarPlay video, and re-primed by the watcher after a link loss;
+  CCPA (baseline 7.2.10, scripts in a RAM overlay, not flashed) primer admitted, OCBM admitted by serial, app session.
+- **VM benches:** QEMU's usb-host can miss a short-lived primer (macOS configures it first; the guest gets it
+  seconds later or not at all when it follows OCBM's drop within ~1 s). `PRE=3` in the box's `usb-primer.conf`
+  made it 3/3 on the CCPA. Real head units need neither (defaults `PRE=0`, `HOLD=2`).
+- **Re-prime policy:** once per connect, never during a live session: every OCBM re-enumeration is another
+  (never remembered) permission prompt and drops the claim. The C2Air watcher primes again only after the UDC has been
+  neither configured nor suspended for 3 s (host gone or unpowered). OPEN: a GM reboot that keeps VBUS and only
+  suspends the bus is not re-primed until the box power-cycles; real-car behaviour is unmeasured.
+- Source: decompile of the cleanroom 470.3 `services.jar`
+  (`com.android.server.usb.UsbHostManager`, `isDenyListed`, `isPhoneOrTabletDevice`, `isMtpDevice`,
+  `isReconnectedPhoneOrTabletDevice`, `usbDeviceRemoved`); the earlier CT5 371.5 measurements and timing sweep
+  (CPC200-CCPA_resources `gm_usb_host_admission.md`) agree.
 
 ## The Android app is a THIRD-PARTY app, by decision (verified 2026-09-18)
 

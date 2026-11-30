@@ -4,15 +4,16 @@ import androidx.compose.runtime.Immutable
 import com.carlink.ui.settings.DisplayMode
 
 /**
- * What the Settings screen can ask of its host (MainActivity via [CarlinkApp]).
+ * What the dashboard can ask of its host (MainActivity via [CarlinkApp]).
  *
- * @property onNavigateBack close the overlay and return to the projection.
+ * @property onReturnToProjection re-show the live projection the dashboard is covering; null when
+ *   no video is live behind it (the "Return to CarPlay" button is then absent).
  * @property onDisplayModeSelected persist a new [DisplayMode] and rebuild the session for it — or,
  *   while a phone session owns the box, only persist it ([DisplayModeOutcome.DEFERRED]).
  */
 @Immutable
 class SettingsActions(
-    val onNavigateBack: () -> Unit,
+    val onReturnToProjection: (() -> Unit)?,
     val onDisplayModeSelected: (DisplayMode) -> DisplayModeOutcome,
 )
 

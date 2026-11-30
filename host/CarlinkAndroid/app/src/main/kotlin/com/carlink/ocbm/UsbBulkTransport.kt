@@ -19,6 +19,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  * IN 0x81 / OUT 0x01 at 512-byte max packet (hardware-verified 2026-08-12; older docs said
  * 0x83/0x02 — the code is immune either way because it walks the interface). It is a RAW BYTE PIPE: there is no AOA control
  * handshake (51/52/53) to perform — claim interface 0 and start moving bytes. All framing is OCBM's.
+ *
+ * The C2Air (Allwinner V821) OCBM product enumerates as 0x1f3a / 0xace2 with the same raw bulk pipe.
+ * Its MUSB gadget loses bytes on large unpaced OUT transfers, so frames above [C2AIR_OUT_CHUNK] go
+ * out as 511-byte packets with a [C2AIR_OUT_PACE_MS] gap, as `host/MacHost` and `ocbm-host` do.
  */
 class UsbBulkTransport(
     private val ctx: Context,
@@ -27,6 +31,37 @@ class UsbBulkTransport(
     companion object {
         const val VID_CARLINKIT = 0x1314
         const val PID_OCBM = 0x2d00
+        const val VID_C2AIR = 0x1f3a
+        const val PID_C2AIR_OCBM = 0xace2
+
+        /** Short packets (< 512-byte max packet) so each one is its own MUSB transfer. */
+        const val C2AIR_OUT_CHUNK = 511
+        const val C2AIR_OUT_PACE_MS = 20L
+
+        /** The OCBM accessory identities this transport claims. */
+        fun isOcbmAccessory(
+            vendorId: Int,
+            productId: Int,
+        ): Boolean =
+            (vendorId == VID_CARLINKIT && productId == PID_OCBM) ||
+                isC2Air(vendorId, productId)
+
+        fun isC2Air(
+            vendorId: Int,
+            productId: Int,
+        ): Boolean = vendorId == VID_C2AIR && productId == PID_C2AIR_OCBM
+
+        /** Length of the next OUT transfer. Paced only when the whole frame exceeds one short packet. */
+        fun outChunkLen(
+            paceC2Air: Boolean,
+            frameSize: Int,
+            remaining: Int,
+        ): Int =
+            if (paceC2Air && frameSize > C2AIR_OUT_CHUNK) {
+                minOf(C2AIR_OUT_CHUNK, remaining)
+            } else {
+                minOf(WRITE_CHUNK, remaining)
+            }
 
         private const val ACTION_USB_PERMISSION = "com.carlink.ocbm.USB_PERMISSION"
 
@@ -52,6 +87,8 @@ class UsbBulkTransport(
 
     @Volatile private var epOut: UsbEndpoint? = null
 
+    @Volatile private var paceC2Air = false
+
     @Volatile private var readThread: Thread? = null
     private val running = AtomicBoolean(false)
 
@@ -73,7 +110,7 @@ class UsbBulkTransport(
      */
     fun findQuiet(): UsbDevice? {
         val all = usb.deviceList.values
-        return all.firstOrNull { it.vendorId == VID_CARLINKIT && it.productId == PID_OCBM }
+        return all.firstOrNull { isOcbmAccessory(it.vendorId, it.productId) }
     }
 
     /** Cheap, authoritative check. The grant lives in system_server keyed by (device, uid). */
@@ -134,6 +171,7 @@ class UsbBulkTransport(
                 epIn = inEp
                 epOut = outEp
                 device = dev
+                paceC2Air = isC2Air(dev.vendorId, dev.productId)
                 log.i(
                     "claimed interface ${itf.id} (class 0x%02x) IN=0x%02x OUT=0x%02x mps=%d"
                         .format(itf.interfaceClass, inEp.address, outEp.address, inEp.maxPacketSize),
@@ -293,7 +331,7 @@ class UsbBulkTransport(
             if (!running.get()) return false
             var off = 0
             while (off < data.size) {
-                val len = minOf(WRITE_CHUNK, data.size - off)
+                val len = outChunkLen(paceC2Air, data.size, data.size - off)
                 val chunk = if (off == 0 && len == data.size) data else data.copyOfRange(off, off + len)
                 val n =
                     try {
@@ -323,10 +361,19 @@ class UsbBulkTransport(
                     lastError = "bulkTransfer OUT wrote 0 bytes"
                     return false
                 }
+                paceAfterChunk(data.size)
             }
         }
         writeFailures = 0
         return true
+    }
+
+    /**
+     * C2Air only: gap after each fragment of a frame above one short packet, the final one too
+     * (MacHost). Called under writeLock so no other frame interleaves these fragments.
+     */
+    private fun paceAfterChunk(frameSize: Int) {
+        if (paceC2Air && frameSize > C2AIR_OUT_CHUNK) Thread.sleep(C2AIR_OUT_PACE_MS)
     }
 
     override fun stop() {

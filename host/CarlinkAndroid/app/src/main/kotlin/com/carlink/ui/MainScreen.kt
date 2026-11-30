@@ -1,34 +1,19 @@
 package com.carlink.ui
 
 import android.view.MotionEvent
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -39,7 +24,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -48,30 +32,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.carlink.BuildConfig
 import com.carlink.CarlinkManager
-import com.carlink.R
 import com.carlink.logging.logDebug
 import com.carlink.logging.logInfo
 import com.carlink.protocol.MessageSerializer
 import com.carlink.protocol.MultiTouchAction
 import com.carlink.protocol.PhoneType
 import com.carlink.ui.adaptive.asWindowInsets
-import com.carlink.ui.components.BoxStatusLine
-import com.carlink.ui.components.LoadingSpinner
 import com.carlink.ui.components.VideoSurface
 import com.carlink.ui.components.VideoSurfaceState
 import com.carlink.ui.components.rememberVideoSurfaceState
-import com.carlink.ui.settings.ResetConnectionDialog
-import com.carlink.ui.theme.AutomotiveDimens
 import com.carlink.util.EdgeInsets
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.launch
 
 /** Poll period for the first-frame watch while DEVICE_CONNECTED. */
 private const val FIRST_FRAME_POLL_MS = 100L
@@ -113,35 +89,48 @@ private class SessionUiState {
 }
 
 /**
- * Main projection screen: the CarPlay video (SurfaceView / HWC overlay) with touch forwarding,
- * and — while no session is streaming — the loading overlay (logo, spinner, status line) with the
- * Settings / Reset Device buttons, exactly the carlink_native main page. During a live session the
- * OEM "Exit" icon in CarPlay (`requestUI`) opens Settings via [onNavigateToSettings].
+ * Projection layer: the CarPlay video (SurfaceView / HWC overlay) with touch forwarding, the
+ * manager bound to its Surface, and the wireless pairing prompt. It has NO idle presentation of its
+ * own: the app is one page (carlink_native's model), and the dashboard ([SettingsScreen]) is drawn
+ * over this layer whenever it is not [projecting][SessionUiState.projecting] — see `CarlinkApp`.
+ * MainScreen stays composed for the whole life of its manager regardless of visibility: disposing
+ * it destroys the Surface under a running MediaCodec.
+ *
+ * Reported up: the manager state ([onStateChanged]), its status line ([onStatusTextChanged]),
+ * whether video is on screen ([onProjectingChanged] — STREAMING, or DEVICE_CONNECTED with a frame
+ * already rendered), and CarPlay's OEM "Exit" icon (`requestUI`, [onHostUiRequested]).
  *
  * The video surface is laid out to the DECLARED PANEL the session was built for
  * ([CarlinkManager.displayProfile]`.surfaceInsets` off the edge-to-edge window: the visible bars
  * plus the parity pixel): the same rectangle that went out in CT_SUBSCRIBE and that the decoder is
  * sized to, so touch — normalised over the surface — lands where iOS drew.
  */
+@Suppress("LongParameterList")
 @Composable
 fun MainScreen(
     carlinkManager: CarlinkManager,
-    onNavigateToSettings: () -> Unit,
+    onHostUiRequested: () -> Unit,
     onStateChanged: (CarlinkManager.State) -> Unit = {},
+    onStatusTextChanged: (String) -> Unit = {},
+    onProjectingChanged: (Boolean) -> Unit = {},
+    // Hoistable so CarlinkApp can PixelCopy the live surface for the dashboard backdrop
+    // (components/SurfaceSnapshot.kt). Defaults to a local holder.
+    surfaceState: VideoSurfaceState = rememberVideoSurfaceState(),
 ) {
     val ui = remember(carlinkManager) { SessionUiState() }
-    val surfaceState = rememberVideoSurfaceState()
-    val scope = rememberCoroutineScope()
-    var showResetConfirm by remember(carlinkManager) { mutableStateOf(false) }
-    SessionEffects(carlinkManager, ui, surfaceState, onNavigateToSettings, onStateChanged)
+    SessionEffects(carlinkManager, ui, surfaceState, onHostUiRequested, onStateChanged)
+    // The dashboard header shows the status line; the dashboard lifts on the first rendered frame.
+    val statusSink by rememberUpdatedState(onStatusTextChanged)
+    val projectingSink by rememberUpdatedState(onProjectingChanged)
+    LaunchedEffect(ui.statusText) { statusSink(ui.statusText) }
+    LaunchedEffect(ui.projecting) { projectingSink(ui.projecting) }
 
     // The surface rect comes from the SAME profile the config was built from — the bars the
     // session's display mode keeps visible plus the parity pixel — not from the live Compose
     // insets, which flip with transient bar reveals and would move the surface out from under
-    // the pushed geometry. The safe area (cutout / waterfall / corners) only pads the buttons.
+    // the pushed geometry. (The safe area — cutout / waterfall / corners — pads the dashboard.)
     val profile = carlinkManager.displayProfile
     val surfaceInsets = profile?.surfaceInsets ?: EdgeInsets.NONE
-    val safeAreaInsets = profile?.safeAreaInsets ?: EdgeInsets.NONE
 
     Box(modifier = Modifier.fillMaxSize().background(Color.Black)) {
         ProjectionSurface(
@@ -149,30 +138,6 @@ fun MainScreen(
             ui,
             surfaceState,
             Modifier.fillMaxSize().windowInsetsPadding(surfaceInsets.asWindowInsets()).clipToBounds(),
-        )
-        if (!ui.projecting) {
-            LoadingOverlay(carlinkManager, ui.statusText)
-            TopActions(
-                onNavigateToSettings = onNavigateToSettings,
-                onResetConnection = { showResetConfirm = true },
-                modifier =
-                    Modifier
-                        .align(Alignment.TopStart)
-                        .windowInsetsPadding(WindowInsets.safeDrawing.union(safeAreaInsets.asWindowInsets()))
-                        .padding(24.dp),
-            )
-        }
-    }
-
-    // Reset Device = the SAME clean-slate reset as Settings ▸ Reset Connection, same confirmation.
-    if (showResetConfirm) {
-        ResetConnectionDialog(
-            onConfirm = {
-                logInfo("[UI_ACTION] Reset Device confirmed", tag = "UI")
-                showResetConfirm = false
-                scope.launch { carlinkManager.cleanSlateReset() }
-            },
-            onDismiss = { showResetConfirm = false },
         )
     }
 
@@ -224,12 +189,12 @@ private fun SessionEffects(
     carlinkManager: CarlinkManager,
     ui: SessionUiState,
     surfaceState: VideoSurfaceState,
-    onNavigateToSettings: () -> Unit,
+    onHostUiRequested: () -> Unit,
     onStateChanged: (CarlinkManager.State) -> Unit,
 ) {
     // The callback object below is registered once per surface/size; read the latest lambdas
     // through rememberUpdatedState so a recomposed caller never leaves a stale capture inside it.
-    val navigate by rememberUpdatedState(onNavigateToSettings)
+    val hostUi by rememberUpdatedState(onHostUiRequested)
     val stateSink by rememberUpdatedState(onStateChanged)
 
     LaunchedEffect(ui.connectionState) {
@@ -285,9 +250,9 @@ private fun SessionEffects(
                     }
 
                     override fun onHostUIPressed() {
-                        // OEM "Exit" icon pressed in CarPlay → open Settings over the live video.
-                        logInfo("[UI_NAV] Host UI requested — opening Settings", tag = "UI")
-                        navigate()
+                        // OEM "Exit" icon pressed in CarPlay → reveal the dashboard over the live video.
+                        logInfo("[UI_NAV] Host UI requested — revealing dashboard", tag = "UI")
+                        hostUi()
                     }
 
                     override fun onPhoneTypeChanged(phoneType: PhoneType) {
@@ -371,68 +336,6 @@ private fun ProjectionSurface(
                     true
                 },
             )
-        }
-    }
-}
-
-/** Scrim + logo + spinner + "[ status ]" + box status, centred, while no session streams. */
-@Composable
-private fun LoadingOverlay(
-    carlinkManager: CarlinkManager,
-    statusText: String,
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier.fillMaxSize().background(colorScheme.scrim.copy(alpha = 0.7f)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Image(
-                painter = painterResource(id = R.drawable.ic_phone_projection),
-                contentDescription = "Carlink",
-                modifier = Modifier.height(220.dp),
-            )
-            Spacer(modifier = Modifier.height(24.dp))
-            LoadingSpinner(color = colorScheme.primary)
-            Spacer(modifier = Modifier.height(16.dp))
-            Text(
-                text = "[ $statusText ]",
-                style = MaterialTheme.typography.bodyLarge,
-                color = Color(0xFFDDE4E5), // Fixed light color for dark overlay
-            )
-            BoxStatusLine(carlinkManager, Modifier.padding(top = 8.dp))
-        }
-    }
-}
-
-/** Top-left "Settings" and "Reset Device" (full session rebuild) buttons of the loading overlay. */
-@Composable
-private fun TopActions(
-    onNavigateToSettings: () -> Unit,
-    onResetConnection: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colorScheme = MaterialTheme.colorScheme
-    val contentPadding = PaddingValues(horizontal = AutomotiveDimens.ButtonPaddingHorizontal, vertical = AutomotiveDimens.ButtonPaddingVertical)
-    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        FilledTonalButton(
-            onClick = onNavigateToSettings,
-            modifier = Modifier.heightIn(min = AutomotiveDimens.ButtonMinHeight),
-            contentPadding = contentPadding,
-        ) {
-            Icon(imageVector = Icons.Default.Settings, contentDescription = "Settings", modifier = Modifier.size(AutomotiveDimens.IconSize))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "Settings", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-        FilledTonalButton(
-            onClick = onResetConnection,
-            modifier = Modifier.heightIn(min = AutomotiveDimens.ButtonMinHeight),
-            colors = ButtonDefaults.filledTonalButtonColors(containerColor = colorScheme.errorContainer, contentColor = colorScheme.onErrorContainer),
-            contentPadding = contentPadding,
-        ) {
-            Icon(imageVector = Icons.Default.RestartAlt, contentDescription = "Reset Device", modifier = Modifier.size(AutomotiveDimens.IconSize))
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(text = "Reset Device", style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }

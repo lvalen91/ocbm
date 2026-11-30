@@ -282,11 +282,30 @@ mkdir -p "$WORK/lib/$ANDROID_ABI"
 cp "$JNILIB" "$WORK/lib/$ANDROID_ABI/"
 echo "    packaging $(basename "$JNILIB") ($(stat -f%z "$JNILIB") bytes, sha $(shasum -a 256 "$JNILIB" | cut -c1-12)) for $ANDROID_ABI"
 
+# Mode B (experimental, AppMode.BT_DIRECT): the bundled AuthV3 test signer. Packaged into lib/<abi> as
+# "libauthv3_sign.so" so the installer extracts it to nativeLibraryDir, the one place an untrusted_app
+# may EXECUTE a file (same mechanism as btprobe's build.sh). It is a PIE executable, not a real shared
+# library. It is OPTIONAL: Mode A (OCBM) never touches it, so a build with no signer present is a
+# normal Mode-A-only APK. Only the x86_64 signer exists (the GM radio is x86_64); an arm64 build simply
+# omits it and logs that Mode B MFi is unavailable.
+AUTHV3_SIGNER="$GM_ROOT/app/src/main/jniLibs/$ANDROID_ABI/libauthv3_sign.so"
+if [ -f "$AUTHV3_SIGNER" ]; then
+    cp "$AUTHV3_SIGNER" "$WORK/lib/$ANDROID_ABI/libauthv3_sign.so"
+    echo "    packaging libauthv3_sign.so ($(stat -f%z "$AUTHV3_SIGNER") bytes, sha $(shasum -a 256 "$AUTHV3_SIGNER" | cut -c1-12)) for $ANDROID_ABI (Mode B AuthV3 test signer)"
+else
+    echo "    no AuthV3 signer at $AUTHV3_SIGNER — Mode B MFi will be unavailable on this APK (Mode A unaffected)"
+fi
+
 echo "[4/6] add classes.dex into apk"
 cp "$WORK/base.apk" "$WORK/app-unsigned.apk"
 ( cd "$WORK/dex" && zip -q -X "$WORK/app-unsigned.apk" classes.dex )
 # Native libs must be STORED, not deflated, so the loader can mmap them straight from the APK.
 ( cd "$WORK" && zip -q -X -0 "$WORK/app-unsigned.apk" "lib/$ANDROID_ABI/libcarplayjni.so" )
+# The AuthV3 signer (Mode B), when present. STORED too, and the installer sets it executable in
+# nativeLibraryDir because it is extracted as a lib/<abi>/*.so entry.
+if [ -f "$WORK/lib/$ANDROID_ABI/libauthv3_sign.so" ]; then
+    ( cd "$WORK" && zip -q -X -0 "$WORK/app-unsigned.apk" "lib/$ANDROID_ABI/libauthv3_sign.so" )
+fi
 
 echo "[5/6] zipalign"
 "$BT/zipalign" -f -p 4 "$WORK/app-unsigned.apk" "$WORK/app-aligned.apk"

@@ -43,6 +43,15 @@ cleanup() {
 trap cleanup EXIT
 for i in 1 2 3 4 5; do [ -e "$F/ep1" ] && break; sleep 1; done
 test -e "$F/ep1"
-echo "$UDC" >"$G/UDC"
+# Per-unit USB serial, made once (the V821 exposes no readable chip ID). GM AAOS 14 admits this identity
+# only after an MTP primer with the same serial: the shared usb-primer (baseline/common/shared) presents it
+# and then binds the UDC itself, or binds directly where it does not apply.
+SER=$(cat "$P/usb_serial" 2>/dev/null || :)
+if ! printf '%s\n' "$SER" | grep -qx 'C2A[0-9A-F]\{14\}'; then
+    SER=C2A$(od -A n -N 7 -t x1 /dev/urandom | tr -d ' \n' | tr a-f A-F)
+    printf '%s\n' "$SER" >"$P/usb_serial.tmp" && mv "$P/usb_serial.tmp" "$P/usb_serial" && sync
+fi
+echo "$SER" >"$G/strings/0x409/serialnumber"
+setsid /usr/sbin/usb-primer watch "$G" "$UDC" </dev/null >/run/log/usb-primer.log 2>&1 &
 setsid /sbin/c2air-ocbm-supervisor </dev/null >/tmp/ocbm-supervisor.log 2>&1 &
 trap - EXIT

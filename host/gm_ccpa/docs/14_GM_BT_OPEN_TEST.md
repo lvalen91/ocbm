@@ -1,19 +1,24 @@
 # 14 — Open test handoff: CarPlay over the GM radio's own Bluetooth
 
-**Status: PARTIALLY ANSWERED by live bench testing (2026-11-28).** The platform-mechanics half of §1's question —
-can an unprivileged app register/discover SDP, open RFCOMM in both directions under the real iAP2 UUID, pair/bond
-normally, and does GM's native stack react — is now BENCH-confirmed (§2.5-§2.7, §8). **No real iPhone was used in
-any of this testing.** The peer role was played by a Raspberry Pi running stock BlueZ and a Linux workstation, not
-by Apple hardware. Everything that depends on a genuine iPhone's own behaviour — whether it offers "Use CarPlay",
-real MFi authentication, an actual CarPlay session, the AirPlay/Wi-Fi handoff, reconnect — stage P2 onward in §5 —
-remains completely untested. The shipping design is unchanged: [`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md) still has
-the CCPA supplying Bluetooth and MFi, with the GM Bluetooth stack bypassed. This is progress on an open question, not
-a decision to change that design. Record further results here.
+**Status: ANSWERED, and shipped as Mode B (2026-11-29).** §1's question is settled: an unprivileged app can use
+the GM radio's own Bluetooth stack, end to end, for a real CarPlay session, leaving the CCPA out of the picture
+entirely. The probe work this file tracked (§2, §5, §8) became `zeno.gmccpa.bt.BtDirectController` and
+`Iap2Driver`, now a selectable, experimental second connection mode (`AppMode.BT_DIRECT`) in the shipping app —
+see [`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md) §1a for the architecture. Unlike the BENCH rows below (§2.5-§2.8,
+§8), which used a Raspberry Pi/BlueZ peer and no Apple hardware, **Mode B has been device-proven against a real
+iPhone**: Bluetooth pairing, MFi cert/sign (the app's own bundled AuthV3 test signer), the Wi-Fi handoff and a
+full live CarPlay session (real video, audio and touch) over the vehicle hotspot, with a self-generated,
+non-Apple-issued test credential. That closes stages P1-P5 of §5 for the no-real-iPhone caveat; P2's remaining
+open half (whether a real iPhone offers "Use CarPlay" unprompted, vs. being paired through the radio's own
+Bluetooth settings) and P6 (reconnect reliability) are current limitations, listed in §9. The rest of this file
+(the BlueZ/Pi BENCH rows) stands as the platform-mechanics record that Mode B was built from; it is not
+superseded, only completed.
 
 ## 1. Question
 
 Can an unprivileged app use the GM radio's Bluetooth stack for CarPlay discovery and iAP2, leaving the CCPA as the
-MFi source only?
+MFi source only? (The original framing of this question kept the CCPA for MFi; Mode B, below, went further and
+answered the larger question of dropping the CCPA for MFi too, with its own bundled signer.)
 
 ## 2. What is known
 
@@ -352,3 +357,26 @@ All BENCH rows below are from a separate Claude Code session working in the `gmi
 | 2026-11-28 | n/a | Full TCP port scan of hotspot-side client network (`br0`) from a joined external device | Only 53 (DNS, open), 5000, 5001, 6030, 7000, 30515 reachable at all (connection-refused, not firewalled); every other port including an arbitrary test port (7900) silently dropped; 5000/7000 match standard AirPlay/CarPlay data-plane ports | BENCH |
 | 2026-11-28 | n/a | P1 (marker + `…caff` listener kept open together) | Only `…caff` alone was exercised and passed its own sub-test; the marker-listener-plus-`…caff`-simultaneously condition from §5's P1 was not attempted | BENCH (partial) |
 | 2026-11-28 | n/a | P2 onward (real iPhone behaviour, MFi, CarPlay session, AirPlay handoff, reconnect) | Not attempted — no real iPhone was available to or used by the BENCH session | n/a |
+| 2026-11-29 | Mode B (`AppMode.BT_DIRECT`) in `gm_ccpa` itself, real iPhone, Y175 bench radio | P2-P5: iPhone paired over the radio's own Bluetooth, iAP2 link reached Identified via the app's bundled AuthV3 signer (MFi cert/sign), `0x5703` handed the iPhone the vehicle hotspot, and the existing `CarPlayRx` pipeline carried a full live CarPlay session (video, audio, touch) with a self-generated test credential | DEVICE (this app, not the external probe) |
+
+## 9. Current limitations (Mode B)
+
+Three limitations stand as of 2026-11-29, tracked as `BTD-1`..`BTD-3` in [`11_HARDENING_PLAN.md`](11_HARDENING_PLAN.md):
+
+1. **Native BT/telephony audio-focus contention.** In Mode B the phone bonds directly to the radio's own
+   Bluetooth adapter (unlike Mode A, where only the CCPA is bonded to the phone), so AAOS's native
+   Bluetooth/telephony backend can claim HFP/A2DP audio routing for that device. This can pause/resume
+   CarPlay media around Siri- or call-like audio-focus events. CINEMO's own, authoritative behaviour
+   (`docs/carplay/02_SESSION_LIFECYCLE.md` §3.1) on receiving `disableBluetooth` is to recognise and log it
+   without tearing down the BT iAP2 link, and to instead broadcast `gm.carplay.intent.action.disableBT` at the
+   platform's BT/telephony stack so it releases that routing claim. Mode B does not yet send that broadcast.
+2. **Reconnect auto-launch, unconfirmed on hardware.** `BtReconnectReceiver` is a manifest-declared receiver,
+   matched to the one remembered CarPlay phone address, that starts `MainActivity` on `ACTION_ACL_CONNECTED` so
+   a reconnecting phone finds the iAP2 listeners already open (Mode B answers nothing otherwise — the app must
+   already be running before the phone's Bluetooth connects). Whether this build's start actually surfaces the
+   app, given Android's background-activity-launch restrictions, has not been confirmed on this hardware.
+3. **GM's own production MFi path is not reachable from this app.** A direct Binder call to
+   `com.gm.carplay.service.BINDER` (`ICarPlayService.startAuth()`), which would let Mode B ride GM's
+   already-implemented MFi path instead of the bundled signer, was investigated: the platform's service lookup
+   for that binder returns null at this app's (unprivileged) privilege level. The bundled AuthV3 signer is
+   therefore the only currently viable MFi path for Mode B.

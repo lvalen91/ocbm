@@ -71,6 +71,18 @@
     <uses-permission android:name="android.car.permission.CAR_EXTERIOR_ENVIRONMENT"/>
     <uses-permission android:name="android.permission.READ_LOGS"/>
 
+    <!-- Mode B ONLY (experimental "testing" mode, AppMode.BT_DIRECT): the app drives the GM radio's own
+         Bluetooth itself (dual RFCOMM/SDP listeners on the two iAP2 UUIDs + the ported iAP2 driver) and
+         does MFi with the bundled AuthV3 test signer, with no CCPA adapter. These are the minimal
+         ordinary runtime permissions btprobe proved sufficient on the Y175 bench (no privileged /
+         signature permission, no shared UID; docs/14 §2.1). Requested at runtime only when Mode B is
+         selected; Mode A (OCBM) neither declares a need for nor requests them. usesPermissionFlags
+         "neverForLocation" keeps SCAN from implying location (we never derive location from BT). -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN"
+        android:usesPermissionFlags="neverForLocation"/>
+    <uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE"/>
+
     <!-- Lets capture start at boot rather than waiting for the first USB attach. Coverage does NOT
          depend on it (logcat's ring buffer is drained backwards on start, so an attach-time start
          still recovers what preceded it) — see BootReceiver's KDoc. -->
@@ -295,6 +307,21 @@
             android:exported="false">
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"/>
+            </intent-filter>
+        </receiver>
+        <!-- Mode B ONLY (experimental): the remembered CarPlay iPhone reconnected over the radio's own
+             Bluetooth with the app closed -> launch MainActivity so its auto-start opens the iAP2
+             listeners. Manifest-declared because it must fire with no process running
+             (ACL_CONNECTED is exempt from the implicit-broadcast limit; delivery needs
+             BLUETOOTH_CONNECT). The receiver itself returns at once unless the saved mode is Mode B
+             and the device is the remembered iPhone. exported=true: the sender is the Bluetooth
+             stack (another uid); the receiver trusts nothing in the intent beyond the device
+             address it compares, and only ever starts this app's own launcher. -->
+        <receiver
+            android:name="zeno.gmccpa.BtReconnectReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.bluetooth.device.action.ACL_CONNECTED"/>
             </intent-filter>
         </receiver>
         <!-- BOOT_COMPLETED: capture start, and D6 trigger T2 (the boot auto-claim). -->

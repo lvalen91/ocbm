@@ -55,6 +55,19 @@ reconnect. These observations do not establish a first-frame speedup.
 macOS had already authorized microphone access, but the RV32 build lacks the
 wireless AAC-ELD encoder needed to test microphone uplink.
 
+### GM AAOS USB admission (MTP primer)
+
+GM AAOS 14 (VCU, VCUUM-470.3) denies the OCBM identity `1f3a:ace2` before any app can see it ("This USB device is
+not supported"). The shared `/usr/sbin/usb-primer` (`baseline/common/shared/usb-primer`, started by `c2air-ocbm-start`) first
+presents `1f3a:ace3`, class 0/0/0 with one MTP 6/1/1 interface written through FunctionFS, under the box's
+per-unit serial (`C2A` + 14 hex, created once in `/var/lib/ocbm/usb_serial`). Once the host has configured it,
+the primer holds 2 s, drops, waits 2 s and binds OCBM with the same serial; GM admits it as a reconnected phone or
+tablet. The watcher primes again only after the UDC has been neither configured nor suspended for 3 s. Touch
+`/var/lib/ocbm/no_usb_primer` to bind OCBM directly; per-box timing in `/var/lib/ocbm/usb-primer.conf` (`PRE=3`
+on a QEMU VM bench). Rule, evidence and limits:
+[GM AAOS 14 USB admission gate](../../docs/host/01_ANDROID_AND_AAOS.md#gm-aaos-14-usb-admission-gate-vcu--vcuum-4703-and-the-mtp-primer).
+Verified 2026-11-29 from a cold boot in the GM 470.3 realk VM through to wireless CarPlay video.
+
 ### Mainline bench preflight
 
 On 2026-11-28, the connected C2Air identified as `carlinkit,c2air` and

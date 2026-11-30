@@ -104,7 +104,10 @@ class ProcessMfiRelay(
     private val resolve: () -> MfiRelay?,
     private val linked: () -> Boolean,
     private val onNoProbe: (String) -> Unit = {},
+    /** Who [resolve] delegates to, for [describe] only. Mode B passes the AuthV3 signer's name. */
+    private val sourceName: String = OCBM_SOURCE,
 ) : MfiRelay {
+    companion object { const val OCBM_SOURCE = "the OCBM probe" }
     private fun target(what: String): MfiRelay = resolve() ?: run {
         onNoProbe("relay $what requested with no OCBM probe")
         throw java.io.IOException("no OCBM link")
@@ -122,6 +125,6 @@ class ProcessMfiRelay(
      * guard: a link-gated `ok` would mark every cold start unhealthy (v5.7.1, Review 1).
      */
     fun describe(): String =
-        if (runCatching(linked).getOrDefault(false)) "delegating to the OCBM probe — link up"
-        else "delegating to the OCBM probe — no link yet (auth-setup fails until the adapter is linked)"
+        if (runCatching(linked).getOrDefault(false)) "delegating to $sourceName — link up"
+        else "delegating to $sourceName — no link yet (auth-setup fails until the adapter is linked)"
 }

@@ -20,20 +20,17 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -49,6 +46,8 @@ import com.carlink.ui.DisplayModeOutcome
 import com.carlink.ui.MainScreen
 import com.carlink.ui.SettingsActions
 import com.carlink.ui.SettingsScreen
+import com.carlink.ui.components.captureSurfaceBitmap
+import com.carlink.ui.components.rememberVideoSurfaceState
 import com.carlink.ui.settings.DisplayMode
 import com.carlink.ui.settings.DisplayModeStore
 import com.carlink.ui.theme.CarlinkTheme
@@ -71,12 +70,12 @@ import java.nio.ByteOrder
  *  - Microphone runtime permission (denial is survivable).
  *  - The persisted [DisplayMode] applied to the window ([applyDisplayMode]); the content area it leaves is what the session declares.
  *  - In-place session rebuild via [reinitialize] (display-mode / content-area changes; the user-facing
- *    Reset Connection / Reset Device are `CarlinkManager.cleanSlateReset`, not a rebuild).
+ *    Reset Connection is `CarlinkManager.cleanSlateReset`, not a rebuild).
  *  - USB attach (onNewIntent, via manifest intent-filter) + detach (BroadcastReceiver)
  *    handling for faster disconnect detection than USB-transfer error paths provide.
  *  - Compose UI host: the top-level [CarlinkApp] composable keeps [MainScreen]
- *    continuously composed (to preserve the VideoSurface / HWC plane) and slides
- *    [SettingsScreen] on top via AnimatedVisibility rather than replacing it.
+ *    continuously composed (to preserve the VideoSurface / HWC plane) and draws the
+ *    [SettingsScreen] dashboard over it whenever video is not on screen (one-page app).
  */
 class MainActivity : ComponentActivity() {
     // Nullable to prevent UninitializedPropertyAccessException if Activity
@@ -687,11 +686,18 @@ class MainActivity : ComponentActivity() {
 }
 
 /**
- * Root composable. [MainScreen] stays composed the whole time (its SurfaceView / HWC plane must
- * survive), and [SettingsScreen] slides in ON TOP of it — opened from the loading overlay's
- * Settings button or, mid-session, from CarPlay's OEM "Exit" icon (`requestUI`). Back closes the
- * overlay; closing over a live session also asks the manager to recover the video (a keyframe,
- * then a decoder rebuild only if frames still do not flow).
+ * Root composable — ONE page, carlink_native's model. [MainScreen] (the projection SurfaceView) is
+ * ALWAYS composed, because disposing it destroys the Surface under a running MediaCodec; the
+ * dashboard ([SettingsScreen]) is drawn over it whenever video is not meant to be on screen — at
+ * cold start, while connecting, after a session ends — and removed while the projection covers it.
+ * The dashboard lifts on the first rendered frame (MainScreen's `projecting`, not OCBM's
+ * metadata-stamped STREAMING).
+ *
+ * Mid-session, CarPlay's OEM "Exit" icon (`requestUI`) dismisses the projection so the dashboard
+ * shows over the still-running session, with a blurred frozen frame of the video under it (the
+ * SurfaceView is an HWC overlay and cannot be blurred live). "Return to CarPlay" and Back return to
+ * the projection, asking the manager to recover the video (a keyframe, then a decoder rebuild only
+ * if frames still do not flow). The dismissal clears itself when the session stops projecting.
  */
 @Composable
 fun CarlinkApp(
@@ -699,42 +705,66 @@ fun CarlinkApp(
     displayMode: DisplayMode = DisplayMode.DEFAULT,
     onDisplayModeSelected: (DisplayMode) -> DisplayModeOutcome = { DisplayModeOutcome.APPLIED },
 ) {
-    var showSettings by remember(carlinkManager) { mutableStateOf(false) }
     var connectionState by remember(carlinkManager) { mutableStateOf(CarlinkManager.State.DISCONNECTED) }
+    var statusText by remember(carlinkManager) { mutableStateOf("") }
+    var projecting by remember(carlinkManager) { mutableStateOf(false) }
+    var projectionDismissed by remember(carlinkManager) { mutableStateOf(false) }
+    val showProjection = projecting && !projectionDismissed
+    val surfaceState = rememberVideoSurfaceState()
+    var sessionBackdrop by remember(carlinkManager) { mutableStateOf<ImageBitmap?>(null) }
 
-    val closeSettings = {
+    val returnToProjection = {
         logInfo(
-            "[UI_NAV] Closing SettingsScreen overlay (state=${carlinkManager.state}, frames=${carlinkManager.videoFramesRendered()})",
+            "[UI_NAV] Returning to projection (state=${carlinkManager.state}, frames=${carlinkManager.videoFramesRendered()})",
             tag = "UI",
         )
-        showSettings = false
+        projectionDismissed = false
         // Same return path as carlink_native (flush + one keyframe request); see recoverVideoFromOverlay.
         carlinkManager.recoverVideoFromOverlay()
     }
-    BackHandler(enabled = showSettings) { closeSettings() }
+
+    // Session stopped projecting (ended, reset, rebuilt): clear the dismissal so the next session's
+    // video shows on its own.
+    LaunchedEffect(projecting) {
+        if (!projecting && projectionDismissed) projectionDismissed = false
+    }
+
+    // Screen log + backdrop lifecycle: a frozen frame only while the dashboard covers live video.
+    LaunchedEffect(showProjection, projecting) {
+        logInfo("[UI_NAV] Active screen: ${if (showProjection) "Projection" else "Dashboard"} (projecting=$projecting)", tag = "UI")
+        sessionBackdrop = if (!showProjection && projecting) captureSurfaceBitmap(surfaceState) else null
+    }
+
+    // Back over a hidden live session returns to it; otherwise Back keeps its default (leave the app).
+    BackHandler(enabled = projecting && projectionDismissed) { returnToProjection() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         MainScreen(
             carlinkManager = carlinkManager,
-            onNavigateToSettings = {
-                logInfo(
-                    "[UI_NAV] Opening SettingsScreen overlay (state=${carlinkManager.state}, frames=${carlinkManager.videoFramesRendered()})",
-                    tag = "UI",
-                )
-                showSettings = true
+            onHostUiRequested = {
+                // Only meaningful while the projection covers the dashboard; never latches otherwise.
+                if (showProjection) {
+                    logInfo("[UI_NAV] Host UI requested — revealing dashboard over the live session", tag = "UI")
+                    projectionDismissed = true
+                }
             },
             onStateChanged = { connectionState = it },
+            onStatusTextChanged = { statusText = it },
+            onProjectingChanged = { projecting = it },
+            surfaceState = surfaceState,
         )
-        AnimatedVisibility(
-            visible = showSettings,
-            enter = slideInVertically(initialOffsetY = { it }) + fadeIn(),
-            exit = slideOutVertically(targetOffsetY = { it }) + fadeOut(),
-        ) {
+        if (!showProjection) {
             SettingsScreen(
                 carlinkManager = carlinkManager,
                 connectionState = connectionState,
+                statusText = statusText,
                 displayMode = displayMode,
-                actions = SettingsActions(onNavigateBack = closeSettings, onDisplayModeSelected = onDisplayModeSelected),
+                actions =
+                    SettingsActions(
+                        onReturnToProjection = if (projecting) returnToProjection else null,
+                        onDisplayModeSelected = onDisplayModeSelected,
+                    ),
+                sessionBackdrop = sessionBackdrop,
             )
         }
     }

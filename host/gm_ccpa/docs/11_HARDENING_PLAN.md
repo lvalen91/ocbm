@@ -40,6 +40,17 @@ resume after FM; navigation over music; the current launcher UI and keyboard; re
 hands-off connect with the persistent USB grant applied correctly. Sessions work with the AAAA+A advert, but which
 address the phone dialled has not been checked.
 
+### Mode B (`AppMode.BT_DIRECT`, experimental, landed 2026-11-29)
+
+Device-proven reaching a full live CarPlay session (video, audio, touch) against a real iPhone, with no CCPA box:
+`04` §1a, `14` §8-§9.
+
+| ID | What | State | Evidence | Device-verified |
+|---|---|---|---|---|
+| BTD-1 | The phone bonds directly to the radio's own Bluetooth adapter in Mode B (unlike Mode A, where only the CCPA is bonded), so AAOS's native BT/telephony backend can claim HFP/A2DP routing for it and pause/resume CarPlay media around Siri- or call-like audio-focus events. The fix is for the accessory to broadcast `gm.carplay.intent.action.disableBT` at that stack on `disableBluetooth`, per CINEMO's own behaviour (`docs/carplay/02_SESSION_LIFECYCLE.md` §3.1: recognise and log, do not tear down the BT iAP2 link) | **OPEN** | `bt/Iap2Driver.kt` (no `disableBluetooth` handling yet); `docs/carplay/02_SESSION_LIFECYCLE.md` §3.1 | No |
+| BTD-2 | `BtReconnectReceiver` auto-launches `MainActivity` on `ACTION_ACL_CONNECTED` for the one remembered CarPlay phone, so a reconnecting iPhone finds Mode B's iAP2 listeners already open. Whether the launch actually surfaces the app under this platform's background-activity-launch restrictions is unconfirmed | **UNVERIFIED** | `BtReconnectReceiver.kt` (own kdoc: "UNVERIFIED on the GM unit") | No |
+| BTD-3 | Riding GM's own production MFi path via a direct Binder call to `com.gm.carplay.service.BINDER` (`ICarPlayService.startAuth()`), instead of the bundled signer, was investigated: the platform's service lookup for that binder returns null at this app's privilege level. Not reachable; the bundled AuthV3 signer is the only currently viable Mode B MFi path | **DEFERRED**, not viable at this privilege level | investigated this session, 2026-11-29 (owner) | n/a |
+
 ### App/session lifecycle (R1-R2, 2026-08-09 and 2026-08-27/28 work)
 
 | ID | What | State | Evidence | Device-verified |

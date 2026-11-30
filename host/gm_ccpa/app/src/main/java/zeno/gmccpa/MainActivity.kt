@@ -2,6 +2,7 @@ package zeno.gmccpa
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Bundle
@@ -62,7 +63,13 @@ class MainActivity : Activity() {
         // linking. --es ssid/--es pass still override for that run.
         core = SessionHolder.core(applicationContext)
         ui = LauncherUi(this).apply {
-            onStart = { core.requestStart(manual = true) }
+            // Mode A: the OCBM claim. Mode B (experimental): ensure Bluetooth permissions + discoverable
+            // first, then the same requestStart (SessionCore.autoStart branches on the saved mode).
+            onStart = { if (ModePrefs.isBtDirect(applicationContext)) onBtDirectStart() else core.requestStart(manual = true) }
+            // First-launch mode picker, and the "Switch connection mode" sheet item, land here.
+            // Qualified: inside `apply` an unqualified onModeChosen(mode) resolves to THIS LauncherUi
+            // property (the lambda being assigned) and recursed into StackOverflowError on the first pick.
+            onModeChosen = { mode -> this@MainActivity.onModeChosen(mode) }
             // Stop: abortClaimWait on THIS thread first, then the stop is queued (see SessionCore.requestStop).
             onStop = { core.requestStop() }
             onRestart = { core.requestRestart() }
@@ -108,7 +115,17 @@ class MainActivity : Activity() {
         runCatching { LogCapture.start(applicationContext, CapturePrefs.config(this)) }
         // D-F2: a recreate re-delivers the original launch intent; its one-shot `run` verb must not
         // run again (IntentReplay). The default auto-start below still does.
-        dispatchIntent(intent, verbAllowed = IntentReplay.verbRuns(savedInstanceState != null, intent?.flags ?: 0))
+        //
+        // First-launch mode picker: until a connection mode is chosen, nothing is dispatched (no OCBM
+        // claim, no Mode B start). The picker's answer (onModeChosen) resumes the deferred dispatch. A
+        // recreate always has a mode saved, so it takes the normal path. This is the ONLY gate added to
+        // Mode A's launch flow; once a mode is stored, Mode A behaves exactly as before.
+        if (ModePrefs.mode(applicationContext) == null) {
+            emit("no connection mode chosen yet — showing the first-launch mode picker")
+            ui.promptForMode(forced = true)
+        } else {
+            dispatchIntent(intent, verbAllowed = IntentReplay.verbRuns(savedInstanceState != null, intent?.flags ?: 0))
+        }
     }
 
     /** The intent decides the path: a USB attach or an --es run verb is explicit; anything else
@@ -137,6 +154,10 @@ class MainActivity : Activity() {
             }
             return
         }
+        // Mode B: BtReconnectReceiver brought us up for the CarPlay iPhone. Nothing special to do — the
+        // default path below auto-starts, which (in Mode B) opens the iAP2 listeners. Logged only.
+        if (i?.getBooleanExtra(EXTRA_FROM_BT_RECONNECT, false) == true)
+            emit("launched by the CarPlay iPhone's Bluetooth reconnect (Mode B) — auto-starting")
         val verb = i?.getStringExtra("run")
         if (verb != null) {
             if (verbAllowed) handleRunExtra(i) else emit("run verb '$verb' not replayed on recreate — auto-starting instead")
@@ -299,6 +320,11 @@ class MainActivity : Activity() {
     companion object {
         /** Set by CarPlayMediaBrowserService's session-activity PendingIntent (the media-card tap). */
         const val EXTRA_FROM_MEDIA_CARD = "from_media_card"
+        /** Set by BtReconnectReceiver (Mode B): the CarPlay iPhone reconnected over Bluetooth. Log-only. */
+        const val EXTRA_FROM_BT_RECONNECT = "from_bt_reconnect"
+
+        /** requestPermissions code for the Mode B (experimental) Bluetooth runtime permissions. */
+        private const val REQ_BT_PERMS = 7351
 
         /**
          * The relink's dialog policy for the CURRENT state, evaluated on every request interval
@@ -377,6 +403,59 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
+    // ---- connection mode + Mode B (experimental) -------------------------------------------------
+
+    /**
+     * The mode picker was answered (first launch, or the sheet's "Switch connection mode"). Persist it;
+     * for Mode B make sure the Bluetooth runtime permissions are in hand. On the FIRST choice, resume
+     * the launch that was deferred until a mode existed; a later change applies on the next Start.
+     */
+    private fun onModeChosen(mode: AppMode) {
+        val previous = ModePrefs.mode(applicationContext)
+        ModePrefs.save(applicationContext, mode)
+        emit("connection mode set: ${mode.name}${if (mode == AppMode.BT_DIRECT) " (experimental/testing)" else ""}")
+        if (mode == AppMode.BT_DIRECT) ensureBtPermissions()
+        when {
+            previous == null -> dispatchIntent(intent)
+            // The receiver picks its MFi source (OCBM probe vs AuthV3 signer) when it is built, so a
+            // real change must rebuild it: Restart Session tears down receiver, probe and Bluetooth
+            // driver and brings the session up again under the new mode.
+            previous != mode -> { emit("connection mode changed $previous -> $mode — restarting the session to apply it"); core.requestRestart() }
+            else -> emit("connection mode unchanged ($mode)")
+        }
+    }
+
+    /**
+     * Mode B Start: ensure Bluetooth permissions, then start. Discoverability is requested by
+     * SessionCore.autoStartBtDirect itself on every fresh bring-up (this button is only one of the
+     * paths that reach it), so it is not requested here as well.
+     */
+    private fun onBtDirectStart() {
+        if (!ensureBtPermissions()) return   // requested; the user grants and presses Start again
+        core.requestStart(manual = true)
+    }
+
+    /** True when all Mode B Bluetooth permissions are already granted; false after requesting the rest. */
+    private fun ensureBtPermissions(): Boolean {
+        val missing = zeno.gmccpa.bt.BtDirectController.PERMS.filter {
+            checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) return true
+        emit("requesting Bluetooth permissions for the testing mode: $missing")
+        requestPermissions(missing.toTypedArray(), REQ_BT_PERMS)
+        return false
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode == REQ_BT_PERMS) {
+            val summary = permissions.mapIndexed { i, p ->
+                "$p=${if (i < grantResults.size && grantResults[i] == PackageManager.PERMISSION_GRANTED) "granted" else "denied"}"
+            }.joinToString()
+            emit("Bluetooth permission result: $summary — press Start to begin the testing mode")
+            return
+        }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
 }
 
 /**

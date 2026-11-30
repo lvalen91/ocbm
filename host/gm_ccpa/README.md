@@ -19,6 +19,42 @@ iAP2 and MFi over Bluetooth, then hands the phone the vehicle's hotspot credenti
 joins the hotspot the app speaks the Apple protocols to it directly; MFi operations the session still needs are
 relayed to the adapter over OCBM. Architecture: [`docs/04_SYSTEM_MODEL.md`](docs/04_SYSTEM_MODEL.md).
 
+## Connection modes
+
+A first-launch picker (also reachable later from "Adapter & logs" → "Switch connection mode") chooses between two
+mutually exclusive ways the app gets Bluetooth and MFi, `zeno.gmccpa.AppMode`:
+
+- **OCBM (default).** The picture above: a CCPA adapter on USB is the phone's Bluetooth radio and MFi
+  coprocessor.
+- **Radio Bluetooth, labelled "testing" in the picker (`AppMode.BT_DIRECT`, experimental).** No CCPA adapter and
+  no OCBM. The app drives the GM radio's own Bluetooth directly: it opens RFCOMM/SDP listeners under the real
+  iAP2 service UUIDs (CarPlay EIR marker `d31fbf50-5d57-2797-a240-41cd484388ec`, accessory
+  `00000000-deca-fade-deca-deafdecacaff`) and runs a ported iAP2 accessory driver on each. MFi is performed by
+  the app itself, with a bundled native signer binary (`cert` / `sign <64 hex>`; see "Mode B's native signer"
+  below) instead of a relay to a box. From the Wi-Fi handoff (`0x5703`) onward Mode B asks for and uses the
+  exact same hotspot credentials, and the exact same CarPlay receiver and rendering pipeline, as the default
+  mode — nothing downstream of the handoff differs. The app does not raise its own hotspot in either mode; the
+  user supplies the radio's existing SoftAP credentials by hand both ways.
+
+  Device-proven: Mode B reaches a complete, live, interactive CarPlay session (video, audio, touch) end to end
+  with a self-generated, non-Apple-issued test credential. Known current limitations, and why a Binder call into
+  GM's own CarPlay service was tried and is not viable here, are in
+  [`docs/14_GM_BT_OPEN_TEST.md`](docs/14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of
+  [`docs/11_HARDENING_PLAN.md`](docs/11_HARDENING_PLAN.md). Architecture: [`docs/04_SYSTEM_MODEL.md`](docs/04_SYSTEM_MODEL.md).
+
+### Mode B's native signer
+
+Mode B's MFi is a pluggable native binary behind a minimal CLI contract: `cert` (prints a certificate) and
+`sign <64 hex chars>` (prints a 64-byte P-256 signature over that 32-byte digest). `tools/build_apk.sh` packages
+whatever satisfies that contract from `app/src/main/jniLibs/<ABI>/libauthv3_sign.so` into the APK's `jniLibs`
+(the one place an `untrusted_app` may execute a bundled file) if present; it is optional, and its absence only
+disables Mode B (Mode A is unaffected). No `gm_ccpa` source is tied to a specific credential — any binary
+satisfying the contract can be swapped in with no code change. The signer this project builds and ships that way
+is `box/software-authv3/rust-signer` (the `android-x86_64` target); see
+[`../../box/software-authv3/README.md`](../../box/software-authv3/README.md). This is a self-generated,
+non-Apple test identity, unrelated to the box-installed AuthV3 test signer described under "Adapter MFi source"
+below, which is reached over `CH_MFI` and applies to the default (OCBM) mode only.
+
 ## Scope
 
 - Personal reference app for the owner's own hardware (interoperability and accessory development); published to
@@ -127,7 +163,7 @@ apk/              build output (symlink into $OCBM_CACHE made by hand, ignored; 
 | [`11_HARDENING_PLAN.md`](docs/11_HARDENING_PLAN.md) | Status ledger: landed, open, deferred, device-verified |
 | [`12_OBSERVED_FLOW.md`](docs/12_OBSERVED_FLOW.md) | The session as observed on hardware, phase by phase, with failure points |
 | [`13_AUDIO_ROUTING.md`](docs/13_AUDIO_ROUTING.md) | Audio routing, volume groups, voice design, mic uplink |
-| [`14_GM_BT_OPEN_TEST.md`](docs/14_GM_BT_OPEN_TEST.md) | Open test handoff, partly answered (no real iPhone yet): CarPlay discovery and iAP2 over the GM radio's own Bluetooth |
+| [`14_GM_BT_OPEN_TEST.md`](docs/14_GM_BT_OPEN_TEST.md) | CarPlay discovery, iAP2 and MFi over the GM radio's own Bluetooth: the probe work that became Mode B (`AppMode.BT_DIRECT`), device-proven with a real iPhone, and its open items |
 
 ## Archive and rollback
 

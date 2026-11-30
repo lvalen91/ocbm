@@ -34,16 +34,19 @@ done
 for h in c2air_product_init c2air_product_ocbm c2air_product_maintenance c2air_mainline_supervisor; do
     sh -n "$S/$h.sh"
 done
+sh -n "$S/usb-primer"   # copy baseline/common/shared/usb-primer into the script directory too
 cp "$S/c2air_product_init.sh" "$R/init"
 cp "$S/c2air_product_ocbm.sh" "$R/sbin/c2air-ocbm-start"
 cp "$S/c2air_product_maintenance.sh" "$R/sbin/c2air-ocbm-maintenance"
 cp "$S/c2air_mainline_supervisor.sh" "$R/sbin/c2air-ocbm-supervisor"
+mkdir -p "$R/usr/sbin"
+cp "$S/usb-primer" "$R/usr/sbin/usb-primer"   # baseline/common/shared/usb-primer
 cat >"$R/sbin/reboot" <<'REBOOT'
 #!/bin/sh
 sync
 exec /bin/busybox reboot -f
 REBOOT
 chmod 755 "$R/init" "$R/sbin/c2air-ocbm-start" "$R/sbin/c2air-ocbm-maintenance" \
-    "$R/sbin/c2air-ocbm-supervisor" "$R/sbin/reboot"
+    "$R/sbin/c2air-ocbm-supervisor" "$R/usr/sbin/usb-primer" "$R/sbin/reboot"
 sync
 echo 'C2Air product root staged; boot selection remains unchanged'

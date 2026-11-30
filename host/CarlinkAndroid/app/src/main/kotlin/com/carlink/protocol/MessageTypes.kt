@@ -500,6 +500,7 @@ object KnownDevices {
     val DEVICES =
         listOf(
             Pair(0x1314, 0x2d00), // CPC200-CCPA running the open OCBM userspace — the target device
+            Pair(0x1f3a, 0xace2), // C2Air (Allwinner V821) OCBM product
             Pair(0x1314, 0x1520), // CPC200-CCPA primary (stock riddleBox firmware)
             Pair(0x1314, 0x1521), // CPC200-CCPA variant (stock riddleBox firmware)
             Pair(0x08E4, 0x01C0), // Alternate SKU observed in captures

@@ -14,9 +14,13 @@ Authority on conflict: 04, then 05, then 12, then 11.
 
 A wireless-only CarPlay receiver running as an unprivileged app on a GM Info 3.7 head unit (`gminfo37`,
 Android 12 / API 32, x86_64; installed package `android.car.usb.handler`, classes `zeno.gmccpa.*`). The iPhone
-streams CarPlay to the app over the vehicle's own 5 GHz hotspot. A Carlinkit CPC200-CCPA on USB, speaking OCBM,
-supplies only the Bluetooth radio and the MFi coprocessor (an opt-in AuthV3 test signer on the adapter can replace
-the coprocessor as MFi source; README, "Adapter MFi source"; proven only through emulator pairing). Three-link diagram and the per-phase flow: `04` §1-§3.
+streams CarPlay to the app over the vehicle's own 5 GHz hotspot. In the default connection mode (`AppMode.OCBM`),
+a Carlinkit CPC200-CCPA on USB, speaking OCBM, supplies only the Bluetooth radio and the MFi coprocessor (an
+opt-in AuthV3 test signer on the adapter can replace the coprocessor as MFi source; README, "Adapter MFi source";
+proven only through emulator pairing). A second, experimental connection mode (`AppMode.BT_DIRECT`, picker-selectable)
+needs no CCPA at all: the app drives the radio's own Bluetooth and does MFi itself with a bundled native signer;
+device-proven reaching a full CarPlay session against a real iPhone, with current limitations tracked as `BTD-1`
+through `BTD-3` in `11`. Three-link diagram and the per-phase flow: `04` §1-§3, §1a for the two modes.
 Rust core via JNI over the in-tree `crates/vendor/*` (`04` §6).
 
 ## 2. Code state

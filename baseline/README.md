@@ -527,6 +527,17 @@ there is no wireless interface or HCI device.
 
 ### 2.8 OCBM mode (revision 6, 2026-10-30; relay host → device fix in revision 7; the boot default since revision 8): `usb-mode`
 
+**GM AAOS 14 admission primer (`usb-primer`, rootfs).** `net-up ocbm` does not bind the UDC itself when
+`usb-primer` is installed: `usb-primer watch` first presents an MTP device (class 0/0/0, one 6/1/1 interface,
+PID `0x2d0a` on the CCPA, the gadget's own `OCBM-…` serial), holds it 2 s once the host has configured it, drops
+it and binds the OCBM gadget, because GM's VCUUM-470.3 user builds deny the OCBM identity unless the same serial
+was just admitted as a phone or tablet. It runs only on a known OCBM adapter SoC (device-tree `fsl,imx6ull` /
+`fsl,imx6ul` here, `allwinner,sun300i-v821b` on the C2Air) and binds directly elsewhere or when
+`/run/persist/no_usb_primer` or `/etc/baseline/no_usb_primer` exists. Timing overrides: `/run/persist/usb-primer.conf`
+(`PRE=3` for a head unit behind QEMU; keep it with `persist save`). `net-down` stops it first; `usb-mode
+status` shows it; log `/run/log/usb-primer.log`. Rule and evidence: `docs/host/01_ANDROID_AND_AAOS.md`
+"GM AAOS 14 USB admission gate".
+
 **What ocbmd needs and what the kernel has.** `box/ocbmd` (`ACC_DEV`, `main.rs`) opens ONE read-write node,
 `/dev/usb_accessory`, sets it `O_NONBLOCK`, polls it for `POLLIN`/`POLLOUT` on its single-threaded loop, and
 exits for respawn on `EOF`/`EIO`/`POLLHUP` ("USB transport gone"). On the stock firmware that node is the
@@ -717,7 +728,7 @@ baseline/
     recipes/userspace.sh   musl, BusyBox x2, dropbear, sftp-server, flash_erase, hciup, ocbm-accessory, exfatprogs; radio
                            tools: libnl, iw, wpa_supplicant, ncurses, readline, BlueZ btmgmt/hciconfig/hcitool
     shared/                used by recovery AND rootfs: net-up net-down ocbm-identity ocbm-banner mtd.sh
-                           usb-mount ssh-up persist
+                           usb-mount ssh-up persist; usb-primer (rootfs, and the C2Air product root)
     rootfs/                skeleton: init, etc/{inittab,init.d/rcS,profile,passwd,group,shells,hostname,
                            mdev.conf}, usr/sbin/{passwd,led,reboot-recovery,usb-mode,ocbm-overlay}
     tools/serve_once.py    host: one-shot raw TCP file server for the helpers' host:port pulls

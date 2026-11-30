@@ -13,6 +13,13 @@ lag `host/MacHost/` and need code updates. Hardware requirements:
 > and reduces the adapter to BT + MFi. That is a different architecture. This one uses the full OCBM
 > stack. `gm_ccpa` is still where several of the components below were proven on this hardware.
 
+**C2Air and GM AAOS 14 (2026-11-29).** The app claims the C2Air (`1f3a:ace2`, OUT writes paced in 511-byte
+packets) and ran wireless CarPlay in the GM VCUUM-470.3 realk VM (`BUILD=470 PROFILE=silverado_ev`, the C2Air passed
+through by `run/boot.sh`). GM 470.3 user builds deny unknown USB devices before any app sees them; the box's MTP
+primer gets the adapter admitted. See
+[GM AAOS 14 USB admission gate](../../docs/host/01_ANDROID_AND_AAOS.md#gm-aaos-14-usb-admission-gate-vcu--vcuum-4703-and-the-mtp-primer).
+The GM SDK emulator image is `ro.debuggable=1` and never shows the gate.
+
 ## WHERE THINGS STAND (updated 2026-09-18, end of session)
 
 > **Status note, 2026-09-18 — active, three work packages landed today.** This replaces a
@@ -66,45 +73,70 @@ phone's pairing is intact).
 a complete, evidence-backed spec — read it before starting either. Phase 1 (persistent history) and
 the Remove semantics are landed and hardware-verified.
 
-## UI — carlink_native screens on the OCBM stack (2026-09-25, emulator-measured)
+## UI — carlink_native dashboard on the OCBM stack
 
-The in-screen dashboard (frosted-glass cards, `FrostedGlass.kt`) is gone. The UI is now the
-`carlink_native` structure, restyled 1:1 from its screenshots, on top of the unchanged
-`CarlinkManager` / OCBM / USB / display-detection code:
+The UI follows `carlink_native`'s current design (its 2026-10 `ui/` code and
+`screenshots/Dashboard-*.png`; `carlink_native_personal` still carries the older frosted-glass
+build): **one page**, no separate launch screen and no slide-in Settings. It sits on the unchanged
+`CarlinkManager` / OCBM / USB / display-detection code. The app is always dark (`ui/theme/Theme.kt`,
+no light scheme: some AAOS builds report light mode under a dark skin); `isSystemInDarkTheme()` only
+drives the CarPlay night-mode command. Ported pieces: section cards (`components/Dashboard.kt`:
+surfaceContainerHigh, outlineVariant hairline, 28 dp corners, "Connect Phone to:" header, pill action
+buttons in neutral / primary / destructive tones), the layout classifier
+(`settings/DashboardLayout.kt`, unit-tested in `DashboardLayoutTest`), the known-devices tiles, the
+sequenced popups and the frozen-frame backdrop.
 
-- **`ui/MainScreen.kt`** — the projection surface (laid out to `DisplayProfile.surfaceInsets` exactly
-  as before; `handleTouchEvent` byte-identical) and, while not STREAMING, the loading overlay: logo,
-  spinner, `[ status ]`, the CT_PROJ_MODE/CT_BOX_HEALTH line, and top-left **Settings** / **Reset
-  Device** (= `MainActivity.reinitialize()`, the full session rebuild).
-- **`ui/SettingsScreen.kt`** — slides in OVER `MainScreen` (`CarlinkApp` in `MainActivity.kt`, so the
-  SurfaceView survives). Navigation rail: back, **Phones** / **Control** tabs, close-app (confirm →
-  `stop()` + `finishAffinity`), version. Reached from the overlay's Settings button or, mid-session,
-  from the CarPlay OEM "Carlink" tile (`requestUI` → `onHostUIPressed`). Closing it calls
-  `recoverVideoFromOverlay()`.
-- **Phones** (`ui/settings/PhonesTab.kt`) — the known-device grid (`AdaptiveGrid`, column count follows
-  the pane width). A history record the box no longer holds a link key for (`DeviceInfo.bonded ==
-  false`) now reads "Not paired with adapter" and is not tappable — it used to render identically to
-  a bonded one.
-- **Control** (`ui/settings/ControlTab.kt`) — "Adapter" card: box status, Disconnect Phone
-  (`disconnectPhone()`), Reboot Adapter (confirm → `rebootAdapter()`), Disconnect Adapter (`stop()`).
-  "App Control" card: Display Mode (`DisplayModeDialog`, live bar preview, Apply → persisted +
-  session rebuild via `MainActivity.onDisplayModeSelected`), Reset Decoder (`resetVideoDecoder()`), Reset Connection
-  (`restart()` — the in-manager restart, distinct from Reset Device). Two-pane on an expanded
-  landscape window, stacked otherwise (`DashboardLayout.arrangement`). The in-app Siri button and
-  the assistant-picker button were removed on 2026-09-25 (owner request); `requestSiri()` and the
-  `voice/` services stay, reachable through the wheel key / assistant tiers below.
-- **Dropped, no OCBM backing:** the Adapter Configuration dialog (audio source, mic source, media
-  delay, video resolution, FPS, drive side, GPS forwarding, cluster navigation, WiFi band — all
-  riddleBox `BoxSettings`/`AdapterConfig` knobs; the OCBM path pushes `VehicleConfigYaml` from the
-  detected display and hardcodes the rest), Reset Cluster (no cluster in this build), and the Logs
-  tab (`Logger` has no file sink or level switch — `adb logcat` only).
+- **`CarlinkApp`** (`MainActivity.kt`) — `MainScreen` is ALWAYS composed (disposing it destroys the
+  Surface under a running MediaCodec); the dashboard (`ui/SettingsScreen.kt`) is drawn over it
+  whenever video is not on screen and removed while the projection covers it. The dashboard lifts on
+  the FIRST RENDERED FRAME (`MainScreen`'s `projecting`: STREAMING, or DEVICE_CONNECTED with
+  `videoFramesRendered() > 0`), not on OCBM's STREAMING stamp, which waits for the first media
+  metadata (`markStreamingIfFirstMedia`). Mid-session, the CarPlay OEM tile (`requestUI` →
+  `onHostUIPressed`) dismisses the projection so the dashboard shows over the running session with a
+  blurred frozen frame under it (PixelCopy, 8x downscale, 24 dp blur, 62 % surface scrim);
+  **Return to CarPlay** or Back re-shows it via `recoverVideoFromOverlay()`. The dismissal clears
+  itself when the session stops projecting. Elsewhere Back keeps its default (leave the app).
+- **`ui/MainScreen.kt`** — the projection layer only: the SurfaceView laid out to
+  `DisplayProfile.surfaceInsets` (unchanged), `handleTouchEvent` (unchanged), the manager bound to
+  its Surface, and the wireless pairing-code dialog (`CT_PAIR_CONFIRM`). It reports state, status
+  text, `projecting` and `requestUI` up, and takes its `VideoSurfaceState` from `CarlinkApp`.
+- **Dashboard** (`ui/SettingsScreen.kt`) — classified from the panel shape and the measured content
+  area: **LANDSCAPE** (wide panels ≥ 840 dp: controls card beside the devices card), **BOXY**
+  (≈4:3 / 3:2 or medium width: full-width controls card with an action strip, devices tile row
+  under it), **PORTRAIT** (portrait or < 600 dp: one scrolling column, devices as row cards). The
+  controls card is the status header ("Connect Phone to:" / adapter name / the manager's status line
+  / the CT_PROJ_MODE · CT_BOX_HEALTH line), the actions — **Return to CarPlay** (primary, only over a
+  hidden live session), **Adapter**, **App Control**, **Reset Connection** (red; confirm →
+  `cleanSlateReset()`, reads "Resetting…" and ignores re-taps while in flight) — and the version.
+- **Popups** (`settings/ControlDialogs.kt`, `settings/DashboardModals.kt`) — exactly one modal at a
+  time; dismiss steps back to the popup it came from, committing an action returns to the dashboard.
+  "Adapter": box status line, Disconnect Phone (disabled, "Requires adapter firmware support", until
+  `phoneDisconnectSupported`), Restart Wireless (confirm → `MGMT_RESTART_WIRELESS`), Reboot Adapter
+  (confirm → `rebootAdapter()`), Disconnect Adapter (confirm → `disconnect()`). "App Control":
+  Display Mode (`DisplayModeDialog`, live bar preview, Apply → `MainActivity.onDisplayModeSelected`,
+  "Display mode saved" notice when a phone session defers it), Reset Decoder (`resetVideoDecoder()`),
+  Close App (confirm → `disconnect()`, then `finishAffinity`). Mappings and evidence: "Settings →
+  OCBM action mappings" below.
+- **Known devices** (`settings/KnownDevicesList.kt`) — USB slot, then the box's bonded phones merged
+  with the app's history, active device first; tiles in a horizontally scrolling row (LANDSCAPE /
+  BOXY), row cards in PORTRAIT. INFORMATION-ONLY plus Remove (no targeted-connect or
+  phone-disconnect verb in OCBM), so cards are not clickable. `DeviceInfo.bonded == false` reads "Not
+  paired with adapter", is drawn dimmed, and its Remove is a local history delete.
+- **Not carried over, no OCBM backing:** carlink_native's Box Configuration dialog (audio source, mic
+  source, media delay, video resolution, FPS, drive side, GPS forwarding, cluster navigation, WiFi
+  band — riddleBox `BoxSettings`/`AdapterConfig` knobs; OCBM pushes `VehicleConfigYaml` from the
+  detected display and hardcodes the rest), Reset Cluster (no cluster in this build), the Logs page
+  (`Logger` has no file sink or level switch — `adb logcat` only), and tap-to-connect on device
+  cards. The in-app Siri and assistant-picker buttons were removed at the owner's request;
+  `requestSiri()` and the `voice/` services stay, reachable through the wheel key / assistant tiers.
+  Kept beyond carlink_native: Restart Wireless in the Adapter popup. The former loading overlay's
+  Reset Device and App Control's Reset Connection ran the same `cleanSlateReset()` and are now the
+  one red Reset Connection button (carlink_native's Reset Box slot).
 
-No protocol or state-machine change was needed; `MainScreen` gained one plain callback
-(`onStateChanged`) so the overlay can gate its buttons on the connection state without polling, and
-`CarlinkManager.videoFramesRendered()` (a read of the epoch's frame counter) so the loading overlay
-lifts on the FIRST RENDERED FRAME — carlink_native's STREAMING edge — instead of waiting for the
-first media metadata, which is where OCBM stamps STREAMING (`markStreamingIfFirstMedia`). Without
-it the "[ Phone connected ]" spinner sat over live video until something played.
+Emulator-checked (`ultrawide` AVD, no adapter) at 2400x960 (LANDSCAPE), 1280x960 (BOXY) and 800x1280
+(PORTRAIT): dashboard, both popups, reset confirmation, popup Back → dashboard. Not yet seen with a
+live session: the dashboard lifting on the first frame, Return to CarPlay, the frozen-frame backdrop
+and occupied device tiles.
 
 **OEM tile → Settings → back, end to end (2026-09-25, box-measured).** carlink_native's wiring is
 `CommandMessage(REQUEST_HOST_UI=3)` → `onHostUIPressed` → open Settings directly; on close
@@ -138,10 +170,7 @@ there, pre-existing: after Disconnect Adapter the status line still reads the la
 connected") because `stop()` does not reset it.
 Measured on the `ultrawide` AVD with the live box and a wired iPhone: session → STREAMING, touch
 reaches iOS, Settings over the live video, Display Mode apply (2400x960 → 2400x788 rebuild),
-portrait via `wm size 800x1280` (800x1108 session, stacked Control tab). One pre-existing quirk
-stands out more now that the overlay is opaque: STREAMING is stamped by the first media metadata
-(`markStreamingIfFirstMedia`), so with the phone's player paused at connect the loading overlay
-stays over a decoding video until something plays — unchanged from the dashboard build.
+portrait via `wm size 800x1280` (800x1108 session).
 
 ## Settings → OCBM action mappings (2026-09-25, chevy12 emulator + live wired CarPlay)
 
@@ -155,7 +184,7 @@ waiting on box verbs") and the proposed verbs in
 
 | Control | What it sends now | Evidence |
 |---|---|---|
-| Reset Connection (Settings ▸ Control) and Reset Device (loading overlay) | ONE path, `CarlinkManager.cleanSlateReset()` → `CleanSlateReset`: confirm → CT_STOP → close OCBM → release the USB interface (IO thread) → wait **6 s** → reclaim → HELLO with a ROTATED instance nonce → SUBSCRIBE. Status line: "Resetting…" / "Waiting for adapter…" / "Reconnecting…". `restart()` and the `reinitialize()` route are gone for these buttons | timeline below; `CleanSlateResetTest` |
+| Reset Connection (the dashboard's red button; formerly also the loading overlay's Reset Device) | ONE path, `CarlinkManager.cleanSlateReset()` → `CleanSlateReset`: confirm → CT_STOP → close OCBM → release the USB interface (IO thread) → wait **6 s** → reclaim → HELLO with a ROTATED instance nonce → SUBSCRIBE. Status line: "Resetting…" / "Waiting for adapter…" / "Reconnecting…". `restart()` and the `reinitialize()` route are gone for these buttons | timeline below; `CleanSlateResetTest` |
 | Disconnect Phone | **Nothing.** Disabled with "Requires adapter firmware support". Gate: `OcbmClient.supportsPhoneDisconnect` (false: OCBM has no verb and no capability bit). It used to send `MGMT_RESTART_WIRELESS` in disguise. Shown disabled rather than hidden so the driver sees WHY; enabling it later is the one-line cap check | screenshot `03_control_tab` |
 | Restart Wireless (new) | `MGMT_RESTART_WIRELESS`, confirmed; the text says a wired phone is not affected | live: ACK status=0, no SESSION_EVENT / PROJ_MODE / BOX_HEALTH change, wired CarPlay stayed up |
 | Reboot Adapter | `MGMT_REBOOT`, confirmed; dialog now says ~50 s and warns about the USB permission prompt after re-enumeration | dialog screenshot |
@@ -163,7 +192,7 @@ waiting on box verbs") and the proposed verbs in
 | Close App | the same `disconnect()`; `finishAffinity()` runs after it returns, so onDestroy's synchronous `release()` never overlaps a teardown in flight | code |
 | Phones cards | information-only (no tap; there is no targeted-connect verb, and the tap used to bounce wireless). Remove: bonded → `MGMT_FORGET_DEVICE`; **unbonded → local history delete, nothing sent** (the box holds no bond and its FORGET handler restarts wireless unconditionally) | screenshot `02_remove_unbonded_dialog` |
 | Display Mode ▸ Apply & Restart | MacHost's rule (`OCBMClient.swift` `sessionConfigChanged`): a phone session owns the box (`CT_PROJ_MODE` wired/wireless CP) → persist, "Display mode saved — applies at the next connection" dialog, window re-asserted to the APPLIED mode (the dialog's live preview would otherwise leave bars under a session built without them); applied by a `BoxStatusListener` when the box reports no phone session — skipped while a clean-slate reset is in flight. No phone session → rebuild now, as before | live: log `phone session active (WIRED_CP) — mode saved`; no `[REINIT]`; screenshot `09_display_mode_deferred_notice` |
-| Back from Settings | keyframe + 750 ms watchdog gated on a live video epoch, not `state == STREAMING` (OCBM stamps STREAMING on first media metadata, so wired sessions sit in DEVICE_CONNECTED with video) | live: `Recovering video after overlay close (state=DEVICE_CONNECTED)` |
+| Return to CarPlay / Back (dashboard over a live session) | keyframe + 750 ms watchdog gated on a live video epoch, not `state == STREAMING` (OCBM stamps STREAMING on first media metadata, so wired sessions sit in DEVICE_CONNECTED with video) | live: `Recovering video after overlay close (state=DEVICE_CONNECTED)` |
 | Wireless pairing code | Pair / Cancel dialog on the main screen → `CT_PAIR_CONFIRM` 1/0 (`OcbmClient.sendPairConfirm`); one answer per prompt, box cancels on its own after 55 s | `OcbmClientTest` pins the bytes; NOT hardware-exercised (no wireless pairing today) |
 
 Also in this pass: the stale `STOP_GRACE` comments went (CT_STOP is an immediate `go_idle` since
@@ -660,7 +689,7 @@ iPhone `POST /command`. The verb is `requestUI` — Apple's own words are "the f
 the controller requests accessory UI" (`AirPlayReceiverSession.h:189`), and it is the SAME verb name
 the host sends outbound. We had been dropping `META_CMD` entirely, which is why `onHostUIPressed`
 was declared, implemented in `MainScreen`, and never fired. With it wired, the whole host-UI overlay
-— today the Settings screen (Phones / Control tabs), Reboot Adapter / Reset Connection, and
+— today the dashboard revealed over the session, Reboot Adapter / Reset Connection, and
 `recoverVideoFromOverlay` — stops being dead code.
 
 `BinaryPlist` is a minimal `bplist00` reader for exactly that payload. macOS gets this from
@@ -933,9 +962,9 @@ hardware with a real iPhone, not just the emulator.
 
 ### Dashboard layout (2026-09-18) — resolution- and orientation-agnostic redesign
 
-> **2026-09-25:** the in-screen dashboard was replaced by the carlink_native screens (see "UI — carlink_native
-> screens on the OCBM stack"). `WindowLayout` survives and now arranges the Settings › Control cards (two-pane vs
-> stacked); the rest of this section is the historical rationale.
+> **Superseded:** the UI is now carlink_native's dashboard (see "UI — carlink_native dashboard on the OCBM
+> stack"); `WindowLayout`, `AdaptiveGrid` and `WindowLayoutTest` are gone (`settings/DashboardLayout.kt` and
+> `DashboardLayoutTest` replace them). The rest of this section is the historical rationale.
 
 `ui/adaptive/WindowLayout.kt` (new file) drives the dashboard from `androidx.window:window-core:1.5.0`
 (`app/build.gradle.kts:169`) — chosen over the older `material3-window-size-class`, which is
@@ -1401,7 +1430,7 @@ only state that matters here. These remain hardware-verified only.
 
 - Device management ships **degraded** — bare MACs with Forget, as the macOS host does. OCBM has no
   connect-by-MAC verb, no phone-disconnect verb, and `MGMT_INFO.devices` is a list of MAC strings with
-  no name/type/last-seen/connected-flag. Matching today's `PhonesTab` needs box-side Rust work.
+  no name/type/last-seen/connected-flag. Matching today's known-devices list (`KnownDevicesList`) needs box-side Rust work.
 - ~~**Multi-touch is a v1 regression.**~~ **SUPERSEDED 2026-08-15 — built and hardware-verified**
   (see "Multi-touch" above; commit 694a34d). The single-touch mapping this line cited at
   `airplayd/src/main.rs:1079` is gone — `airplayd` now keeps two contact slots (`CONTACTS` /

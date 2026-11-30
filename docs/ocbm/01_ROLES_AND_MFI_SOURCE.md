@@ -20,10 +20,11 @@ part: MFi, Bluetooth, or both. The host does the rest itself.
 | Arrangement | The box supplies | Implementation recorded in this repo |
 |---|---|---|
 | Full stack | the whole phone side; the host renders | macOS app, `CarlinkAndroid` `:app` |
-| MFi and Bluetooth | MFi and the Bluetooth radio, over OCBM; media bypasses the box | `host/gm_ccpa` |
+| MFi and Bluetooth | MFi and the Bluetooth radio, over OCBM; media bypasses the box | `host/gm_ccpa`'s default mode (`AppMode.OCBM`) |
 | MFi only | MFi, over `mfid` (TCP on USB-NCM, not OCBM) | Pi 4 AAOS and Linux workstation (light testing) |
-| MFi only, over OCBM | MFi, through `CH_MFI` | `ocbm-host mfi` probes it; `gm_ccpa` uses `CH_MFI` as part of its MFi and Bluetooth role |
+| MFi only, over OCBM | MFi, through `CH_MFI` | `ocbm-host mfi` probes it; `gm_ccpa` uses `CH_MFI` as part of its default MFi-and-Bluetooth mode |
 | Bluetooth only | the Bluetooth radio | none identified (supported role per the owner, 2026-11-27) |
+| None: the host drives its own Bluetooth and does MFi itself | nothing | `host/gm_ccpa`'s second, selectable mode (`AppMode.BT_DIRECT`, marked experimental/testing in its UI): the host uses the vehicle radio's own Bluetooth adapter (RFCOMM/SDP listeners on the real iAP2 UUIDs) and a bundled native signer for MFi; no CCPA, no OCBM, no `CH_MFI`. Device-proven reaching a full CarPlay session with a self-generated test credential. See [`host/gm_ccpa/docs/04_SYSTEM_MODEL.md`](../../host/gm_ccpa/docs/04_SYSTEM_MODEL.md) and [`host/gm_ccpa/docs/14_GM_BT_OPEN_TEST.md`](../../host/gm_ccpa/docs/14_GM_BT_OPEN_TEST.md) |
 
 **The full OCBM stack supports wired and wireless CarPlay and Android Auto.** With a box running that stack, the macOS
 and `CarlinkAndroid` (AAOS) host apps support wired and wireless CarPlay. Android Auto also needs a head-unit engine in the host
@@ -164,6 +165,14 @@ The [GM head-unit app](../../host/gm_ccpa/README.md) uses the external-AP bridge
 role. Its receiver and iAP2 tunnel use the box over `CH_MFI` while the head unit
 owns Wi-Fi and projection. Its AuthV3 selection is for a signer installed on the
 box, with hardware MFi as the default.
+
+`gm_ccpa`'s second, selectable mode (`AppMode.BT_DIRECT`, experimental) is a different, unrelated use of the
+same `box/software-authv3/rust-signer` project: that mode's signer is a PIE binary (the `android-x86_64`
+target) bundled *inside the APK itself* and invoked as a local subprocess (`cert`, `sign <64 hex>`); no box,
+no OCBM, no `CARPLAY_MFI_ADDR` and no `/opt/ocbm/bin/authv3-sign` are involved. Do not conflate the two: one
+is a box-installed test signer reached over `CH_MFI` for the app's default mode, the other is an
+app-bundled signer for its no-box mode. See `host/gm_ccpa/docs/04_SYSTEM_MODEL.md` and
+`host/gm_ccpa/docs/14_GM_BT_OPEN_TEST.md`.
 An arm64 Android Automotive emulator with the CCPA passed USB claim, subscription,
 hardware MFi and AuthV3 certificate/signature probes, and Bluetooth Wi-Fi
 configuration replies. A fresh iPhone pair with AuthV3 selected also reached
