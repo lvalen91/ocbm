@@ -94,7 +94,7 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
   the IW416 unit.
 - **Revision 11 (2026-11-30, §7.0i): `/usr/sbin` links for the whole OCBM set.** Rootfs-only: one link per `bin` line
   of `baseline/common/shared/ocbm-set` (`ocbmd iap2d carplayd btd aa-bridge airplayd iap_role_switch` → `/opt/ocbm/bin`),
-  where revisions 8-10 linked only `ocbmd btd carplayd`. Rootfs `98399428…5d00` (`20261130T1225Z`). BUILT, not flashed.
+  where revisions 8-10 linked only `ocbmd btd carplayd`. Rootfs `98399428…5d00` (`20261130T1225Z`). **FLASHED and VERIFIED** on the IW416 unit.
 - **Unit overlay rule.** The overlay recorded for the unit is the newest complete-set overlay with positive test
   results: Apple CarPlay and Android Auto, wired and wireless where the hardware allows. A newer image replaces it only
   after it tests positive. 2026-11-30: the IW416 unit (`OCBM-8db8bb9d0561`) runs overlay `20261130T1216Z`
@@ -932,7 +932,7 @@ images are rebuilt by `tools/ocbm_overlay.sh` into `$OCBM_CACHE/carlink-artifact
 
 > **Paths as of 2026-11-02:** `ccpa/rootfs` is now `boards/ccpa-imx6ul/rootfs`; `ccpa/overlay` is `boards/ccpa-imx6ul/overlay`; `ccpa/<daemon>` (ocbmd, iap2d, carplayd, mfid, aa-bridge, aa-wireless) is `box/<daemon>`; `accessory_init/` is `boards/ccpa-imx6ul/tools/`. The records below (§7.0c-§7.0f) keep the paths they were written with.
 
-### 7.0i Revision 11 (2026-11-30): `/usr/sbin` links for the whole OCBM set; rootfs-only; BUILT
+### 7.0i Revision 11 (2026-11-30): `/usr/sbin` links for the whole OCBM set; rootfs-only; FLASHED and VERIFIED
 
 **What changed.** `build.sh` derives `OCBM_OVERLAY_LINKS` from the `bin` lines of `common/shared/ocbm-set` (`eccd626`),
 so the image links all seven set programs into `/opt/ocbm/bin`; revisions 8-10 linked `ocbmd`, `btd` and `carplayd`
@@ -944,7 +944,15 @@ TOP=/work/build3 JOBS=4 CROSS_COMPILE=arm-linux-gnueabihf- rootfs`, `out/default
 `unsquashfs -lls` shows the seven `/usr/sbin` links. Kept in the VM as `/work/rootfs.rev11.img`; rollback: revision 10
 as `/work/rootfs.rev10.img`.
 
-**Not yet flashed.** Flash with §5 step 6 (`flash-rootfs`), then test CarPlay and Android Auto from the macOS host app.
+**Flash (the IW416 unit, serial `OCBM-8db8…`).** Before: `mtd3`'s first 3,862,528 B hashed to revision 10's
+`6125c336…1706`. `reboot-recovery` from the OCBM console (`ocbm-host console`), recovery NCM (`/etc/baseline/recovery`
+present), `scp -O` to `/tmp/rootfs.img`, `flash-rootfs /tmp/rootfs.img <sha256>` → "wrote and verified mtd3",
+bootstate cleared, `reboot`.
+
+**Verified.** Hands-off boot to the OCBM accessory in about 29 s; `/etc/baseline-release` `20261130T1225Z`; `mtd3`
+prefix `98399428…5d00`; the seven `/usr/sbin` links resolve into `/opt/ocbm/bin`; overlay `20261130T1216Z` loaded,
+bundle `732f1565fdee` state `ok`, MANIFEST 22/22; `ocbmd` and the supervisor running. CarPlay and Android Auto tests
+from the macOS host app are next.
 
 ### 7.0h Revision 10 (2026-11-30): `usb-primer` IDLE re-prime; rootfs-only; FLASHED and VERIFIED
 
