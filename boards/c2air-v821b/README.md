@@ -41,6 +41,12 @@ wireless session.
 shell, use `/sbin/c2air-ocbm-maintenance ocbm && reboot` to return. Both
 directions were verified. The partition table, kernel, and U-Boot were kept.
 
+Temporary mainline radio trials streamed CarPlay on HE20 and HE40 with
+an existing pairing. Six alternating Bluetooth Fast Connectable trials
+showed no benefit for adapter-initiated reconnect. The box returned to
+HT20 with Fast Connectable off. See the [radio test results and remaining
+validation](../../docs/wireless/01_BT_AND_RADIO.md#c2air-radio-tests).
+
 A fresh iPhone pair on macOS verified hardware MFi 3.0, Bluetooth iAP2,
 Wi-Fi handoff, `RECORD`, first video frame, and media audio format negotiation.
 This RV32 build has no AAC-ELD microphone uplink. Standalone AirPlay is outside

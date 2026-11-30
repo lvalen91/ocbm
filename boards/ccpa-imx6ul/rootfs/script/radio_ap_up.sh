@@ -41,11 +41,62 @@ vht20_event() {
   (echo "$_event" >> /tmp/box.log) 2>/dev/null || :
 }
 
+vht20_phy_channel() {
+  # Exit 2 only for a VHT-capable channel blocked solely by a no-IR rule.
+  LC_ALL=C iw phy "$1" info 2>/dev/null | LC_ALL=C awk -v freq="$_freq" -v ch="$ch" '
+    $1 == "Band" { vht=0 }
+    /VHT Capabilities/ { vht=1 }
+    $1 == "*" && $2 == freq && $3 == "MHz" && $4 == "[" ch "]" {
+      flags=tolower($0)
+      status=1
+      if (vht && flags !~ /(disabled|radar detection|indoor only|no ibss|no 20 mhz|no ofdm)/)
+        status=(flags ~ /(no ir|passive scan)/) ? 2 : 0
+      found=1
+    }
+    END { exit (found ? status : 1) }
+  '
+}
+
+vht20_global_country() {
+  LC_ALL=C iw reg get 2>/dev/null | LC_ALL=C awk '
+    /^global$/ { global=1; next }
+    /^phy#/ { global=0 }
+    global && $1 == "country" { sub(/:$/, "", $2); print $2; exit }
+  '
+}
+
+vht20_channel_ready() {
+  vht20_phy_channel "$1"
+  case $? in 0) return 0 ;; 2) ;; *) return 1 ;; esac
+
+  # On a cold boot, request the same country hostapd would apply before checking channels.
+  _configured_country=$(LC_ALL=C awk '
+    /^country_code=/ { country=substr($0, 14) }
+    END { if (country ~ /^[A-Z][A-Z]$/) print country }
+  ' /etc/hostapd.conf)
+  [ -n "$_configured_country" ] && [ "$(vht20_global_country)" = 00 ] || return 1
+  LC_ALL=C iw reg set "$_configured_country" >/dev/null 2>&1 || return 1
+  vht20_event profile_wait regdomain_requested
+
+  _reg_wait=0
+  while [ "$_reg_wait" -lt 10 ]; do
+    sleep 0.2
+    [ "$(vht20_global_country)" = "$_configured_country" ] && vht20_phy_channel "$1" && return 0
+    _reg_wait=$((_reg_wait + 1))
+  done
+  return 1
+}
+
 vht20_config() {
-  _marker=/tmp/ocbm_rtl8822cs_vht20
-  [ "${BOX_WIFI_AP:-0}" = 1 ] && [ "${ONDEMAND_WIFI:-0}" = 1 ] &&
+  [ "${BOX_WIFI_AP:-0}" = 1 ] && [ "${ONDEMAND_WIFI:-0}" = 1 ] || return 1
+  _enabled=0
+  for _marker in /tmp/ocbm_rtl8822cs_vht20 /run/persist/ocbm/rtl8822cs-vht20; do
     [ -f "$_marker" ] && [ ! -L "$_marker" ] &&
-    [ "$(stat -c %u "$_marker" 2>/dev/null)" = 0 ] || return 1
+      [ "$(stat -c %u "$_marker" 2>/dev/null)" = 0 ] || continue
+    _enabled=1
+    break
+  done
+  [ "$_enabled" = 1 ] || return 1
 
   _dt=/sys/firmware/devicetree/base
   _device=$(readlink -f "/sys/class/net/$IF/phy80211/device" 2>/dev/null)
@@ -75,14 +126,7 @@ vht20_config() {
   fi
 
   _phy=$(readlink -f "/sys/class/net/$IF/phy80211" 2>/dev/null)
-  if ! LC_ALL=C iw phy "${_phy##*/}" info 2>/dev/null | LC_ALL=C awk -v freq="$_freq" -v ch="$ch" '
-    $1 == "Band" { vht=0 }
-    /VHT Capabilities/ { vht=1 }
-    $1 == "*" && $2 == freq && $3 == "MHz" && $4 == "[" ch "]" {
-      allowed=vht && $0 !~ /(disabled|no IR|radar detection|indoor only|passive scan|no IBSS|no 20 MHz|no OFDM)/
-    }
-    END { exit !allowed }
-  '; then
+  if ! vht20_channel_ready "${_phy##*/}"; then
     vht20_event profile_skipped phy_channel_unavailable
     return 1
   fi

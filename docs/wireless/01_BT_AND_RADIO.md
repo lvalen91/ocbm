@@ -31,7 +31,9 @@ The evidence below covers read-only inspection and two fresh wireless CarPlay at
 | CCPA i.MX6UL, Realtek RTL8822CS `024c:c822` | Mainline `rtw88_8822cs` and Realtek H5 over `hci_uart`/`btrtl`, with DT `realtek,rtl8822cs-bt`. The stock image reported Realtek Bluetooth 4.2. | End-to-end verified on stock 3.14.52. On 2026-11-28, the GM bench unit booted mainline Linux 7.2.10 with the Realtek DTB and revision-8 rootfs. OCBM logged host configuration, then AP readiness, H5 Bluetooth readiness and RFCOMM listening. Mainline iPhone pairing and GM handoff remain unverified. [Stock hardware run](#5-hardware-validated-results-rtl8822cs-2026-08-15) · [Mainline mapping](../../baseline/README.md) |
 | CCPA i.MX6UL, Realtek RTL8822BS `024c:b822` | Mainline `rtw88_8822bs` Wi-Fi mapping. This image has no Bluetooth recipe for the part. | Mainline hardware validation pending. [Mainline radio controller](../../baseline/arm-imx6ul/rootfs/usr/sbin/radio) |
 | CCPA i.MX6UL, RTL8733BS, BCM4354/4335/4358, SD8987 | Historical vendor dispatcher candidates. Live Bluetooth identity and current mainline mapping are unverified. Generic extraction rejects unresolved Broadcom and NXP dispatcher commands. | Keep existing support and settings. [Stock dispatcher mapping](../../boards/ccpa-imx6ul/rootfs/script/radio_detect.sh) · [Extraction limits](#6d-what-single-line-extraction-cannot-represent--and-why-that-was-dangerous) |
-| C2Air Allwinner V821 rv32, AIC8800D80 | Controller reports AIC8820 Bluetooth 5.4. Native HCI over H4 on `ttyS1` at 500000 baud with RTS/CTS. AIC lists Wi-Fi 6 capability up to 80 MHz. The stock-derived AP helper uses different settings for 2.4 and 5 GHz. | The stock-derived image verified OCBM transport, MFi relay and Bluetooth discovery. Mainline OCBM and macOS wireless CarPlay reached the first video frame. Effective Wi-Fi 6 AP operation under load remains to be measured. [C2Air bring-up](../../boards/c2air-v821b/README.md) · [AP helper](../../boards/c2air-v821b/tools/c2air_ap_up.sh) · [AIC datasheet](https://serv.aicsemi.com/redmine/attachments/download/2448/AIC8800D80_Datasheet_v1.0.1.pdf) |
+| C2Air Allwinner V821 rv32, AIC8800D80 | Controller reports AIC8820 Bluetooth 5.4. Native HCI over H4 on `ttyS1` at 500000 baud with RTS/CTS. AIC lists Wi-Fi 6 capability up to 80 MHz. The stock-derived AP helper uses different settings for 2.4 and 5 GHz. | The stock-derived image verified OCBM transport, MFi relay and Bluetooth discovery. Mainline wireless CarPlay reached first video at baseline HT20 and in temporary HE20 and HE40 trials. Sustained-load validation is pending. [C2Air bring-up](../../boards/c2air-v821b/README.md) · [AP helper](../../boards/c2air-v821b/tools/c2air_ap_up.sh) · [AIC datasheet](https://serv.aicsemi.com/redmine/attachments/download/2448/AIC8800D80_Datasheet_v1.0.1.pdf) |
+
+#### C2Air radio tests
 
 On 2026-11-28, a C2Air Linux 7.2.13 rescue probe observed SDIO functions
 `c8a1:0082` and `c8a1:0182`. The driver advertised HE for AP mode on both
@@ -40,8 +42,37 @@ bands and HE MCS/NSS capabilities up to 80 MHz. The regulatory state was
 and Bluetooth initialization took 3.87 s, with 0.14 s reported for HCI attach.
 Fast Connectable changed the controller from 2048/18 slots and standard scan
 to 256/18 and interlaced scan. Disabling restored the original values.
-Use a separate C2Air hardware and firmware match before testing that setting
-in OCBM. The IW416 profile remains scoped to its own hardware.
+The IW416 profile remains scoped to its own hardware.
+
+On 2026-11-29, a product boot on the same C2Air ran channel 36 at HT20.
+The adapter's station statistics reported 65 Mbit/s in each direction. Two temporary supervisor trials kept the pairing and primary
+channel fixed. HE20 reached 143.3 Mbit/s in each direction. HE40 reached
+286.7 Mbit/s, with a later sample of 258.0 Mbit/s TX and 286.7 Mbit/s RX.
+Both trials reached first video. The host logged 12.72 s from Wi-Fi handoff
+to first video at HE20 and 11.13 s at HE40, one sample per setting. These
+are PHY rates and reconnect observations. Throughput and latency benefits
+remain unverified. Hostapd needed a full AP restart to change PHY modes.
+
+Fast Connectable could be enabled and disabled on the live controller
+while CarPlay streamed. A six-run alternating off/on comparison on the
+same saved pairing and HT20 channel 36 reached streaming in all runs.
+Median time from adapter reconnect attempt to Bluetooth connection was
+0.436 s off and 0.665 s on. Median time to outgoing RFCOMM was 1.136 s
+off and 1.201 s on. These runs did not show a benefit for adapter-initiated
+reconnect. Phone-initiated reconnect and fresh pairing were not measured.
+The box was returned to HT20 with Fast Connectable off and CarPlay
+streaming. No firmware or persistent radio settings changed.
+
+**HE20 validation pending.** Repeat matched HT20 and HE20 saved-pairing
+reconnects on the same channel. Compare handoff and first-video timing,
+station failures and available retry counters, and interruptions during
+sustained video, audio, and Siri uplink. Verify one fresh iPhone pairing.
+Before enabling an opt-in profile persistently, match the C2Air board
+and AIC radio, verify cold boot and host restart, and confirm the box
+waits for committed host configuration. Log the selected profile,
+negotiated AP mode and width, and fallback reason. Exercise HT20 fallback
+after an HE20 startup failure and verify that external-AP mode leaves the
+box AP off. HE40 remains experimental, and HE80 remains untested.
 
 **Live IW416.** The AP was on channel 36 at 5180 MHz and 20 MHz width. `iw phy` exposed
 HT20, HT40 and short guard intervals at both widths. `btmgmt info` listed Fast Connectable,
@@ -145,9 +176,16 @@ Both completed with no HCI device. The existing phone pairing was kept.
 Bluetooth reconnection and pairing-latency tests still require a working
 HCI after a physical power cycle.
 
-The separate RTL8822CS VHT20 trial uses
-`/tmp/ocbm_rtl8822cs_vht20`, a VHT-capable hostapd build, and the
-adapter-owned AP role. A RAM-only test reported `state=ENABLED` and
+RTL8822CS VHT20 requires a VHT-capable hostapd in the baseline rootfs and
+the adapter-owned AP role. A root-owned regular file at
+`/run/persist/ocbm/rtl8822cs-vht20` enables it across boots after
+`persist save`. The root-owned `/tmp/ocbm_rtl8822cs_vht20` marker is
+available for a single boot. To roll back either Realtek profile, remove
+its persistent and temporary markers, run `persist save`, and reboot. On a
+cold start in the world regulatory domain, the helper can request the
+AP configuration's two-letter country code. It waits for the requested
+domain and checks that the driver permits the configured channel before
+starting VHT20. If either check fails, the original AP setup runs. A RAM-only test reported `state=ENABLED` and
 `ieee80211ac=1` on channel 36 at 5180 MHz and 20 MHz width. With stock
 hostapd, it logged `hostapd_vht_unsupported` and fell back to an enabled
 HT20 AP on the same channel. A host configuration with `wifi_ap: false`
@@ -184,11 +222,16 @@ TX on VHT20. The received video and audio traffic differed between runs,
 so these are link observations and a light media-load check, rather than
 a maximum-throughput comparison.
 
-The fast-HCI marker was then armed for a physical cold trial. The warm
-restart logged `early_up_confirmed` and reached RFCOMM listening.
-The marker is still armed on the Realtek bench unit. A physical
-reconnect with the marker enabled is required for the cold-start timing
-comparison. The 22.99 s cold baseline had the marker off.
+With fast HCI enabled, both a warm restart and a physical cold start
+logged `early_up_confirmed` and reached RFCOMM listening. On the cold
+start, host configuration to Bluetooth readiness fell from 22.99 s
+to 20.14 s. The same pairing reconnected and CarPlay reached the first
+video frame. This is one cold comparison.
+
+The RTL8822CS bench unit now has the VHT-capable hostapd in its baseline
+rootfs and both Realtek profile markers saved in its persist archive.
+The final flashed overlay applied VHT20 after requesting the configured
+country during AP startup.
 
 
 
