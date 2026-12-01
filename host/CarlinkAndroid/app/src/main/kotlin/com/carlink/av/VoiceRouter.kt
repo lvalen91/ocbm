@@ -156,8 +156,8 @@ class VoiceRouter(
         const val DUCK_RELEASE_MS = 1_500L
 
         /**
-         * NAV idle backstop. Was 8 s: while the NAV sink held MAY_DUCK focus, AAOS kept media at
-         * 0.2 (`LOSS_TRANSIENT_CAN_DUCK`) for the whole window after every prompt. Guidance phrases
+         * NAV idle backstop. Was 8 s: while the NAV sink held MAY_DUCK focus (it takes none since
+         * 2026-11-30), AAOS kept media at 0.2 for the whole window after every prompt. Guidance phrases
          * inside one prompt are well under 2 s apart; prompts are tens of seconds apart.
          */
         const val NAV_IDLE_MS = NAV_IDLE_MS_VALUE
@@ -551,7 +551,12 @@ class VoiceRouter(
                         .build()
                 // Focus BEFORE the track exists: AAOS picks the volume group from active players, so
                 // a track that starts without focus can claim the group before the request lands.
-                focus = requestFocus(attrs)
+                // NAV takes NO focus, as stock GM (Cinemo) and gm_ccpa (docs/carplay/06_AV_PIPELINE.md
+                // §10.x T3): during a call the iPhone sends a short tone that must MIX over the call.
+                // Measured 2026-11-30 on the AAOS emulator: with CALL and NAV both holding focus,
+                // CarDucking ducked bus4_call_out for every prompt, silencing the call. Media still
+                // ducks under nav through the app's own energy duck (onDuck).
+                focus = if (p == Purpose.NAV) null else requestFocus(attrs)
                 tk = openTrack(attrs, r, c)
                 dec = AudioDecoders.open(cod, r, c)
 
@@ -600,16 +605,11 @@ class VoiceRouter(
             }
         }
 
+        /** CALL, ASSISTANT and ALERT only; NAV takes no focus (see the call site). */
         private fun requestFocus(attrs: AudioAttributes): AudioFocusRequest {
-            val gain =
-                if (p == Purpose.NAV) {
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
-                } else {
-                    AudioManager.AUDIOFOCUS_GAIN_TRANSIENT
-                }
             val req =
                 AudioFocusRequest
-                    .Builder(gain)
+                    .Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
                     .setAudioAttributes(attrs)
                     .setOnAudioFocusChangeListener(focusListener)
                     .build()
