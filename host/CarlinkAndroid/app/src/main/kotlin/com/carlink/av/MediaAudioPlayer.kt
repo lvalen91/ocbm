@@ -122,6 +122,9 @@ class MediaAudioPlayer(
         const val PRIME_RATE = 48_000
         const val PRIME_CHANNELS = 2
         const val DUCK_GAIN = 0.2f
+        const val DUCK_DOWN_MS = 250L
+        const val DUCK_UP_MS = 500L
+        const val DUCK_STEP_MS = 25L
         const val LOG_EVERY_FRAMES = 1000L
         const val ACTIVE_WINDOW_MS = 2_000L
     }
@@ -161,21 +164,55 @@ class MediaAudioPlayer(
             .onFailure { log.w("assistant pause/resume: ${it.javaClass.simpleName}: ${it.message}") }
     }
 
-    /** Duck for a voice stream. Effective gain is min(this, focus-driven gain). */
-    fun setDucked(ducked: Boolean) {
-        synchronized(gainLock) {
-            val g = if (ducked) DUCK_GAIN else 1.0f
-            if (g == duckGain) return
-            duckGain = g
+    /** Where the duck ramp is heading; [duckGain] is the value applied right now. */
+    @Volatile private var duckTarget = 1.0f
+
+    /** Generation of the running duck ramp; a newer setDucked() supersedes an older ramp. */
+    private var duckGen = 0
+
+    private val duckRamp =
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "media-duck-ramp").apply { isDaemon = true }
         }
-        applyGain()
+
+    /**
+     * Duck for a voice stream. Effective gain is min(this, focus-driven gain).
+     *
+     * RAMPED, not an instant 1.0 <-> 0.2 step (which clicks): gm_ccpa `DuckRamp` / Cinemo ramp the
+     * media gain over `duckAudio`'s duration (default 500 ms). Down in [DUCK_DOWN_MS] so the voice
+     * is not masked, back up in [DUCK_UP_MS].
+     */
+    fun setDucked(ducked: Boolean) {
+        val target = if (ducked) DUCK_GAIN else 1.0f
+        val gen: Int
+        val from: Float
+        synchronized(gainLock) {
+            if (target == duckTarget) return
+            duckTarget = target
+            gen = ++duckGen
+            from = duckGain
+        }
+        val steps = ((if (ducked) DUCK_DOWN_MS else DUCK_UP_MS) / DUCK_STEP_MS).toInt().coerceAtLeast(1)
+        for (i in 1..steps) {
+            runCatching {
+                duckRamp.schedule({
+                    val apply =
+                        synchronized(gainLock) {
+                            if (gen != duckGen) return@schedule
+                            duckGain = if (i == steps) target else from + (target - from) * i / steps
+                            true
+                        }
+                    if (apply) applyGain(logIt = i == steps)
+                }, DUCK_STEP_MS * i, java.util.concurrent.TimeUnit.MILLISECONDS)
+            }
+        }
     }
 
     /**
      * The ONE place the track's volume is set: [MediaGain.effective] of the focus gain and the duck,
      * logged together so neither path can mask the other silently.
      */
-    private fun applyGain() {
+    private fun applyGain(logIt: Boolean = true) {
         // synchronized: called from the voice decode thread, the focus callback and teardown; a torn
         // read-compare-write left the hardware at 0.2 with duckGain=1.0 once, unrecoverably.
         synchronized(gainLock) {
@@ -183,7 +220,7 @@ class MediaAudioPlayer(
             val d = duckGain
             val g = MediaGain.effective(f, d)
             runCatching { track?.setGain(g) }
-            if (g != loggedGain) {
+            if (logIt && g != loggedGain) {
                 // Exclusive transient / permanent loss (focus 0) is a hard interruption for the
                 // fade-in; a duck (0.2, nav) is not and restores by setVolume as before.
                 if (f == 0f && loggedGain != 0f) ramp.interrupted(mediaWasActive = SystemClock.elapsedRealtime() - lastAudibleAt < ACTIVE_WINDOW_MS)
@@ -196,6 +233,7 @@ class MediaAudioPlayer(
     fun stop() {
         val hadConsumer = consumeStarted
         running.set(false)
+        duckRamp.shutdownNow()
         focus.abandon()
         runCatching { track?.pauseAndFlush() } // unblocks a blocking write; drops queued PCM
         // If consume() never ran, nothing else will EVER release the primed track — releaseAv() is
@@ -257,7 +295,7 @@ class MediaAudioPlayer(
         }
         val n = framesDecoded.incrementAndGet()
         if (n == 1L) log.i("FIRST AUDIO FRAME PLAYED")
-        if (n % LOG_EVERY_FRAMES == 0L) log.i("$n media frames played")
+        if (n % LOG_EVERY_FRAMES == 0L) log.i("$n media frames played (${dec.droppedAus} AUs dropped: decoder input full)")
     }
 
     /**
@@ -477,8 +515,20 @@ private class MediaTrack(
         const val BUFFER_MULTIPLIER = 4
         const val MIN_BUFFER_BYTES = 4096
 
-        /** `carlink_native` `prefillThresholdMs`. */
-        const val PREFILL_MS = 80
+        /**
+         * Time floor for the track buffer: gm_ccpa `AacPlayer.TRACK_BUFFER_MS`, where the old
+         * 85-160 ms size gave "5 underruns in the first 9 s" (carlink_native adds a 750 ms ring on
+         * top of 4x minBuf for the same reason). 4x minBuf alone was ~192 ms here and underran in
+         * the AAOS emulator (19 in 13 min, 2026-11-30). Blocking writes, so it adds no drops.
+         */
+        const val TRACK_BUFFER_MS = 750L
+
+        /**
+         * Cushion before play() and after every re-prime. Was carlink_native's 80 ms, which the
+         * Wi-Fi + USB delivery jitter exceeded (underruns with no stream gap, 2026-11-30); MacHost
+         * pre-rolls 400 ms. Media is not lip-synced, so the extra latency is inaudible.
+         */
+        const val PREFILL_MS = 250
 
         /** A gap this long means the phone stopped the stream; the next data re-arms the pre-fill. */
         const val REPRIME_GAP_MS = 1_000L
@@ -489,6 +539,7 @@ private class MediaTrack(
         /** When a blocking write is interrupted by pause(), poll rather than spin. */
         const val PAUSED_POLL_MS = 20L
         const val UNDERRUN_LOG_INTERVAL_MS = 10_000L
+        const val REBUFFER_LOG_EVERY = 10
         const val MS_PER_S = 1000L
     }
 
@@ -504,6 +555,7 @@ private class MediaTrack(
         private set
     private var writes = 0
     private var underruns = 0
+    private var rebuffers = 0
     private var lastUnderrunLogAt = 0L
 
     @Volatile private var paused = false
@@ -512,7 +564,11 @@ private class MediaTrack(
         val mask = if (channels >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
         val minBuf = AudioTrack.getMinBufferSize(rate, mask, AudioFormat.ENCODING_PCM_16BIT)
         require(minBuf > 0) { "AudioTrack.getMinBufferSize(${rate}Hz) = $minBuf" }
-        bufferBytes = maxOf(minBuf, MIN_BUFFER_BYTES) * BUFFER_MULTIPLIER
+        bufferBytes =
+            maxOf(
+                maxOf(minBuf, MIN_BUFFER_BYTES) * BUFFER_MULTIPLIER,
+                (bytesPerSecond * TRACK_BUFFER_MS / MS_PER_S).toInt(),
+            )
         prefillBytes = minOf((bytesPerSecond * PREFILL_MS / MS_PER_S).toInt(), bufferBytes / 2)
         track =
             AudioTrack
@@ -602,7 +658,22 @@ private class MediaTrack(
         }
         // Stamped AFTER the write: a write that blocked through a Siri turn must not read as a gap.
         lastWriteAt = SystemClock.elapsedRealtime()
-        if (started && ++writes % UNDERRUN_POLL_EVERY == 0) pollUnderruns()
+        if (started && !paused) {
+            // Dry re-buffer (Cinemo, docs/carplay/06_AV_PIPELINE.md §10.3): once the track has run
+            // dry it would otherwise keep playing on a zero cushion and underrun on every later
+            // delivery hiccup. Pause and refill PREFILL_MS before resuming.
+            val n = runCatching { track.underrunCount }.getOrDefault(underruns)
+            if (n > underruns) {
+                pollUnderruns()
+                runCatching { track.pause() }
+                started = false
+                prefilled = 0
+                rebuffers++
+                if (rebuffers == 1 || rebuffers % REBUFFER_LOG_EVERY == 0) log.w("media ran dry — re-buffering ${PREFILL_MS} ms (rebuffer #$rebuffers)")
+            } else if (++writes % UNDERRUN_POLL_EVERY == 0) {
+                pollUnderruns()
+            }
+        }
         return true
     }
 

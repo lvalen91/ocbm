@@ -475,6 +475,12 @@ class VoiceRouter(
 
         @Volatile private var track: AudioTrack? = null
 
+        /** The track's only writer (its own URGENT_AUDIO thread); see [VoiceWriter]. */
+        @Volatile private var writer: VoiceWriter? = null
+
+        /** Last time ANY frame (silent or not) arrived; gates the keep-alive filler. */
+        @Volatile private var lastFrameAt = 0L
+
         @Volatile private var focus: AudioFocusRequest? = null
 
         @Volatile private var configureFailedAt = 0L
@@ -503,11 +509,15 @@ class VoiceRouter(
          */
         fun keepAlive(now: Long) {
             if (!p.keepAlive || !isConfigured) return
-            val tk = track ?: return
+            val wr = writer ?: return
             // Only between bursts: while audio is flowing the stream is its own keep-alive, and once
             // the idle window expires the sweeper releases us and hands the volume context back.
             val quiet = now - lastAudioAt
             if (quiet < KEEPALIVE_AFTER_MS || quiet > p.idleMs) return
+            // iOS keeps sending (silent) frames through Siri's gaps: those already hold the track
+            // PLAYING. Filling silence on top of them overfilled the track and dropped the next real
+            // speech. Fill only when frames have actually stopped and nothing is queued.
+            if (now - lastFrameAt < KEEPALIVE_AFTER_MS || !wr.isIdle) return
             if (now < nextSilenceAt) return
             nextSilenceAt =
                 if (nextSilenceAt == 0L || now - nextSilenceAt > KEEPALIVE_PERIOD_MS) {
@@ -515,12 +525,7 @@ class VoiceRouter(
                 } else {
                     nextSilenceAt + KEEPALIVE_PERIOD_MS
                 }
-            runCatching {
-                if (tk.playState != AudioTrack.PLAYSTATE_PLAYING) tk.play()
-                val frames = rate * KEEPALIVE_PERIOD_MS / 1000
-                val buf = ByteArray(frames.toInt() * 2 * maxOf(channels, 1))
-                tk.write(buf, 0, buf.size, AudioTrack.WRITE_NON_BLOCKING)
-            }.onFailure { nextSilenceAt = 0L }
+            runCatching { wr.offerSilence(KEEPALIVE_PERIOD_MS) }.onFailure { nextSilenceAt = 0L }
         }
 
         /**
@@ -562,6 +567,7 @@ class VoiceRouter(
 
                 decoder = dec
                 track = tk
+                writer = VoiceWriter(tk, r, c, p.label)
                 rate = r
                 channels = c
                 codec = cod
@@ -584,13 +590,21 @@ class VoiceRouter(
         }
 
         fun feed(au: ByteArray) {
-            val t = track ?: return
+            if (writer?.dead == true) {
+                // A write on the writer thread failed (ERROR_DEAD_OBJECT: audioserver restart / route
+                // change, routine on a head unit). Rebuild on this AU rather than write into the void.
+                log.w("${p.label}: track write failed; rebuilding the track")
+                release()
+                configureFailedAt = 0L
+                return
+            }
+            if (track == null) return
             val d = decoder ?: return
             try {
                 d.decode(au, 0, au.size) { pcm, off, len ->
                     // render() may release the sink (dead track) mid-decode; later callbacks of the
                     // same decode then see decoder == null and must not touch the released track.
-                    if (decoder != null) render(pcm, off, len, t)
+                    if (decoder != null) render(pcm, off, len)
                 }
             } catch (e: IllegalStateException) {
                 // MediaCodec.CodecException IS an IllegalStateException. If render() already released
@@ -652,14 +666,13 @@ class VoiceRouter(
         }
 
         /**
-         * Write S16LE PCM to the track, driving the duck/idle clock off its energy. Returns false if
-         * the track died and was released (the caller must stop touching it).
+         * Queue S16LE PCM for the sink's writer, driving the duck/idle clock off its energy. Returns
+         * false if the track has died (feed() rebuilds it on the next AU).
          */
         private fun render(
             pcm: ByteArray,
             off: Int,
             len: Int,
-            t: AudioTrack,
         ): Boolean {
             if (PcmLevel.audible(pcm, off, len, DUCK_PEAK_THRESHOLD)) {
                 lastAudioAt = android.os.SystemClock.elapsedRealtime()
@@ -667,27 +680,25 @@ class VoiceRouter(
             } else if (lastAudioAt == 0L) {
                 lastAudioAt = android.os.SystemClock.elapsedRealtime()
             }
-            var o = off
-            val end = off + len
-            while (o < end) {
-                val w = t.write(pcm, o, end - o, AudioTrack.WRITE_NON_BLOCKING)
-                if (w < 0) {
-                    // ERROR_DEAD_OBJECT (audioserver restart / route change) is routine on a head
-                    // unit, and a long-idle voice track is what provokes HAL standby. Rebuild rather
-                    // than writing into the void silently forever.
-                    log.w("${p.label}: write -> $w; rebuilding the track")
-                    release()
-                    configureFailedAt = 0L
-                    return false
-                }
-                if (w == 0) break // buffer full: drop the remainder, do not spin
-                o += w
-            }
+            lastFrameAt = android.os.SystemClock.elapsedRealtime()
+            // Hand off to the sink's own writer thread (blocking writes, nothing dropped for being
+            // early). A dead track is detected there and rebuilt by feed() on the next AU.
+            val wr = writer ?: return false
+            if (wr.dead) return false
+            wr.offer(pcm, off, len)
             return true
         }
 
         /** pause + flush BEFORE abandoning focus, so AAOS sees no active player of this usage. */
         fun release() {
+            val w = writer
+            writer = null
+            w?.let {
+                if (it.trimmed > 0) log.i("${p.label}: voice queue trimmed ${it.trimmed} chunks (over 250 ms behind)")
+                it.stop()
+            }
+            val dropped = decoder?.droppedAus ?: 0L
+            if (dropped > 0) log.i("${p.label}: $dropped AUs dropped (decoder input full)")
             val t = track
             track = null
             runCatching { t?.pause() }

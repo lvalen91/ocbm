@@ -36,9 +36,13 @@ interface AudioDecoder : AutoCloseable {
     /** Human-readable name for the configure log line (`"direct PCM"`, `"c2.android.aac.decoder"`). */
     val name: String
 
+    /** Access units discarded because the decoder had no free input buffer (0 for passthrough). */
+    val droppedAus: Long get() = 0L
+
     /**
      * Decode one access unit. [sink] is invoked zero or more times with S16LE PCM at the configured
-     * rate/channels. A [MediaCodec.CodecException] or [IllegalStateException] propagates: the caller
+     * rate/channels. The PCM array is only valid during the call: the decoder reuses it, so a sink
+     * that keeps the bytes must copy them. A [MediaCodec.CodecException] or [IllegalStateException] propagates: the caller
      * releases the sink/player and arms its configure backoff, exactly as before this abstraction.
      */
     fun decode(
@@ -76,9 +80,15 @@ class MediaCodecAacDecoder(
 ) : AudioDecoder {
     private val info = MediaCodec.BufferInfo()
 
+    /** Output PCM reused across buffers (gm_ccpa F-C2): no allocation per decoded frame, no GC pauses. */
+    private var scratch = ByteArray(4096)
+
+    @Volatile override var droppedAus = 0L
+        private set
+
     private companion object {
         /** Long enough for a healthy decoder to free an input buffer; short enough not to stall the lane. */
-        const val INPUT_TIMEOUT_US = 10_000L
+        const val INPUT_TIMEOUT_US = 5_000L
     }
 
     override fun decode(
@@ -87,7 +97,14 @@ class MediaCodecAacDecoder(
         len: Int,
         sink: (ByteArray, Int, Int) -> Unit,
     ) {
-        queueInput(au, off, len)
+        // Drain first: a finished output buffer is what frees an input slot, so draining before
+        // queueing keeps the input wait short. A slot still missing after the timeout drops the AU,
+        // but COUNTED (gm_ccpa ausNotQueued) so the hole is measurable instead of silent.
+        drainOutput(sink)
+        if (!queueInput(au, off, len)) {
+            drainOutput(sink)
+            if (!queueInput(au, off, len)) droppedAus++
+        }
         drainOutput(sink)
     }
 
@@ -95,9 +112,9 @@ class MediaCodecAacDecoder(
         au: ByteArray,
         off: Int,
         len: Int,
-    ) {
+    ): Boolean {
         val inIdx = codec.dequeueInputBuffer(INPUT_TIMEOUT_US)
-        if (inIdx < 0) return
+        if (inIdx < 0) return false
         // A dequeued index MUST be queued back on EVERY path, including the null-buffer and
         // too-large ones. Input buffers are a fixed pool of 4-8; leaking them makes
         // dequeueInputBuffer return TRY_AGAIN_LATER forever — silent dead audio with a full
@@ -113,6 +130,7 @@ class MediaCodecAacDecoder(
         } finally {
             codec.queueInputBuffer(inIdx, 0, size, System.nanoTime() / 1000, 0)
         }
+        return true
     }
 
     private fun drainOutput(sink: (ByteArray, Int, Int) -> Unit) {
@@ -120,10 +138,10 @@ class MediaCodecAacDecoder(
         while (outIdx >= 0) {
             val ob = codec.getOutputBuffer(outIdx)
             if (ob != null && info.size > 0) {
-                val pcm = ByteArray(info.size)
+                if (scratch.size < info.size) scratch = ByteArray(info.size)
                 ob.position(info.offset)
-                ob.get(pcm)
-                sink(pcm, 0, pcm.size)
+                ob.get(scratch, 0, info.size)
+                sink(scratch, 0, info.size)
             }
             codec.releaseOutputBuffer(outIdx, false)
             outIdx = codec.dequeueOutputBuffer(info, 0)
