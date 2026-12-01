@@ -255,9 +255,12 @@ box_name() {  # $1 = optional hci dev, used only as a late fallback source
   [ -n "$_sfx" ] || _sfx=$(cat /etc/serial_number 2>/dev/null | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f' | sed 's/.*\(....\)$/\1/')
   # Do NOT persist a placeholder: if every source failed we want the next call to try again
   # rather than freezing ccpa-0000 into flash forever.
-  [ -n "$_sfx" ] || { echo "ccpa-0000"; return 0; }
-  echo "ccpa-$_sfx" > "$IDENT_FILE" 2>/dev/null
-  echo "ccpa-$_sfx"
+  # BOX_NAME_PREFIX (baseline board.env; read, never sourced): "ccpa" unless the board names itself
+  _pfx=$(sed -n 's/^BOX_NAME_PREFIX=\([a-z0-9-]*\)$/\1/p' /etc/baseline/board.env 2>/dev/null | head -n 1)
+  _pfx=${_pfx:-ccpa}
+  [ -n "$_sfx" ] || { echo "$_pfx-0000"; return 0; }
+  echo "$_pfx-$_sfx" > "$IDENT_FILE" 2>/dev/null
+  echo "$_pfx-$_sfx"
 }
 
 # Name the controller. The owned bt_on.sh has always done this; the mapped path did not, which

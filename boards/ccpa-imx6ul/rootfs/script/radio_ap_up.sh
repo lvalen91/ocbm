@@ -324,8 +324,10 @@ if [ -z "$NAME" ]; then
   SUF=$(cat "/sys/class/net/$IF/address" 2>/dev/null | tr -d ':' | tr 'A-F' 'a-f' | sed 's/.*\(....\)$/\1/')
   case "$SUF" in ''|*[!0-9a-f]*) SUF="" ;; esac
   [ -n "$SUF" ] || SUF=$(cat /etc/serial_number 2>/dev/null | tr -cd '0-9a-fA-F' | tr 'A-F' 'a-f' | sed 's/.*\(....\)$/\1/')
-  if [ -n "$SUF" ]; then NAME="ccpa-$SUF"; echo "$NAME" > /etc/carplay_ident 2>/dev/null
-  else NAME="ccpa-0000"; fi
+  _pfx=$(sed -n 's/^BOX_NAME_PREFIX=\([a-z0-9-]*\)$/\1/p' /etc/baseline/board.env 2>/dev/null | head -n 1)
+  _pfx=${_pfx:-ccpa}
+  if [ -n "$SUF" ]; then NAME="$_pfx-$SUF"; echo "$NAME" > /etc/carplay_ident 2>/dev/null
+  else NAME="$_pfx-0000"; fi
 fi
 SUF=${NAME#ccpa-}
 # Rebuilt, not sed-substituted: the name can be an app-supplied SSID (RADIO_AP_SSID via the seam,

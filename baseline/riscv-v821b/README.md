@@ -5,7 +5,7 @@ Board directory of the shared baseline for the C2Air: `baseline/build.sh BOARD=r
 and numbers. Board reference, flash map, iteration history and decisions: `docs/boards/05_C2AIR_BASELINE.md`.
 Licences: `NOTICE.md` (C2Air section).
 
-Status: the C2Air runs this baseline with the complete OCBM set (Linux 7.2.15, kernel build id `8ce7cf86e833`, rootfs
+Status: the C2Air runs this baseline with the complete OCBM set (Linux 7.2.15, kernel build id `f8d638fe91ce`, rootfs
 `c2air-baseline nousb`; wireless CarPlay and wireless Android Auto tested). Shared parts live in `../common/`
 (recovery `initramfs/`: init, flash-rootfs, flash-lib.sh, reboot, usb-update; rootfs helpers: radio-lib.sh,
 udhcpc.sh, wifi-connect, wifi-scan, bt-scan).

@@ -12,12 +12,12 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
 **Boards.** `build.sh BOARD=<dir>`: `arm-imx6ul` (CCPA, the default; everything below unless marked) and
 `riscv-v821b` (C2Air, Allwinner V821B riscv32). Both share `common/` (recovery `initramfs/`, rootfs skeleton and
 helpers, `shared/`, recipes, the one kernel pin in `versions.env`, Linux 7.2.15) and the CCPA's MTD names and
-numbers. C2Air status (2026-11-30): runs this structure with the complete OCBM set (kernel build id `8ce7cf86e833`
+numbers. C2Air status (2026-11-30): runs this structure with the complete OCBM set (kernel build id `f8d638fe91ce`
 with the musb OUT fix `patches-ours/0016`, rootfs `c2air-baseline nousb`, no USB host port so `RECOVERY_USB=0`);
 wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/README.md`,
 `../docs/boards/05_C2AIR_BASELINE.md`.
 
-**Status (revisions 1-10).**
+**Status (revisions 1-12).**
 - **Revision 1 (commit `333b5a4`) ran on hardware.** Observed in-session, 2026-10-20: its kernel (`default`
   variant of that revision, no USB) was staged for the IW416 bench unit and flashed: `flashcp` rc=0
   ("Verifying 3328/3328"), `/dev/mtd2` sha256 = the staged image, env (`/dev/mtd1`) erased with
@@ -103,12 +103,24 @@ wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/R
 - **Revision 11 (2026-11-30, §7.0i): `/usr/sbin` links for the whole OCBM set.** Rootfs-only: one link per `bin` line
   of `baseline/common/shared/ocbm-set` (`ocbmd iap2d carplayd btd aa-bridge airplayd iap_role_switch` → `/opt/ocbm/bin`),
   where revisions 8-10 linked only `ocbmd btd carplayd`. Rootfs `98399428…5d00` (`20261130T1225Z`). **FLASHED and VERIFIED** on the IW416 unit and the RTL8822CS unit.
+- **Revision 12 (2026-12-01): Linux 7.2.15, the shared board structure.** Kernel + rootfs: the one kernel pin
+  (`common/versions.env`), modules rebuilt for 7.2.15, board-driven hostname and box name prefix. Rootfs
+  `e62c3a46…f3a7` (`20261201T0328Z`); kernel images per radio, staged per unit. **FLASHED and VERIFIED** on both
+  CCPAs: U-Boot converted the staged head on first boot, `uname` 7.2.15, OCBM gadget configured, `radio up both` gave
+  Wi-Fi and `hci0` (chip BD address), `radio down` powered the module off.
+  - IW416 unit: `ccpa-baseline-iw416.zimg` `f3b6a743…7c61`.
+  - RTL8822CS unit: `ccpa-baseline-rtl8822cs.zimg` `8a585563…1e23`. Its DT node carries the Bluetooth reset
+    GPIO1_IO01 as `enable-gpios`. Without the reset, `hci0` never appeared after a warm reboot
+    (`../docs/wireless/01_BT_AND_RADIO.md`).
+  - Re-staging a unit after its first revision-12 boot needs a fresh `mtd2` dump: U-Boot's conversion changes the
+    partition's first 192 KiB, and `flash-kernel` refuses an image staged from the older dump.
 - **Unit overlay rule.** The overlay recorded for the unit is the newest complete-set overlay with positive test
   results: Apple CarPlay and Android Auto, wired and wireless where the hardware allows. A newer image replaces it only
-  after it tests positive. 2026-11-30: the IW416 unit (`OCBM-8db8bb9d0561`) runs overlay `20261130T1216Z`
-  (`696b16aa…8ded`, content_id `732f1565fdee…`), the complete set (MANIFEST 22/22 OK, bundle state `ok`, supervisor
-  up) on rootfs revision 11. **Overlay of record**: wireless Apple CarPlay and wireless Android Auto tested positive
-  from the macOS host app (§7.0i). Wired was not tested.
+  after it tests positive. 2026-12-01: the IW416 unit (`OCBM-8db8bb9d0561`) and the RTL8822CS unit
+  (`OCBM-588218392321`) run overlay `20261201T0329Z 258055f` (`9cde70e3…b095`, armv7, the complete set; loaded,
+  bundle `ok`, caps `0x1ff`) on revision 12. **Overlay of record**: on both units, wireless Apple CarPlay and wireless
+  Android Auto tested positive from the macOS host app. Wired was not tested. Previous record:
+  `20261130T1216Z` (`696b16aa…8ded`) on rootfs revision 11 (§7.0i).
 - **Radios on hardware (2026-10-20, IW416 only)**: revision 2: `radio up` powered `reg_wlan`, found SDIO
   0x02df:0x9159, loaded `mwifiex_sdio` (`phy0`, `mlan0` admin-up) and `btnxpuart` (`hci0` UP); `radio down`
   returned to radios off (§7.4). Revision 3 (§7.5): the same with **0 `Unknown symbol` lines** (B10) and the

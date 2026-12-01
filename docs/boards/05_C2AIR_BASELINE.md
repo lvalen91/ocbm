@@ -368,15 +368,16 @@ added); PC16 key (added as gpio-keys-polled); stock LED GPIO/matrix nodes (line 
 | Item | Value |
 |---|---|
 | Structure | the CCPA baseline: recovery initramfs in the boot image, read-only squashfs rootfs, OCBM overlay region, `customer` persist archive, `bootstate`; built by `baseline/build.sh BOARD=riscv-v821b` (2.4) |
-| Kernel | Linux 7.2.15 (the one pin of every board, `baseline/common/versions.env`); build id 8ce7cf86e833 (`uname -v` `#c2air-8ce7cf86e833`); patches-ours 0001-0016 (0016: 2.8.7). boot.img payload 3,162,430 of 3,211,264 B, sha256 b5888b8b07a439db02cca0194f671699e277f8654b56731d473a7cbb8eff41d2 |
-| Rootfs | `c2air-baseline nousb linux-7.2.15 ... 20261130T1412Z`, squashfs 3,260,416 B, sha256 94598650bfe0af24d01020a78949e673ca1a304ad7929e54209e0c41ce20a5ab. Variant `nousb`: no USB host port, `RECOVERY_USB=0` |
+| Kernel | Linux 7.2.15 (the one pin of every board, `baseline/common/versions.env`); build id f8d638fe91ce (`uname -v` `#c2air-f8d638fe91ce`, from `258055f`); patches-ours 0001-0016 (0016: 2.8.7). boot.img payload 3,162,430 of 3,211,264 B, sha256 8ff9bf5cc6bda6adfe5b4760315ec6f9e3ca02ad3d576e83e8d74456335ec8b6 |
+| Rootfs | `c2air-baseline nousb linux-7.2.15 ... 20261201T0328Z`, squashfs 3,260,416 B, sha256 28299cfe88fca180d829ab53bef996b1c787597fbb424879f4f3ab427df745de; hostname `c2air-baseline`. Variant `nousb`: no USB host port, `RECOVERY_USB=0` |
 | OCBM | the complete set for `riscv32gc-unknown-linux-musl` (carplayd with default features: AAC-ELD mic uplink against the riscv32 libfdk-aac), packed by `tools/ocbm_overlay.sh --target riscv32` with the board glue `boards/c2air-v821b/overlay` (links to the CCPA's rc.ocbm, ocbmd-launch, hostapd.conf, udhcpd.conf). Loaded on the unit: bundle ok, MANIFEST 21/21 (no AuthV3 test signer) |
 | Radio | session_supervisor.sh and the radio seam drive the AIC8800 through the board `radio` command (backend=baseline); board facts `BT_HCI_BACKEND=native` and the AP HT capabilities from `iw phy` |
 | USB | OCBM identity 1f3a:ace2 (board.env; host apps key on it); caps 0x17f; host OUT writes unpaced (2.8.7) |
 | Unit serial | from the V821B SID through /dev/mem (board.env `OCBM_CHIPID_MEM=0x43006200`), hashed by `ocbm-identity` as on the CCPA |
 | SSH | build.sh's default `AUTHORIZED_KEYS` = `baseline/keys/ocbm-bench-dev.pub` (developers replace it, `baseline/keys/README.md`), baked into the rootfs and the recovery initramfs: a fresh unit admits it from the first boot |
-| Tests (macOS host app, 2026-11-30) | wireless CarPlay connected; wireless Android Auto (after 0016): TLS, first video frame ~0.3 s after, frames decoded with 0 drops. Wired: the C2Air has no open USB port for a phone |
-| Cosmetic leftovers (shared scripts) | hostname `ccpa-baseline`; an rcS line prints the CCPA USB ids; recovery banner wording; Wi-Fi SSID prefix `ccpa-` |
+| Overlay of record | `20261201T0329Z 258055f` (sha256 6d204b64c955f32b36aa7eeb0cd9b84a54beeec31596ceaaf8b6fdfa6a458c9c), bundle `ok`, MANIFEST 21/21 |
+| Tests (macOS host app, 2026-12-01) | wireless CarPlay and wireless Android Auto on the overlay of record (Android Auto works since 0016: TLS, first video frame ~0.3 s after, 0 drops). Wired: the C2Air has no open USB port for a phone |
+| Board names | board.env `BOARD_HOSTNAME=c2air-baseline`, `BOX_NAME_PREFIX=c2air` (Wi-Fi name), `OCBM_CHIPID_NOTE`, `FLASH_KERNEL_HELP`; usb-mode prints the board's OCBM ids |
 
 The hardware facts of section 1 and the driver work of 2.5-2.9 carry over unchanged unless marked. Measurements
 tagged with an iteration (iterN) were taken on the research images (4).
@@ -1225,7 +1226,7 @@ RAM = MemTotal / MemFree / MemAvailable kB at the rescue shell, radios off; USB 
 | 20 | 8484a5dfa71c | C67 two-argument remount; harness runs the rescue BusyBox config | 2,775,214 (436,050) | 4,238,928 | boot.img only; root rw; recovery R1/R2 and watchdog checks PASS |
 | 21 | 8adb6d8d7557 | linux 7.2.10 -> 7.2.13 | 2,775,214 (436,050) | 4,248,792 | flashed as a pair 2026-10-28, all checks PASS |
 | 22 | 92434bfcd4fc (V1), 89d3875ce6c5 (V2) | optional USB controller DMA | | | V1: NCM never came up, unit restored to iter21; V2 not flashed |
-| baseline (2026-11-30) | 8ce7cf86e833 | CCPA baseline structure (6-MTD map, squashfs rootfs + OCBM overlay, shared recovery), linux 7.2.15, musb 0016; the complete OCBM set | 3,162,430 (48,834) | | OCBM overlay MANIFEST 21/21; wireless CarPlay and wireless Android Auto (macOS host app); echo 25-27 Mbit/s unpaced |
+| baseline (2026-11-30, clean rebuild 2026-12-01) | 8ce7cf86e833, f8d638fe91ce | CCPA baseline structure (6-MTD map, squashfs rootfs + OCBM overlay, shared recovery), linux 7.2.15, musb 0016; the complete OCBM set | 3,162,430 (48,834) | | OCBM overlay MANIFEST 21/21; wireless CarPlay and wireless Android Auto (macOS host app); echo 25-27 Mbit/s unpaced |
 
 Optional images (not run unless stated): iter12 usbpath-off 2f96eda926bb, pstore-cached 5a820d2b4408, notrace
 2fbcaf21e588 (payload 2,728,422, own rootfs), boottrace 73c367de4819, dma e0fd21b32683 (Image 4,906,228, DTB 8,769),

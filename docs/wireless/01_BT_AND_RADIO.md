@@ -152,6 +152,16 @@ The PHY advertised two VHT spatial streams. The Mac-hosted AP template
 used channel 36, 802.11n and WMM, with no VHT setting. These timings
 cover adapter startup only and do not measure the GM handoff.
 
+GPIO1_IO01 is the RTL8822CS Bluetooth reset (high = in reset). Powering the
+module off with reg_wlan does not reset the Bluetooth core. After a warm
+reboot that followed an H5 session, the chip did not answer the H5 sync
+(uart3 rx 0, no `hci0`). A 1 -> 0 pulse on the pin recovered it. Since
+2026-12-01, `radio-rtl8822cs.dtsi` passes the pin as `enable-gpios`
+(active low), so `hci_h5` resets the chip on every open. This was measured
+on the RTL8822CS unit, and Linux 7.2.15 brought up `hci0` after a warm
+reboot. The IW416 image does not have the node, and the IW416 reset pin is
+unverified.
+
 For `gm_ccpa`, keep the RTL8822CS WLAN driver available for Bluetooth
 bring-up and measure the path with the adapter SoftAP disabled. Profile
 the driver and HCI readiness waits after host config and check whether

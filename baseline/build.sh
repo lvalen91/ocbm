@@ -620,6 +620,7 @@ step_rootfs() {
     done
     x cp "$HERE/common/shared/mtd.sh" "$W/lib/baseline/mtd.sh"
     x cp "$HERE/$BOARD/board.env" "$HERE/common/usb-ids.conf" "$HERE/common/ncm.conf" "$W/etc/baseline/"
+    [ -n "${BOARD_HOSTNAME:-}" ] && xsh "echo '$BOARD_HOSTNAME' > '$W/etc/hostname'"
     x cp "$OUTV/release" "$W/etc/baseline-release"
     # Revision 8: the OCBM overlay's mount point and the stock layout's names into it (/script, /usr/sbin/<daemon>).
     # Only names: no OCBM program is in this image (ocbm-overlay, README §7.0e).
