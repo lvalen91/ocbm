@@ -19,3 +19,4 @@
 # Agent instruction files stay local, never published
 CLAUDE.md
 AGENTS.md
+.agents
