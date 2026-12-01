@@ -229,6 +229,7 @@ enum FieldInfo {
         // The effect statement is the mechanical `inertKeys` marker, not prose here; what stays is
         // the project decision, which no key list can carry.
         "enablesEnhancedSiri": "Publishes enhancedSiriInfo: hardware Siri-button support (basic Siri already listens via mic regardless). Not pursued.",
+        "hostMicEld": "Wireless: this Mac encodes the mic as AAC-ELD when the adapter offers it. Off: the adapter encodes. Applies on Save.",
         "enablesUIAppearance": "Lets the head unit drive CarPlay's look. Enabled in every Apple template.",
         "enablesMapAppearance": "Lets the head unit drive map appearance (mapAppearanceUpdate, changeMapZoomLevel); needed for the alt/cluster map stream.",
         "enablesCornerMasks": "Declares the display can be masked at the corners; the car streams per-corner opaque bitmaps at runtime (CarPlay's cutout).",

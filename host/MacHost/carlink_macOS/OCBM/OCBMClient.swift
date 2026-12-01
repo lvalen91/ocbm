@@ -431,11 +431,11 @@ final class OCBMClient: @unchecked Sendable {
         reportedMfiTestSignerUnavailable = false
         var p: [UInt8] = [OCBM.ctSubscribe]
         p.append(contentsOf: [UInt8](sessionConfig))
-        let hostEld = hostMicEldAvailable && supportsHostMicEld
-        if hostEld {
-            if p.last != 10 { p.append(10) }
-            p.append(contentsOf: "mic_host_eld: true\n".utf8)
-        }
+        let hostEld = hostMicEldAvailable && supportsHostMicEld && HostEldEncoder.userEnabled
+        // Always stated, never left out (owner rule 2026-11-30): true = this Mac encodes AAC-ELD,
+        // false = the box encodes the PCM uplink. The generated YAML never carries the key itself.
+        if p.count > 1 && p.last != 10 { p.append(10) }
+        p.append(contentsOf: "mic_host_eld: \(hostEld)\n".utf8)
         // The read queue can get a gate before the USB write returns.
         let change = micUplink.withLock { state -> MicGateChange? in
             guard state.connected else { return nil }

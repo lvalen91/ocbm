@@ -429,7 +429,8 @@ do {
     check(waitUntil(3.0) { ctrlCount(t, OCBM.ctHello) >= 1 }, "HELLO sent before test signer selection")
     t.inject(ctrlFrame([OCBM.ctHelloAck, 1, 0x80, 0, 0, 0, 0]))
     check(waitUntil(3.0) { ctrlCount(t, OCBM.ctSubscribe) == 1 }, "test signer availability allows SUBSCRIBE")
-    let cfg = Array("mfi_test_signer: true\n".utf8)
+    // The host-ELD line is always stated; no CAP_MIC_HOST_ELD in this ACK, so it is false.
+    let cfg = Array("mfi_test_signer: true\nmic_host_eld: false\n".utf8)
     check(t.writes.contains { $0.dropFirst(OCBM.hdrLen).elementsEqual([OCBM.ctSubscribe] + cfg) },
           "SUBSCRIBE carries the requested MFi path")
     c.disconnect()
@@ -1771,6 +1772,8 @@ do {
     }.map { String(decoding: $0.dropFirst(OCBM.hdrLen + 1), as: UTF8.self) }
     check(config?.split(separator: "\n").contains("mic_host_eld: true") == true,
           "SUBSCRIBE opts into host ELD when advertised")
+    check(config?.split(separator: "\n").filter { $0.hasPrefix("mic_host_eld:") }.count == 1,
+          "SUBSCRIBE states mic_host_eld exactly once")
     t.inject(ctrlFrame(gate))
     c.sendMicELD(Data([0x11, 0x22]), generation: generation)
     check(firstMicWrite.wait(timeout: .now() + 2) == .success, "first ELD AU sent")

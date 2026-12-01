@@ -599,7 +599,19 @@ Wired PCM and Android Auto HFP keep their existing formats.
   OCBM. To return to box-side encoding, remove the file, save, and reboot.
 - The `carplayd` in the CCPA's OCBM set must be built with `carplayd/mic-uplink-eld` (its default feature)
   for the FDK fallback.
-- A host that verifies an encoder opts in with the top-level `mic_host_eld: true` subscription setting.
+- **Required of every projection host (owner rule, 2026-11-30):** state the top-level `mic_host_eld`
+  setting in each `CT_SUBSCRIBE`, exactly once. Leaving it out is not allowed.
+  - `false`: the host sends PCM and the box encodes AAC-ELD with its own encoder.
+  - `true`: the host takes over encoding and must ship its own AAC-ELD encoder that produces exactly
+    16 kHz mono, 480 samples per access unit, ASC `f8 f0 30 00`. It may send `true` only after verifying
+    that encoder, and only on a box advertising `CAP_MIC_HOST_ELD`. Android's built-in encoder does not
+    qualify: it only makes 512-sample frames (ASC `f8 f0 20 00`, measured 2026-11-30). Rust hosts build the payload with
+  `ocbm_proto::subscribe_payload`; the macOS app writes it in `OCBMClient`, the Android app in
+  `OcbmClient.withMicHostEldOff`. `gm_ccpa` is exempt: it uses the adapter only for Bluetooth pairing,
+  and its CarPlay session and mic never pass through the adapter.
+- Tested: the macOS app with its "Encode mic on this Mac" setting off (`mic_host_eld: false`), C2Air
+  encoding, Siri answered (2026-11-30). The Android app in the AAOS emulator sending
+  `mic_host_eld: false`, C2Air encoding, Siri answered (2026-11-30).
 
 **Negotiation.** The box selects host encoding for negotiated wireless type-100 AAC-ELD at 16 kHz mono
 and requests 480 samples per access unit. The Mac probes hardware, then software, for that exact

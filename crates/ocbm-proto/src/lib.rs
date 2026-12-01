@@ -153,6 +153,30 @@ pub const HOST_ELD_CHANNELS: u8 = 1;
 pub const HOST_ELD_FRAME_SAMPLES: u16 = 480;
 pub const HOST_ELD_MAX_AU: usize = 1024;
 
+/// Top-level CT_SUBSCRIBE config key for the host-encoded mic. EVERY host states it explicitly:
+/// `mic_host_eld: true` (the host encodes AAC-ELD, wireless CarPlay only) or `mic_host_eld: false`
+/// (the box encodes the host's PCM). Owner rule 2026-11-30: leaving it out is not allowed.
+pub const MIC_HOST_ELD_KEY: &str = "mic_host_eld";
+
+/// Build a CT_SUBSCRIBE payload: the verb, `config` verbatim, then `mic_host_eld: <on>` unless the
+/// config already carries a top-level line for that key (the box accepts exactly one).
+pub fn subscribe_payload(config: &[u8], mic_host_eld: bool) -> Vec<u8> {
+    let mut out = Vec::with_capacity(config.len() + 24);
+    out.push(CT_SUBSCRIBE);
+    out.extend_from_slice(config);
+    let has_key = config.split(|&b| b == b'\n').any(|line| {
+        line.strip_prefix(MIC_HOST_ELD_KEY.as_bytes())
+            .is_some_and(|rest| rest.first() == Some(&b':'))
+    });
+    if !has_key {
+        if !config.is_empty() && config.last() != Some(&b'\n') {
+            out.push(b'\n');
+        }
+        out.extend_from_slice(if mic_host_eld { b"mic_host_eld: true\n" } else { b"mic_host_eld: false\n" });
+    }
+    out
+}
+
 /// Validate one codec-5 CH_MIC body and return its raw AAC-ELD access unit.
 pub fn host_eld_access_unit(payload: &[u8], generation: u32) -> Option<&[u8]> {
     let (tag, au) = payload.split_first_chunk::<4>()?;
@@ -1215,6 +1239,19 @@ pub mod seam;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn subscribe_payload_always_states_mic_host_eld_once() {
+        assert_eq!(subscribe_payload(b"", false), b"\x10mic_host_eld: false\n");
+        assert_eq!(subscribe_payload(b"a: 1", true), b"\x10a: 1\nmic_host_eld: true\n");
+        assert_eq!(subscribe_payload(b"a: 1\nmic_host_eld: true\n", false), b"\x10a: 1\nmic_host_eld: true\n");
+        // A nested key is not the top-level one, so the top-level line is still added.
+        assert_eq!(
+            subscribe_payload(b"custom: |\n  mic_host_eld: true\n", false),
+            b"\x10custom: |\n  mic_host_eld: true\nmic_host_eld: false\n"
+        );
+        assert_eq!(CT_SUBSCRIBE, 0x10);
+    }
 
     #[test]
     fn hello_ack_bundle_tail_layout_is_pinned_and_a_short_ack_has_none() {

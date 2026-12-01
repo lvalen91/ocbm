@@ -13,6 +13,13 @@ final class HostEldEncoder: @unchecked Sendable {
     private static let components = encoderComponents()
 
     static let availableBackend: String? = HostEldEncoder()?.backend
+
+    /// Settings ▸ Vehicle ▸ Audio "Encode mic on this Mac". Off: never request host encoding, so the
+    /// adapter encodes the PCM uplink itself. Written by Settings Save; read at each SUBSCRIBE (Save re-subscribes).
+    static let enabledDefaultsKey = "hostMicEldEnabled"
+    static var userEnabled: Bool {
+        UserDefaults.standard.object(forKey: enabledDefaultsKey) as? Bool ?? true
+    }
     private let converter: AudioConverterRef
     private let inputBuffer: UnsafeMutableRawPointer
     let backend: String

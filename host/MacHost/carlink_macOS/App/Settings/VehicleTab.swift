@@ -1878,6 +1878,11 @@ private struct AudioSection: View {
                     InfoToggle(title: "Main buffered audio (media)", key: "enablesMainBufferedAudio", isOn: $model.enablesMainBufferedAudio)
                     InfoToggle(title: "Enhanced Siri", key: "enablesEnhancedSiri", isOn: $model.enablesEnhancedSiri)
                 }
+                // App-side preference, not a pushed config key: whether this Mac asks to encode the
+                // wireless mic uplink (AAC-ELD) itself. Off = the adapter encodes the PCM it receives.
+                GateReveal(feature: .audioProfile, projection: .carPlay, isOn: true, caption: "mic encoding") {
+                    InfoToggle(title: "Encode mic on this Mac", key: "hostMicEld", isOn: $model.hostMicEld)
+                }
             }
         }
     }

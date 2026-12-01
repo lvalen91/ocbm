@@ -428,8 +428,7 @@ fn recv_mfi(link: &mut Link, out: &mut [u8], op: &str, timeout: Duration) -> Opt
 
 fn mode_mfi(link: &mut Link, test_signer: bool) -> bool {
     if test_signer {
-        let mut sub = vec![p::CT_SUBSCRIBE];
-        sub.extend_from_slice(b"mfi_test_signer: true\nwireless: false\n");
+        let sub = p::subscribe_payload(b"mfi_test_signer: true\nwireless: false\n", false);
         link.send(p::CH_CTRL, p::F_SOM | p::F_EOM, &sub);
     }
     let result = (|| {
@@ -879,18 +878,21 @@ fn mode_bridge(link: &mut Link, iface: &str, secs: u64) {
 /// on exit. Killing this process instead (no STOP) simulates a host crash → the box's heartbeat watchdog
 /// declares the host gone after the grace. Drives the box's presence state machine end to end.
 fn mode_session(link: &mut Link, secs: u64, cfg_path: Option<&str>) {
-    let mut sub = vec![p::CT_SUBSCRIBE];
-    match cfg_path.and_then(|p| std::fs::read(p).ok()) {
+    let cfg = match cfg_path.and_then(|p| std::fs::read(p).ok()) {
         Some(bytes) => {
             eprintln!(
                 "[session] SUBSCRIBE with {} B config from {}",
                 bytes.len(),
                 cfg_path.unwrap()
             );
-            sub.extend_from_slice(&bytes);
+            bytes
         }
-        None => eprintln!("[session] SUBSCRIBE (no config)"),
-    }
+        None => {
+            eprintln!("[session] SUBSCRIBE (no config)");
+            Vec::new()
+        }
+    };
+    let sub = p::subscribe_payload(&cfg, false);
     link.send(p::CH_CTRL, p::F_SOM | p::F_EOM, &sub);
     let mut out = vec![0u8; p::MAX_PAYLOAD];
     let deadline = if secs > 0 {
@@ -1000,11 +1002,12 @@ fn mode_avdec(link: &mut Link, secs: u64, cfg_path: Option<&str>, rtt: bool) {
     eprintln!("[avdec] full host receiver — SUBSCRIBE + heartbeat + decrypt box A/V, then STOP");
     // Act as the live host receiver: SUBSCRIBE (arms the box session via the supervisor), HEARTBEAT to
     // stay present, drain + decrypt CH_VIDEO/CH_MEDIA_AUDIO, then STOP. One USB claim does the whole loop.
-    let mut sub = vec![p::CT_SUBSCRIBE];
-    if let Some(bytes) = cfg_path.and_then(|pp| std::fs::read(pp).ok()) {
-        eprintln!("[avdec] SUBSCRIBE with {} B config", bytes.len());
-        sub.extend_from_slice(&bytes);
+    let cfg = cfg_path.and_then(|pp| std::fs::read(pp).ok()).unwrap_or_default();
+    if !cfg.is_empty() {
+        eprintln!("[avdec] SUBSCRIBE with {} B config", cfg.len());
     }
+    // This CLI never encodes mic audio: it always tells the box to encode (mic_host_eld: false).
+    let sub = p::subscribe_payload(&cfg, false);
     link.send(p::CH_CTRL, p::F_SOM | p::F_EOM, &sub);
     let mut next_hb = Instant::now() + Duration::from_secs(1);
     let mut out = vec![0u8; p::MAX_PAYLOAD];
@@ -1392,8 +1395,7 @@ fn mode_setup_relay(link: &mut Link, secs: u64, cfg_path: Option<&str>, author: 
         eprintln!("[relay] --mute-once armed: the FIRST RS_REQ will be dropped (author/send nothing) to exercise the box's timeout → sticky-local fallback");
     }
     let mut muted = false;
-    let mut sub = vec![p::CT_SUBSCRIBE];
-    sub.extend_from_slice(&cfg);
+    let sub = p::subscribe_payload(&cfg, false);
     link.send(p::CH_CTRL, p::F_SOM | p::F_EOM, &sub);
 
     let mut out = vec![0u8; p::MAX_PAYLOAD];

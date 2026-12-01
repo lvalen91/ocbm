@@ -125,6 +125,9 @@ iPhone → box (airplayd fwd-enc) → OCBM CH_VIDEO/CH_ALT_VIDEO/CH_MEDIA_AUDIO/
 
 - **Request:** on an adapter advertising `CAP_MIC_HOST_ELD`, a Mac with a compatible AudioToolbox
   encoder adds `mic_host_eld: true` to `CT_SUBSCRIBE`.
+- **Toggle:** Settings ▸ Vehicle ▸ Audio ▸ "Encode mic on this Mac" (default on, `hostMicEldEnabled`).
+  Off: the app never requests the mode and the adapter encodes the PCM uplink. Committed with Save like
+  the other settings; Save re-subscribes, so it applies to the connected adapter.
 - **Encoder selection:** hardware encoders first, then Apple software. The app validates the exact
   iPhone-compatible configuration (16 kHz mono, 480 samples per frame, 48 kb/s, ASC `f8f03000`) before
   requesting the mode.

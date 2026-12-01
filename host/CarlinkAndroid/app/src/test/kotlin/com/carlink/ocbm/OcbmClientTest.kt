@@ -116,7 +116,7 @@ class OcbmClientTest {
     }
 
     @Test
-    fun `the subscribe payload is the verb followed by the config verbatim`() {
+    fun `the subscribe payload is the verb, the config verbatim, then the host-ELD opt-out`() {
         val t = FakeTransport()
         val c = newClient(t)
         t.deliver(Ocbm.CH_CTRL, helloAck())
@@ -131,7 +131,21 @@ class OcbmClientTest {
             if (p.isNotEmpty() && p[0] == Ocbm.CT_SUBSCRIBE) payload = p
         }
         assertNotNull("a CT_SUBSCRIBE must reach the wire", payload)
-        assertArrayEquals(byteArrayOf(Ocbm.CT_SUBSCRIBE) + cfg, payload)
+        assertArrayEquals(byteArrayOf(Ocbm.CT_SUBSCRIBE) + cfg + "mic_host_eld: false\n".toByteArray(), payload)
+    }
+
+    @Test
+    fun `the host-ELD opt-out is appended once and never duplicated`() {
+        fun s(b: ByteArray) = b.toString(Charsets.UTF_8)
+        assertEquals("mic_host_eld: false\n", s(OcbmClient.withMicHostEldOff(ByteArray(0))))
+        assertEquals("a: 1\nmic_host_eld: false\n", s(OcbmClient.withMicHostEldOff("a: 1".toByteArray())))
+        val already = "a: 1\nmic_host_eld: false\n".toByteArray()
+        assertArrayEquals(already, OcbmClient.withMicHostEldOff(already))
+        // A nested key is not the top-level opt-in, so the top-level opt-out is still added.
+        assertEquals(
+            "custom: |\n  mic_host_eld: true\nmic_host_eld: false\n",
+            s(OcbmClient.withMicHostEldOff("custom: |\n  mic_host_eld: true\n".toByteArray())),
+        )
     }
 
     // ---- uplink byte layouts ---------------------------------------------------------------------

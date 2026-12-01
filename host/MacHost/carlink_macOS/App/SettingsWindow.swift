@@ -362,6 +362,9 @@ final class VehicleConfigModel: ObservableObject {
     // the env var still overrides on the bench) and whether calls ride the projection link.
     @Published var voiceRateHz: Int { didSet { markDirty() } }
     @Published var telephonyOverProjection: Bool { didSet { markDirty() } }
+    // App-side, not a pushed YAML key: ask to encode the wireless mic (AAC-ELD) on this Mac when the
+    // adapter offers it. Persisted under `HostEldEncoder.enabledDefaultsKey`, read at each SUBSCRIBE.
+    @Published var hostMicEld: Bool { didSet { markDirty() } }
     // Data feeds, individually (AA service descriptors, replacing `AA_METADATA`). CarPlay's own
     // `metadataTier` picker below governs its declaration and is untouched.
     @Published var metadataNowPlaying: Bool { didSet { markDirty() } }
@@ -568,6 +571,7 @@ final class VehicleConfigModel: ObservableObject {
         restrictConfiguration = b("restrictConfiguration", false)
         voiceRateHz = i("voiceRateHz", 48000)
         telephonyOverProjection = b("telephonyOverProjection", false)
+        hostMicEld = ud.object(forKey: HostEldEncoder.enabledDefaultsKey) as? Bool ?? true
         metadataNowPlaying = b("metadataNowPlaying", true); metadataNavigation = b("metadataNavigation", true)
         metadataTelephony = b("metadataTelephony", true)
         aaFitPanelWithMargins = b("aaFitPanelWithMargins", true)
@@ -700,6 +704,7 @@ final class VehicleConfigModel: ObservableObject {
         d.set(restrictConfiguration, forKey: s + "restrictConfiguration")
         d.set(voiceRateHz, forKey: s + "voiceRateHz")
         d.set(telephonyOverProjection, forKey: s + "telephonyOverProjection")
+        d.set(hostMicEld, forKey: HostEldEncoder.enabledDefaultsKey)
         d.set(metadataNowPlaying, forKey: s + "metadataNowPlaying"); d.set(metadataNavigation, forKey: s + "metadataNavigation")
         d.set(metadataTelephony, forKey: s + "metadataTelephony")
         d.set(aaFitPanelWithMargins, forKey: s + "aaFitPanelWithMargins")
@@ -1431,7 +1436,7 @@ final class VehicleConfigModel: ObservableObject {
         driverPosition = "left"; theme = "light"; dpi = 160; diagonalInches = 0
         hideClock = false; hideSignal = false; hideBattery = false
         restrictVideo = false; restrictVoiceInput = false; restrictConfiguration = false
-        voiceRateHz = 48000; telephonyOverProjection = false
+        voiceRateHz = 48000; telephonyOverProjection = false; hostMicEld = true
         metadataNowPlaying = true; metadataNavigation = true; metadataTelephony = true
         aaFitPanelWithMargins = true; aaPreferHEVC = false
         enablesUIAppearance = true; enablesMapAppearance = true; enablesCornerMasks = false

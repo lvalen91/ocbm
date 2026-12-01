@@ -956,24 +956,47 @@ class OcbmClient(
             log.w("subscribe before CT_HELLO_ACK — refusing")
             return false
         }
-        val pl = ByteArray(1 + config.size)
+        val wire = withMicHostEldOff(config)
+        val pl = ByteArray(1 + wire.size)
         pl[0] = Ocbm.CT_SUBSCRIBE
-        System.arraycopy(config, 0, pl, 1, config.size)
+        System.arraycopy(wire, 0, pl, 1, wire.size)
         if (!send(Ocbm.CH_CTRL, pl)) {
             log.e(">> CT_SUBSCRIBE write FAILED")
             return false
         }
         subscribed = true
         armLanes()
-        log.i(">> CT_SUBSCRIBE (${config.size}B config) — this is the radio-wake edge")
-        if (config.isNotEmpty()) {
-            config
+        log.i(">> CT_SUBSCRIBE (${wire.size}B config, host AAC-ELD mic: false) — this is the radio-wake edge")
+        if (wire.isNotEmpty()) {
+            wire
                 .toString(Charsets.UTF_8)
                 .trim()
                 .lines()
                 .forEach { log.i("     | $it") }
         }
         return true
+    }
+
+    companion object {
+        private val MIC_HOST_ELD_LINE = Regex("(?m)^mic_host_eld:")
+
+        /**
+         * REQUIRED: every host must state `mic_host_eld` in each CT_SUBSCRIBE, `true` or `false`; leaving
+         * it out is not allowed (docs/ocbm/00_PROTOCOL.md, "Host-encoded wireless CarPlay microphone
+         * uplink"). `false` = the host sends PCM and the adapter encodes AAC-ELD. `true` = the host must
+         * ship its OWN AAC-ELD encoder (16 kHz mono, 480 samples per AU, ASC f8f03000).
+         *
+         * This app has no such encoder (Android's built-in AAC encoder only makes 512-sample ELD frames),
+         * so it always sends `false` and the adapter encodes. Appended at send time so the stored blob
+         * and every re-SUBSCRIBE stay identical. A blob that already carries the key is left alone: the
+         * box accepts exactly one top-level occurrence.
+         */
+        internal fun withMicHostEldOff(config: ByteArray): ByteArray {
+            val text = config.toString(Charsets.UTF_8)
+            if (MIC_HOST_ELD_LINE.containsMatchIn(text)) return config
+            val sep = if (text.isEmpty() || text.endsWith("\n")) "" else "\n"
+            return (text + sep + "mic_host_eld: false\n").toByteArray(Charsets.UTF_8)
+        }
     }
 
     /** Start the 1 Hz beat. If we are un-subscribed, the tick re-SUBSCRIBEs instead (it also stamps liveness). */
