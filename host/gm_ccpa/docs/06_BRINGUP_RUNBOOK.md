@@ -329,7 +329,9 @@ adb logcat -d -s NETPROBE
 Other `--es run` verbs (`MainActivity.handleRunExtra`): `full` (BT handoff + Wi-Fi endpoint, the real
 end-to-end sequence, §7.1), `carplay_rx` (Wi-Fi endpoint only), `carplay_ui`, `mdns_self`, `carplay_stop`,
 `ocbm_state`, `ocbm_disconnect`, `ocbm_forget`, `ocbm_stop`, `capture_status`, `capture_whole_os`,
-`capture_own`, `export_log`, `export_log_raw` (§8.2).
+`capture_own`, `export_log`, `export_log_raw` (§8.2), `telecom_ring`, `telecom_end` (a FAKE ringing call in Telecom;
+nothing reaches the iPhone). In Mode B `ocbm_link` and `full` refuse (no OCBM link) and `carplay_rx` starts only the
+receiver.
 
 A verb executes once per delivery. A launcher recreate (config change, process death restored from recents,
 task re-selected) re-delivers the intent but does NOT replay it; it auto-starts, and the retained intent
@@ -725,8 +727,10 @@ alias after GM's handler grants the uid; before the grant, `AdapterAttachReceive
 
 ### 8.1 One-time bench grant
 
-Default scope is whole-OS (`CapturePrefs`); without `READ_LOGS` it degrades to own-process (always works) and
-says so in the capture header. `READ_LOGS` is `signature|privileged|development`: declaring it is not enough,
+Now: whole-OS capture is compiled out (`CapturePrefs.WHOLE_OS_ENABLED = false`, §8.2), so capture is own-process
+and this grant changes nothing until the switch is turned back on. With the switch on, the default scope is
+whole-OS (`CapturePrefs`); without `READ_LOGS` it degrades to own-process (always works) and says so in the
+capture header. `READ_LOGS` is `signature|privileged|development`: declaring it is not enough,
 but adb can grant it (the app declares it so `pm grant` accepts it).
 
 ```bash
@@ -767,7 +771,8 @@ JNI core counts the per-second `iAP tunnel msg 0x5001/0x5201` and `POST /feedbac
 minute) unless `VERBOSE_STEADY_STATE` in `native/carplay-jni/src/lib.rs` is set true.
 
 The launcher carries only Export (**Adapter & logs ▸ Export logs**); scope and status are these verbs only.
-The same sheet holds Restart adapter Bluetooth, Reboot adapter, Forget pairing (each confirmed) and the full
+The same sheet holds Restart adapter Bluetooth, Reboot adapter, Forget pairing (each confirmed), the connection
+mode switch, the Mode B pairing items, the adapter AuthV3 test-signer checkbox and the full
 "Last message" (also logged as `ui: <STATE> — <detail>`). `MGMT_GET_INFO` runs on every link-up; `ocbm_state`
 reads the box state.
 

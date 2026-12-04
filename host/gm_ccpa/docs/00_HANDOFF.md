@@ -21,7 +21,7 @@ test signer on the adapter can replace the coprocessor as MFi source (README, "A
 proven only through emulator pairing. A second, experimental connection mode (`AppMode.BT_DIRECT`, picker-selectable)
 needs no CCPA: the app drives the radio's own Bluetooth and does MFi itself with a bundled native signer.
 It is device-proven to reach a full CarPlay session against a real iPhone; current limitations are tracked as
-`BTD-1` through `BTD-3` in `11`. Three-link diagram and the per-phase flow: `04` §1-§3, §1a for the two modes.
+`BTD-1` through `BTD-4` in `11`. Three-link diagram and the per-phase flow: `04` §1-§3, §1a for the two modes.
 Rust core via JNI over the in-tree `crates/vendor/*` (`04` §6).
 
 ## 2. Code state
@@ -30,13 +30,16 @@ Rust core via JNI over the in-tree `crates/vendor/*` (`04` §6).
   (2026-10-08). The 2026-10-08 remediation (Phases 1-7) is committed as `b392393`..`6c95684`, with the ledger
   evidence in `f5c7d87`.
 - `e584415` is the 2026-10-20 WIP snapshot of in-flight work from other sessions (committed unreviewed at the
-  owner's request). Later gm_ccpa commits include `dc1ccdf` (steering-wheel Voice button -> Siri).
+  owner's request). Later gm_ccpa commits include `dc1ccdf` (steering-wheel Voice button -> Siri), `b2b864e`
+  (Mode B, 2026-11-29), the 2026-12-03 Mode B series (pairing controls, reconnect, radio keys answer CarPlay calls), `311249e` (Mode B link
+  lifecycle, call-state races, log redaction) and `d1f6e62` (dead code and write-only fields removed).
 - `netprobe_app/` was flattened into the gm_ccpa root (`app/`, `build.gradle`, `settings.gradle`,
   `gradle.properties`) in `ececcca` (2026-11-12).
 - `crates/` and `box/` Rust is static (owner rule, `11` header): the app adapts to it, never the reverse.
-- Tier-0 gate: `bash tools/test.sh` (tree-artifact guard, cargo tests, JNI cross-build, 50 JVM test classes
+- Tier-0 gate: `bash tools/test.sh` (tree-artifact guard, cargo tests, JNI cross-build, 51 JVM test classes
   from `tools/jvm_tests.txt`, docs budget, proto check). Build: `tools/build_apk.sh`, compiled against
-  `android-32`. Both procedures: `06` §4.
+  `android-32`; it injects `versionCode` (repo commit count) and `versionName` (`4.0+<sha>[-dirty.<h8>]`, +`-bench`), the
+  manifest declares neither. Both procedures: `06` §4.
 
 ## 3. Radios
 
@@ -45,6 +48,11 @@ is not recorded here. Recent port/service changes meant to help diagnose the ope
 on the truck. Check the installed build (§5) before reading a result against this tree. The persistent USB grant and
 `READ_LOGS` are keyed to the app uid; after a fresh install treat them as absent until checked (`06` §4, §8.1; a plain
 `-r` keeps the USB grant but can drop `READ_LOGS`). A `-dirty` stamp means the APK does not match a committed tree.
+
+Bench radio state (2026-12-04): CarPlay-only. The radio's own HFP client is disabled by a radio calibration and its
+A2DP sink over ADB with `Settings.Global` `bluetooth_disabled_profiles` = 2048 (67584 disables both over ADB alone;
+`11` row BTD-1, `14` §9.1). The `ASSISTANT` and `DIALER` roles and the `carplay-call` account enable are adb grants
+(`06` §4); like the USB grant they are lost on a full uninstall.
 
 ## 4. Verified vs pending
 
@@ -55,7 +63,8 @@ iAP2 tunnel authenticated): `12`. Do not mark a ledger row device-verified from 
 Owner-reported working (2026-11-29, no capture reviewed): display while the vehicle moves, Siri and two-way calls
 through the mic, ringtone/alerts, CarPlay resize, media resume after FM, navigation over music, the current launcher
 UI, a fresh pairing after forgetting both sides, and hands-off connect when the persistent USB grant is applied
-correctly. Not working: the steering-wheel Voice button -> Siri (GM/Google answers; `11`, row OPEN-2).
+correctly. Not working then: the steering-wheel Voice button -> Siri (GM/Google answered). Now: short press
+verified on the bench radio with the `ASSISTANT` role held (2026-12-03, Mode B; `11` row OPEN-2).
 
 ## 5. Open items and next actions
 
@@ -71,7 +80,8 @@ Next actions, in order:
 Open ledger rows (detail in `11`): T2.2 (session ownership into the service), T5.1 (env config -> `nativeInit`),
 T0.1 (unpinned `crates/vendor`), N6 (CORE lock across the JNI upcall), HEVC reader/decoder split, M7 (deferred),
 B-F2 (partial), N14/N15 (Kotlin-path gaps against the reference), R6.6.27-29 (box-side credential
-rotation/scrub), BP-1..BP-4 (found 2026-10-08 evening), N25 (READ_LOGS cause), BTD-1/BTD-2 (Mode B).
+rotation/scrub), BP-1..BP-4 (found 2026-10-08 evening), N25 (READ_LOGS cause), BTD-1 (mitigated over ADB only) and BTD-4 (bench
+pending) for Mode B.
 
 Open test handoff, answered and shipped as Mode B (`AppMode.BT_DIRECT`): CarPlay discovery, iAP2 and MFi over the
 GM radio's own Bluetooth ([`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md)). The platform mechanics are
@@ -86,7 +96,8 @@ lines found.
 
 - Install only with `adb install --user 10 -g -r -i com.android.vending <apk>`, after `adb shell am get-current-user`
   prints `10`. A plain uninstall wipes `carplay_peers.bin`, the accessory seed and the saved hotspot details
-  (iPhone re-pairs; the uid changes, so the USB grant is re-run); `uninstall -k` keeps data.
+  (iPhone re-pairs; the uid changes, so the USB grant, the `ASSISTANT`/`DIALER` roles and the `carplay-call` account
+  enable are re-run, `06` §4); `uninstall -k` keeps data.
 - 30 s between any uninstall and reinstall.
 - Rolling back to an older artifact needs `adb uninstall -k android.car.usb.handler` first (`versionCode` is the
   commit count). The frozen golden build `netprobe-debug-v4.0.apk` (tag `baseline-2026-08-05-working`) is NOT in
@@ -163,7 +174,7 @@ lines found.
 docs/                  00 handoff · 01 findings · 04 system model (canonical) · 05 session flow
                        · 06 bring-up runbook · 11 hardening ledger · 12 observed flow · 13 audio routing
                        · 14 GM-radio Bluetooth open test
-app/                   Kotlin app: ocbm/ · pair/ · av/ · bt/ · assist/ · logging/ · CarPlayRx · MainActivity · SessionCore
+app/                   Kotlin app: ocbm/ · pair/ · av/ · bt/ · assist/ · telecom/ · logging/ · CarPlayRx · MainActivity · SessionCore
 native/carplay-jni/    Rust core, JNI over receiver/pairing/mfi crates
 apk/                   gitignored build output (symlink into $OCBM_CACHE made by hand; `build_apk.sh` only runs `mkdir -p apk`)
 tools/                 build_apk.sh (canonical) · test.sh (Tier-0) · adb_radio_probe.sh · deepprobe.sh · tri_capture.sh

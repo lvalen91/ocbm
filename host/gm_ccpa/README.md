@@ -61,9 +61,10 @@ below, which is reached over `CH_MFI` and applies to the default (OCBM) mode onl
 - CarPlay only. No Android Auto support, none planned. This limits the app only: the adapter it drives still carries
   the complete OCBM set, Android Auto parts included. An adapter with parts left out is an INCOMPLETE install and
   must not be distributed.
-- Unprivileged: installed to `/data/app`, debug-signed, no privileged permission. Adb-granted extras: `READ_LOGS`
-  (optional, widens log capture), the persistent USB grant, and the optional `ASSISTANT` role (steering-wheel Voice
-  key); see `docs/06_BRINGUP_RUNBOOK.md` §4, §8.1.
+- Unprivileged: installed to `/data/app`, debug-signed, no privileged permission. Adb-granted extras, all lost on a
+  full uninstall: the persistent USB grant, the optional `ASSISTANT` role (steering-wheel Voice key), the optional
+  `DIALER` role plus the `carplay-call` account enable (radio keys answer ringing CarPlay calls), and `READ_LOGS`
+  (no effect while whole-OS log capture is compiled out); see `docs/06_BRINGUP_RUNBOOK.md` §4, §8.1.
 - Does not carry media through the adapter and does not use a cable to the phone.
 
 ## Specification
@@ -82,8 +83,8 @@ Full sessions run on the truck against a real iPhone: OCBM claim, MFi relay, Blu
 pair-setup and pair-verify, `/auth-setup`, video, audio, touch, vehicle state (drive-restricted UI, day/night),
 CarPlay resize, now-playing metadata, real-time per-stream voice, per-install pairing key, auto-claim with the
 app closed. Daily use on the truck has an open failure: after the Wi-Fi handoff CarPlay can say it is starting and
-never stream ([`docs/12_OBSERVED_FLOW.md`](docs/12_OBSERVED_FLOW.md), "OPEN"). The steering-wheel Voice key does not
-reach Siri yet. The remaining bench checks are listed in
+never stream ([`docs/12_OBSERVED_FLOW.md`](docs/12_OBSERVED_FLOW.md), "OPEN"). With the `ASSISTANT` role held, a
+steering-wheel Voice tap opens Siri, or answers a ringing CarPlay call (bench radio). The remaining bench checks are listed in
 [`docs/00_HANDOFF.md`](docs/00_HANDOFF.md). Open and deferred work is the ledger in
 [`docs/11_HARDENING_PLAN.md`](docs/11_HARDENING_PLAN.md).
 

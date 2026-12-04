@@ -266,7 +266,9 @@ Phone-enforced timeouts: 10 s on every normal request, 1 s on teardown, 30 s tem
 
 **Split.** Phases A and B stay on the CCPA, unchanged. The app implements C through G in full. "Chip" below means
 the default hardware source; with the opt-in AuthV3 test signer (README, "Adapter MFi source") the adapter's signer
-serves these operations instead.
+serves these operations instead. In Mode B (`AppMode.BT_DIRECT`, no CCPA) the app itself runs Phases A and B on the
+radio's own Bluetooth (`bt/BtDirectController`, `bt/Iap2Driver`) and all six operations go to its bundled signer
+(`bt/AuthV3Signer`; `bt/AuthV3MfiRelay` for #3-#6), none over OCBM.
 
 **The MFi chip is called six times per session, four of them from the app over OCBM `CH_MFI`:**
 

@@ -309,7 +309,9 @@ MFi exchange), P4 (actual CarPlay session), P5 (Wi-Fi handoff with iOS's real Ai
 reconnecting a paired phone is practical.
 
 Also needed: the radio's Bluetooth address for iAP2 identification. Ordinary apps cannot read it, so expect manual
-entry.
+entry. Now (Mode B): no manual entry; `BtDirectController` uses `BluetoothAdapter.getAddress()` and, when that is
+unreadable (`02:00:00:…`), a locally-administered placeholder. Mode B reached Identified with a real iPhone (§8); which of the two it sent was
+not recorded.
 
 Networking is separate from Bluetooth. This app has received the phone's connection over the Silverado hotspot.
 OpenAutoLink reports that on its validated GM setup the head unit could not accept the phone's inbound projection

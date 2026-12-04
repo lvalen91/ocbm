@@ -68,7 +68,10 @@ it specifically, and any binary meeting the CLI contract can be swapped in with 
 
 Once an iAP2 link reaches Identified and the phone's `0x5702` request arrives, the driver replies with `0x5703`
 carrying the **same vehicle hotspot credentials the user already entered for Mode A** — Mode B asks for them
-with the identical prompt and storage (`HotspotPrefs`), not a separate flow. The iPhone then joins the
+with the identical prompt and storage (`HotspotPrefs`), not a separate flow. The driver reads them when the `0x5702`
+arrives (`Iap2Driver`'s `wifi` supplier, fed from `SessionCore`), so a saved change applies without a restart;
+Mode B never creates an OCBM probe (`applyHotspotFields`; the `ocbm_link` and `full` verbs refuse, `carplay_rx`
+skips the probe). The iPhone then joins the
 vehicle hotspot and the **unmodified `CarPlayRx` receiver and A/V pipeline run as in Mode A**; nothing
 downstream of the handoff differs between the two modes. The app hosts no SoftAP in either mode (future work,
 out of scope); the user enters the radio's existing hotspot credentials by hand in both.
@@ -79,10 +82,10 @@ pairing → MFi cert/sign → Wi-Fi handoff → CarPlay session) works with no C
 CarPlay phone address, exists to re-launch the app on a Bluetooth reconnect while it is closed. That address is the
 iPhone whose iAP2 link last reached Identified, kept in app-private prefs; the radio's bond list is GM/AAOS's and
 the app never adds or removes bonds. The sheet's "Forget paired iPhone" clears only the app's record (the
-radio's pairing stays; remove it in the vehicle's Bluetooth settings for a full reset). Known current
-limitations (BT/telephony audio-focus contention with the radio's native Bluetooth stack, the reconnect
-receiver's launch reliability, and why GM's own production MFi path is not reachable from this app) are tracked
-in [`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of
+radio's pairing stays; remove it in the vehicle's Bluetooth settings for a full reset). Known limitations (the
+radio's own HFP/A2DP sink taking calls and media, mitigated only over ADB with `bluetooth_disabled_profiles`;
+why GM's own production MFi path is not reachable from this app) and the reconnect work (bench-verified
+2026-12-03) are tracked in [`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of
 [`11_HARDENING_PLAN.md`](11_HARDENING_PLAN.md).
 
 ---
@@ -93,7 +96,7 @@ in [`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of
 |---|---|---|
 | **Head-unit app** (Kotlin shell + JNI'd Rust core) | OCBM link and session lifecycle; AirPlay/CarPlay receiver identity and protocol; RTSP/pair-verify/auth-setup; video + audio decode; touch/HID; UI; supplying the vehicle hotspot credentials | Touch the MFi chip (SELinux-blocked); read the SoftAP passphrase (privilege-blocked — the driver types it in) |
 | **CCPA adapter** (over USB/OCBM) | Its own Bluetooth radio: HCI bring-up, SSP pairing, SDP, RFCOMM, the iAP2 accessory handshake, accessory-initiated reconnect. The MFi coprocessor, served locally (BT-side iAP2 auth) and remotely to the app over `CH_MFI` | Raise its own SoftAP (`wifi_ap:false`, enforced by the box supervisor — see §3 Phase 0); carry video, audio, metadata, or input |
-| **Vehicle** | The 5 GHz SoftAP on `br0` the app already lives on; the GM Bluetooth stack, which is bypassed entirely because the CCPA uses its own radio | — |
+| **Vehicle** | The 5 GHz SoftAP on `br0` the app already lives on; the GM Bluetooth stack, which Mode A bypasses entirely because the CCPA uses its own radio (Mode B uses it, §1a) | — |
 
 The app runs **on the AP host**, so client isolation never applies to it — see
 [`01_FINDINGS.md`](01_FINDINGS.md) §2.
@@ -151,7 +154,7 @@ routes in §1 and the other triggers in §4e.
 
 The box's `CT_BOX_HEALTH` (`0x1A`) report carries per-subsystem readiness bits, including `BH_HCI_PRESENT`
 (bit 0), which the box sets from `HCIGETDEVINFO` on a raw HCI socket — the same ioctl `hciconfig` uses to
-print `UP RUNNING` (ioctl in `fn hci0_up`, set in `box_health_tick`, both in `box/ocbmd/src/main.rs`).
+print `UP RUNNING` (ioctl in `fn hci0_info`, set in `box_health_tick`, both in `box/ocbmd/src/main.rs`).
 This is the signal the app's lifecycle layer (§4b) uses to know the box's radios came up, not only
 that `ocbmd` answered.
 
@@ -526,9 +529,11 @@ verbs are **Set hotspot** (while credentials are missing), **Start**, **Restart 
 **Adapter & logs**. Restart session also clears the recovery ladder's cooldowns
 (`SessionSupervisor.onOperatorRestart`). The **Adapter & logs** sheet (`SheetItem`, `ADAPTER_SHEET_TITLE`)
 holds Restart adapter Bluetooth, Reboot adapter, Forget pairing (each confirmed, `confirmBodyFor`), Export
-logs, and the full "Last message". Saving changed hotspot details while the box is subscribed offers **Apply
+logs, "Switch connection mode (testing)", in Mode B "Pair a new iPhone" and (while one is remembered)
+"Forget paired iPhone", the "Use adapter AuthV3 test signer" checkbox, and the full "Last message". Saving changed hotspot details while the box is subscribed offers **Apply
 now (restarts the session)** / Later (OD-9A: the offer in `Ui.kt`, `credentialsApplyOffer` →
-`SessionCore.credentialsNeedResubscribe` and `MainActivity.onApplyCredentialsNow`). Driver wording is the
+`SessionCore.credentialsNeedResubscribe`; `LauncherUi.onApplyCredentialsNow`, wired in `MainActivity` to
+`SessionCore.requestRestart`). Driver wording is the
 OD-9B table, `LauncherModel.driverLine`. The launcher's metrics are applied from a
 `ViewTreeObserver.OnPreDrawListener`, not from a layout-change listener (no `requestLayout()` inside the
 layout pass). Layout and keyboard handling work on the unit (owner, 2026-11-29). Bench-pending: measuring the
@@ -601,8 +606,8 @@ once per 3 s while media flows, the first refusal an E, repeats at I (C-F1 varia
 resumes it (plan item B-MED-9). Resuming CarPlay media after FM works (owner,
 2026-11-29).
 
-**Voice-interaction assistant (wheel Voice key -> Siri; NOT WORKING: GM/Google answers the press, owner
-2026-11-29; `11` row OPEN-2).** The app declares a
+**Voice-interaction assistant (wheel Voice key -> Siri; short press bench-verified with the role held,
+2026-12-03, Mode B; on 2026-11-29 GM/Google answered, most likely without the role; `11` row OPEN-2).** The app declares a
 `VoiceInteractionService` + session service + a stub `RecognitionService` with no intent-filter, so it never
 joins the speech-recognizer list (manifest voice block, `res/xml/voice_interaction_service.xml`,
 `assist/Assistant.kt`). Inert until the app holds `android.app.role.ASSISTANT`, which is not requestable
@@ -612,10 +617,22 @@ GM's `GMCarInputService` routes a wheel Voice SHORT press to `AssistUtils.showSe
 `AssistantSession.onShow`. That queues `NativeCore.siriTap` on the `cp-event-tx` executor, which sends
 `requestSiri` siriAction 2 then 3 only once the CarPlay session has started (`NativeCore.siriTap`, the
 `requestSiri` path in `carplay-jni/src/lib.rs`; -1 = not started, nothing sent), then `hide()`/`finish()`.
-No call-state branching: iOS decides (`AssistOutcome`). Not delivered by this path: the hangup key (164
-reaches only AudioService, though it closes an open voice session) and the call key (5 may reach a focused
-activity, unmeasured). Procedure and bench checks: `06_BRINGUP_RUNBOOK.md` §4,
+One call-state branch: while the iPhone reports an incoming CarPlay call ringing (`assist/CarPlayCalls`), the
+tap sends the telephony Hook Switch instead (answers it; a further press within 3 s sends nothing); otherwise iOS
+decides (`AssistOutcome`). Not delivered by this path: the hangup key (164 reaches only AudioService, though it
+closes an open voice session) and the call key (bench: stock `CarInputService` handles it, never the app; the
+Telecom route below reaches it). Long press goes to GM. Procedure and bench checks: `06_BRINGUP_RUNBOOK.md` §4,
 "Steering-wheel Voice button → Siri".
+
+**Radio keys answer CarPlay calls (Telecom, `telecom/CarPlayTelecom.kt`).** While the iPhone reports an incoming
+call ringing, the app reports it on its managed call-provider account (`carplay-call`); GM's Voice tap and the
+stock Call key (tap or hold) answer it through Telecom, `onAnswer` presses the Hook Switch for the iPhone and
+ends the Telecom call at once (never ACTIVE, so the radio's audio never enters call mode). Every local end is
+`DisconnectCause.CANCELED` (no call log, no missed-call notification); a session end ends any ringing call.
+Needs two adb grants, both lost on a full uninstall: the account enable and `android.app.role.DIALER`, which
+makes Telecom bind the UI-less, ringer-silent `CarPlayInCallService` for every call (`DialActivity` is the
+role's DIAL component). Acceptable only because the radio is CarPlay-only with HFP disabled. Bench-verified
+2026-12-03; setup in `06_BRINGUP_RUNBOOK.md` §4.
 
 **Media card and launcher tile (v5.9 MED).** `NowPlayingMerge` treats now-playing as a delta stream: a
 title change does not blank artist/album/art. `CarPlayMediaBrowserService` is selectable while idle

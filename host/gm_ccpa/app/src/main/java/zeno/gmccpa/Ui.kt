@@ -456,7 +456,9 @@ class LauncherUi(private val act: Activity) {
 
     /**
      * The "Adapter & logs" sheet (plan v5.9 D004/C1): Restart adapter Bluetooth, Reboot adapter,
-     * Forget pairing, Export logs ([SheetItem], in that order), the full "Last message", and Close.
+     * Forget pairing, Export logs ([SheetItem], in that order); "Switch connection mode (testing)"; in Mode B "Pair a
+     * new iPhone" and, with one remembered, "Forget paired iPhone"; the adapter AuthV3 checkbox; the full
+     * "Last message"; and Close.
      * A pressed item dismisses the sheet and runs from the sheet's dismiss listener, so MainActivity's
      * confirmation (a second dialog) opens only after the sheet is gone.
      */

@@ -96,8 +96,9 @@ shapes the design.
 - `:7000` (AirPlay/RTSP) is held by `com.gm.domain.server.delayed:CarplayService` — a Java system service
   (uid.system), not the `com.gm.hmi.applecarplay` HMI APK and not native Cinemo. Disabling the CarPlay HMI
   apps does not free it (proven: disabled, `:7000` still listened).
-- `com.gm.domain.server.delayed` also holds REBOOT / SECURE_SETTINGS / OTA and manages GM's Bluetooth. It is not in
-  our data path: the CCPA uses its own BT radio and GM's stack is bypassed. GM's CarPlay service can be left running
+- `com.gm.domain.server.delayed` also holds REBOOT / SECURE_SETTINGS / OTA and manages GM's Bluetooth. In the default
+  mode (`AppMode.OCBM`) it is not in our data path: the CCPA uses its own BT radio and GM's stack is bypassed. Mode B
+  (`AppMode.BT_DIRECT`) uses the radio's own Bluetooth stack ([`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md)). GM's CarPlay service can be left running
   or disabled; both work with this app, and disabling it does not cost ADB access (owner, 2026-11-29).
 - A receiver does not need `:7000` freed: it advertises its own RTSP port in its own Bonjour SRV record and
   the iPhone dials whatever is advertised.

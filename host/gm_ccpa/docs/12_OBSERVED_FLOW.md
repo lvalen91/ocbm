@@ -2,7 +2,9 @@
 
 **Scope.** The end-to-end sequence of a working wireless CarPlay session as observed on project hardware,
 in order, with the expected log lines and the failure points marked. [`05_SESSION_FLOW.md`](05_SESSION_FLOW.md)
-is traced from `ocbm` source and is the authority on *protocol* ordering.
+is traced from `ocbm` source and is the authority on *protocol* ordering. This is the default mode (`AppMode.OCBM`, CCPA on USB);
+Mode B replaces Phases 0-3 with the app's own Bluetooth/iAP2 driver and signer ([`04_SYSTEM_MODEL.md`](04_SYSTEM_MODEL.md) §1a,
+[`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md)) and shares everything from Phase 4 on, except that its MFi never crosses OCBM.
 
 > **UPDATE THIS FILE IN PLACE.** When the flow changes, edit the affected phase — do not write a new
 > dated document. Raw per-session captures belong in `evidence/<date>/`, not in `docs/`. See
