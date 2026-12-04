@@ -2,7 +2,6 @@ package zeno.gmccpa.bt
 
 import java.io.File
 import java.io.IOException
-import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /**
@@ -12,39 +11,24 @@ import java.util.concurrent.TimeUnit
  *
  * The executable is the x86_64 Android PIE at `nativeLibraryDir/libauthv3_sign.so` — packaged under
  * `app/src/main/jniLibs/x86_64/` so the installer extracts it to a directory an `untrusted_app` may
- * execute (see [BtDirectController.signerBinary]). It carries the owner's own self-generated, NON-Apple
- * test certificate/key; it is expected to eventually fail Apple's real trust validation. This is a
- * TESTING signer only — never real Apple MFi cryptography.
+ * execute ([BtDirectController.signerBinary]). It carries the developer's own self-generated, non-Apple
+ * test certificate/key: a test/debug signer, not real Apple MFi cryptography.
  *
  * `cert` returns raw PKCS#7 certificate bytes; `sign` returns a 64-byte P-256 signature over the
  * phone's 32-byte challenge.
  *
- * [fingerprint] is the SHA-256 (64 hex) of the single challenge this signer is pinned to, or null for
- * the LIVE Bluetooth path where a real phone's challenge is unpredictable and no pre-known hash can be
- * configured. Mode B always uses the live path (null): the signer must sign whatever well-formed
- * 32-byte challenge the iPhone sends. Keep this behaviour — do not reintroduce a fixed-challenge gate.
+ * It signs whatever well-formed 32-byte challenge the iPhone sends (a real phone's challenge is
+ * unpredictable, so there is no fixed-challenge pin).
  */
-internal class AuthV3Signer(private val binary: File, fingerprint: String?) {
-
-    private val expectedHash: ByteArray? = fingerprint?.let {
-        require(it.matches(Regex("[0-9a-fA-F]{64}"))) { "authv3_sha256 must contain 64 hex digits" }
-        ByteArray(32) { i -> it.substring(2 * i, 2 * i + 2).toInt(16).toByte() }
-    }
+internal class AuthV3Signer(private val binary: File) {
 
     @Throws(IOException::class)
     fun certificate(): ByteArray = invoke(2048, "cert")
 
     @Throws(IOException::class)
     fun sign(challenge: ByteArray): ByteArray {
-        // Protocol-level guard, always enforced on both paths: an iAP2 AuthV3 digest is 32 bytes.
+        // Protocol-level guard: an iAP2 AuthV3 digest is 32 bytes.
         if (challenge.size != 32) throw IOException("Authv3 challenge must be exactly 32 bytes")
-        // Fixture-only pin: when a fingerprint was configured, assert the driver threaded the exact
-        // expected challenge through unmodified. The live path supplies no fingerprint and must sign
-        // whatever well-formed challenge a real phone sends.
-        expectedHash?.let { exp ->
-            val got = MessageDigest.getInstance("SHA-256").digest(challenge)
-            if (!MessageDigest.isEqual(exp, got)) throw IOException("challenge differs from the configured test")
-        }
         val signature = invoke(64, "sign", hex(challenge))
         if (signature.size != 64) throw IOException("expected a 64-byte Authv3 signature")
         return signature

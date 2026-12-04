@@ -356,23 +356,45 @@ repo), on the same physical Y175 bench unit (fingerprint in §2), with no real i
 | 2026-11-28 | n/a | P1 (marker + `…caff` listener kept open together) | Only `…caff` alone was exercised and passed its own sub-test; the marker-listener-plus-`…caff`-simultaneously condition from §5's P1 was not attempted | BENCH (partial) |
 | 2026-11-28 | n/a | P2 onward (real iPhone behaviour, MFi, CarPlay session, AirPlay handoff, reconnect) | Not attempted — no real iPhone was available to or used by the BENCH session | n/a |
 | 2026-11-29 | Mode B (`AppMode.BT_DIRECT`) in `gm_ccpa` itself, real iPhone, Y175 bench radio | P2-P5: iPhone paired over the radio's own Bluetooth, iAP2 link reached Identified via the app's bundled AuthV3 signer (MFi cert/sign), `0x5703` handed the iPhone the vehicle hotspot, and the existing `CarPlayRx` pipeline carried a full live CarPlay session (video, audio, touch) with a self-generated test credential | DEVICE (this app, not the external probe) |
+| 2026-12-03 | Mode B, real iPhone, Y175 bench radio | Session features and app pairing controls: audio, notifications, calls and navigation prompts work in a live session; with the radio's HFP to the iPhone disabled, calls no longer reach GM's in-call UI and route through CarPlay; iOS sends media playback to the radio's Bluetooth (A2DP sink; the radio's media source switches to Bluetooth), not CarPlay, until the iPhone's Bluetooth is off (§9.1); with `bluetooth_disabled_profiles` = 67584 (HFP client + A2DP sink off, calibration at stock) calls and media both route through CarPlay with the iPhone's Bluetooth on (§9.1); cold-start outbound iAP2 dial connected and the session came up (§9.2); "Pair a new iPhone" and "Forget paired iPhone" behave as designed | DEVICE (owner-confirmed + logcat) |
 
 ## 9. Current limitations (Mode B)
 
 Three limitations as of 2026-11-29, tracked as `BTD-1`..`BTD-3` in [`11_HARDENING_PLAN.md`](11_HARDENING_PLAN.md):
 
 1. **Native BT/telephony audio-focus contention.** In Mode B the phone bonds directly to the radio's Bluetooth
-   adapter (in Mode A only the CCPA is bonded to the phone), so AAOS's native Bluetooth/telephony backend can claim
-   HFP/A2DP audio routing for that device. This can pause/resume CarPlay media around Siri- or call-like
-   audio-focus events. CINEMO's authoritative behaviour (`docs/carplay/02_SESSION_LIFECYCLE.md` §3.1) on receiving
-   `disableBluetooth`: recognise and log it without tearing down the BT iAP2 link, and broadcast
-   `gm.carplay.intent.action.disableBT` to the platform's BT/telephony stack so it releases that routing claim.
-   Mode B does not yet send that broadcast.
-2. **Reconnect auto-launch, unconfirmed on hardware.** `BtReconnectReceiver` is a manifest-declared receiver,
-   matched to the one remembered CarPlay phone address, that starts `MainActivity` on `ACTION_ACL_CONNECTED`, so a
-   reconnecting phone finds the iAP2 listeners already open. Mode B answers nothing unless the app is running
-   before the phone's Bluetooth connects. Whether this start surfaces the app under Android's
-   background-activity-launch restrictions is not confirmed on this hardware.
+   adapter (in Mode A only the CCPA is bonded to the phone), so AAOS's native Bluetooth/telephony backend connects
+   HFP/A2DP/AVRCP/PBAP to it. BENCH (2026-12-03): with the iPhone's Bluetooth on, a call reached GM's own in-call UI
+   over HFP and the app's CarPlay telephony stream lost audio focus (48 frames played, 472 refused); with the
+   iPhone's Bluetooth turned off after the Wi-Fi handoff, the session stayed up over Wi-Fi and the next call played
+   through CarPlay cleanly (533 of 547 frames, focus granted). The iPhone sends `disableBluetooth` right after the
+   session starts. GM's CarPlay app answers it by broadcasting `gm.carplay.intent.action.disableBT` (receiver in
+   `com.gm.domain.server.delayed`, which sets the device's HFP-client and A2DP-sink policy to FORBIDDEN), but that
+   action is a protected broadcast: from this app it fails with `SecurityException: not allowed to send broadcast`.
+   No unprivileged route to release those profiles is known; the bench workaround is to turn the iPhone's
+   Bluetooth off once CarPlay is live. BENCH (2026-12-03, later): with the radio's HFP to the iPhone disabled,
+   calls skip GM's in-call UI and play through CarPlay, but media still does not: iOS picks the radio's Bluetooth
+   (A2DP sink) as the media output instead of CarPlay, the radio's media player switches its source to Bluetooth
+   and plays it there. Media goes through CarPlay only once the iPhone's Bluetooth is off.
+   BENCH (2026-12-03, resolved): with the calibration back at stock and the radio's Android setting
+   `bluetooth_disabled_profiles` = 67584 (HFP client `1<<16` + A2DP sink `1<<11`; set over ADB, then the radio's
+   Bluetooth restarted with `svc bluetooth disable`/`enable`, no reboot), the radio drops both profiles
+   (`dumpsys bluetooth_manager` lists only GATT, AVRCP controller, PBAP and MAP clients). With the iPhone's
+   Bluetooth left on, calls skip GM's in-call UI and play through CarPlay, and media plays through CarPlay with the
+   radio's player off its Bluetooth source. The setting is global (every phone on the radio loses calls and
+   Bluetooth audio through GM's own UI), persists across restarts, and is reverted with value 0 plus a Bluetooth
+   restart. It needs ADB (shell) access, so this app cannot apply it itself. Eight seconds into each Mode B session the app checks
+   whether the radio's HFP client or A2DP sink is connected and, if so, logs a warning (`[btaudio]`) and shows a
+   toast over the CarPlay screen.
+2. **Reconnect auto-launch.** `BtReconnectReceiver` (manifest receiver for `ACTION_ACL_CONNECTED`, matched to
+   the remembered CarPlay phone) brings the app forward whenever none of its screens is in front. BENCH
+   (2026-12-03): Android allowed the background start ("allowed because SYSTEM_ALERT_WINDOW permission is
+   granted"); with the app in the background the session went live about 6 s after the phone's Bluetooth link.
+   From a cold start the listeners open about 2 s after the link, after the phone has already tried iAP2, so
+   each fresh start with a bonded remembered phone dials the phone's own iAP2 service (`…cafe`) once if no
+   inbound link has arrived after 2 s. BENCH (2026-12-03): the outbound dial connected and the session went live
+   about 8 s after the phone's Bluetooth link. Since then the dial starts as soon as the listeners are open (no
+   2 s wait); if the phone connects in before the outbound link is Identified, the outbound one is closed.
 3. **GM's production MFi path is not reachable from this app.** A direct Binder call to
    `com.gm.carplay.service.BINDER` (`ICarPlayService.startAuth()`), which would let Mode B use GM's existing MFi
    path instead of the bundled signer, was investigated: the platform's service lookup for that binder returns

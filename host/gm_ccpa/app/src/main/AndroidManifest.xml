@@ -88,6 +88,10 @@
          still recovers what preceded it) — see BootReceiver's KDoc. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
 
+    <!-- zeno.gmccpa.telecom: left from the self-managed round (the shipped account is MANAGED and does
+         not need it); kept until a bench retest without it. Normal permission, no grant needed. -->
+    <uses-permission android:name="android.permission.MANAGE_OWN_CALLS"/>
+
     <!-- SYSTEM_ALERT_WINDOW (corrected 2026-10-08, plan v5.9 D6 R1): granted by `install -g` (its
          protection level includes `development`); the appop stays `default`, and default + granted IS
          effective. NEVER set the appop to ignore/deny — that overrides the grant. setting the appop to `allow` for
@@ -291,6 +295,45 @@
         <service
             android:name="zeno.gmccpa.assist.AssistantRecognitionService"
             android:exported="false" />
+
+        <!-- Managed call-provider ConnectionService (zeno.gmccpa.telecom.CarPlayTelecom).
+             BIND_TELECOM_CONNECTION_SERVICE is signature: only Telecom binds it. -->
+        <service
+            android:name="zeno.gmccpa.telecom.CarPlayConnectionService"
+            android:permission="android.permission.BIND_TELECOM_CONNECTION_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.telecom.ConnectionService" />
+            </intent-filter>
+        </service>
+
+        <!-- The two components android.app.role.DIALER requires (granted over adb; the radio is
+             CarPlay-only). IN_CALL_SERVICE_RINGING: Telecom's ringer stays silent. -->
+        <service
+            android:name="zeno.gmccpa.telecom.CarPlayInCallService"
+            android:permission="android.permission.BIND_INCALL_SERVICE"
+            android:exported="true">
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
+            <meta-data android:name="android.telecom.IN_CALL_SERVICE_RINGING" android:value="true" />
+            <intent-filter>
+                <action android:name="android.telecom.InCallService" />
+            </intent-filter>
+        </service>
+        <activity
+            android:name="zeno.gmccpa.telecom.DialActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:excludeFromRecents="true">
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.DIAL" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="tel" />
+            </intent-filter>
+        </activity>
 
         <!-- Declares the app to AAOS as a media app; see res/xml/automotive_app_desc.xml. -->
         <meta-data

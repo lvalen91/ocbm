@@ -34,7 +34,7 @@ the build was not recorded, so it does not change a row's Device-verified column
 | ID | What | State | Evidence | Device-verified |
 |---|---|---|---|---|
 | OPEN-1 | Daily use on the truck, frequent: BT pairs and the phone moves to Wi-Fi, the app says CarPlay is starting, nothing streams; several disconnects before it starts. Sometimes the phone is already on the hotspot | **OPEN**, cause unknown | `12` "OPEN"; owner-reported; no logs | n/a |
-| OPEN-2 | Wheel Voice button -> Siri: GM/Google answers. The app has no in-app role request (adb grant only, `06` §4); unknown whether the role was held when tried | **OPEN** | `assist/Assistant.kt`; owner-reported | No |
+| OPEN-2 | Wheel Voice button -> Siri. The app has no in-app role request (adb grant only, `06` §4) | **SHORT PRESS VERIFIED** with the role held: real wheel tap → app session → Siri on the iPhone. Long press goes to GM (`vrKeyEvent` → BT pairing popup); the Call key is stock `CarInputService` (dialer / redial), never the app | `assist/Assistant.kt`; `06` §4 | Yes (2026-12-03, Mode B) |
 | OPEN-3 | Box dead-man (audit 2.1): if `touch /script/ncm_only` fails, `ocbm_boot.sh` still removes `ocbm_trial` and reboots, which can leave the box with neither NCM nor a dead-man. Box-side (static code rule below) | **OPEN** | the first-boot dead-man block, `boards/ccpa-imx6ul/rootfs/script/ocbm_boot.sh` | No |
 
 Owner-reported working: in-motion display; Siri and two-way calls on the mic; ringtone/alerts; CarPlay resize; media
@@ -44,14 +44,16 @@ address the phone dialled has not been checked.
 
 ### Mode B (`AppMode.BT_DIRECT`, experimental, landed 2026-11-29)
 
-Device-proven: a full live CarPlay session (video, audio, touch) against a real iPhone, with no CCPA box:
+Device-proven: a full live CarPlay session (video, audio, touch; 2026-12-03 also notifications, calls, navigation
+prompts and media playback, with the radio's HFP/A2DP sink released per BTD-1) against a real iPhone, with no CCPA box:
 `04` §1a, `14` §8-§9.
 
 | ID | What | State | Evidence | Device-verified |
 |---|---|---|---|---|
-| BTD-1 | The phone bonds directly to the radio's own Bluetooth adapter in Mode B (unlike Mode A, where only the CCPA is bonded), so AAOS's native BT/telephony backend can claim HFP/A2DP routing for it and pause/resume CarPlay media around Siri- or call-like audio-focus events. The fix is for the accessory to broadcast `gm.carplay.intent.action.disableBT` at that stack on `disableBluetooth`, per CINEMO's own behaviour (`docs/carplay/02_SESSION_LIFECYCLE.md` §3.1: recognise and log, do not tear down the BT iAP2 link) | **OPEN** | `bt/Iap2Driver.kt` (no `disableBluetooth` handling yet); `docs/carplay/02_SESSION_LIFECYCLE.md` §3.1 | No |
-| BTD-2 | `BtReconnectReceiver` auto-launches `MainActivity` on `ACTION_ACL_CONNECTED` for the one remembered CarPlay phone, so a reconnecting iPhone finds Mode B's iAP2 listeners already open. Whether the launch surfaces the app under this platform's background-activity-launch restrictions is unconfirmed | **UNVERIFIED** | `BtReconnectReceiver.kt` (own kdoc: "UNVERIFIED on the GM unit") | No |
+| BTD-1 | The phone bonds directly to the radio's own Bluetooth adapter in Mode B, so AAOS's native BT/telephony backend connects HFP/A2DP to it, shows calls in GM's own in-call UI and takes call audio focus from the CarPlay telephony stream. GM's own release (`gm.carplay.intent.action.disableBT`) is a protected broadcast this app cannot send | **MITIGATED (bench, ADB)**: `settings put global bluetooth_disabled_profiles 67584` (HFP client + A2DP sink) plus a radio Bluetooth restart routes calls and media through CarPlay with the iPhone's Bluetooth on; global to every phone and not settable by this app. Without it: iPhone Bluetooth off once CarPlay is live | `docs/14_GM_BT_OPEN_TEST.md` §9.1 | Yes (2026-12-03) |
+| BTD-2 | `BtReconnectReceiver` brings the app forward on `ACTION_ACL_CONNECTED` for the remembered CarPlay phone when no app screen is in front; a fresh start with that phone bonded also dials the phone's iAP2 service once, for the cold-start race | **VERIFIED**: background reconnect (~6 s) and cold-start outbound dial (~8 s) both bring the session up | `BtReconnectReceiver.kt`, `bt/BtDirectController.kt` `dialOutOnce`; doc 14 §9.2 | Yes (2026-12-03) |
 | BTD-3 | Riding GM's own production MFi path via a direct Binder call to `com.gm.carplay.service.BINDER` (`ICarPlayService.startAuth()`), instead of the bundled signer, was investigated: the platform's service lookup for that binder returns null at this app's privilege level. Not reachable; the bundled AuthV3 signer is the only currently viable Mode B MFi path | **DEFERRED**, not viable at this privilege level | investigated 2026-11-29 (owner) | n/a |
+| BTD-4 | After a Mode B session ended the supervisor walked the adapter recovery ladder with no adapter and stalled on "no CarPlay adapter on USB"; a radio Bluetooth restart closed the iAP2 listeners while the controller still read running. Now the box rungs are skipped in Mode B and a used-up ladder waits in ARMED for the iPhone's Bluetooth reconnect (rediscover backoff on), and the controller closes/reopens its listeners with the radio's Bluetooth power, then dials the paired iPhone once | **LANDED**, bench pending | `SessionSupervisor.kt` `Actions.btDirect`, `bt/BtDirectController.kt`; `SessionSupervisorTest.modeB_*` | Host JVM only |
 
 ### App/session lifecycle (R1-R2, 2026-08-09 and 2026-08-27/28 work)
 

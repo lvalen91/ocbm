@@ -104,6 +104,12 @@ object NativeCore {
     fun mediaButton(index: Int): Boolean = available && nativeMediaButton(index)
 
     /**
+     * Tap a key on the telephony HID device (uid 5): 1 = Hook Switch (answer), 3 = Drop (end); see
+     * `nativeTelephonyKey` in carplay-jni for the full index list. Same blocking rules as [mediaButton].
+     */
+    fun telephonyKey(index: Int): Boolean = available && nativeTelephonyKey(index)
+
+    /**
      * Restrict ([limit] = true) or release the CarPlay UI for driving.
      *
      * BLOCKING on the same global event-channel mutex as [touch] and [mediaButton] — never call from
@@ -255,6 +261,7 @@ object NativeCore {
     private external fun nativeAvIdleMs(handle: Long): Long
     private external fun nativeTouch(phase: Int, nx: Float, ny: Float, w: Int, h: Int): Boolean
     private external fun nativeMediaButton(index: Int): Boolean
+    private external fun nativeTelephonyKey(index: Int): Boolean
     private external fun nativeSetLimitedUI(limit: Boolean): Boolean
     private external fun nativeSetNightMode(night: Boolean): Boolean
     private external fun nativeSiriTap(): Int

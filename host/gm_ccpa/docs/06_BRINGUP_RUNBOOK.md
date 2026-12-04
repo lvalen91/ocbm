@@ -188,10 +188,55 @@ Headless bench checks (B-D6-0 … B-D6-5): replug with the app closed, box reboo
 and missing credentials via the bench-only `finish_launcher` verb. Pass = `auto-claim (<origin>): CLAIM`
 followed by `claimed interface` (§8.3).
 
-### Steering-wheel Voice button → Siri (default assistant; NOT WORKING)
+### Steering-wheel Voice button → Siri (default assistant; short press WORKING)
 
-Status (owner, 2026-11-29): GM/Google answers the press. Unknown whether the role was held during that
-attempt; confirm `roleHeld=true` below before debugging further (`11` row OPEN-2).
+BENCH (2026-12-03, Mode B, Y175, HFP client + A2DP sink released): with the role granted, a real wheel Voice
+tap (CAN) reached the app: `GMCarInputService` "Receive Voice Assist Key Short Press … invoke AssistUtils" →
+`[vis] session onShow showFlags=0x23` → `requestSiri` 2,3 → the iPhone opened Siri (`audio(100)
+speechRecognition`). The 2026-11-29 failure was most likely the role not being held.
+
+- **Long press** never reaches the app: GM's `PhoneProjectionService.vrKeyEvent` takes it ("No paired phone,
+  forward long PTT to GMSetting") and opens GM's `BluetoothPairingPttParkMode` popup. "No paired phone" is GM's
+  HFP view of the phone, so with HFP released it is expected.
+- **Tap behaviour (owner, 2026-12-03):** while the iPhone reports an incoming CarPlay call ringing
+  (`0x4155` Status 2 + Direction 1, `assist/CarPlayCalls.kt`), the tap ANSWERS it with the telephony HID Hook
+  Switch (uid 5, advertised by `tools/info_plist_telephony.py`; `[vis] answer call`); otherwise it opens Siri.
+  Siri cannot move to the long press (GM takes it, below).
+- **Call key** (bench wheel has no separate Call bit; `cmd car_service inject-key 5`): stock `CarInputService`
+  handles it, never the app — tap: "call key, launch dialer intent" (GM dialer opens over CarPlay); hold: "call
+  key, dialing last call" through Telecom. No third-party route; answering a CarPlay call stays on screen/Siri.
+- **Telecom probe (2026-12-03, `telecom_ring` / `telecom_end` verbs, `telecom/CarPlayTelecom.kt`):** a FAKE
+  self-managed (VoIP-style, `MANAGE_OWN_CALLS`) incoming call rings in Telecom and both keys try to answer it —
+  Voice tap: `GMCarInputService` "isCallRinging: BT call is ringing" → accept; Call tap and hold: `CAR.INPUT`
+  "call key while ringing. Answer the call!" — but Telecom refuses every time: `REQUEST_ACCEPT, self-mgd accept
+  ignored from com.gm.car.input` / `com.android.car`. Only the owning app may answer a self-managed call, so this
+  route cannot answer CarPlay calls; it also steals the Voice tap from the assistant while ringing. No GM call
+  screen appeared.
+- **Shipped (2026-12-03, `telecom/CarPlayTelecom.kt`):** while the iPhone reports an incoming call ringing, the app
+  reports it to Telecom on the managed account; the Voice tap, Call tap or Call hold answers it there → `onAnswer`
+  presses the telephony Hook Switch for the iPhone and ends the Telecom call at once (it never goes ACTIVE, so the
+  radio's audio never enters call mode). An iPhone-side answer, decline or end ends it too. A Call tap with no call
+  ringing opens the app (`[tcom] dial:`) and brings the CarPlay screen forward. Without the two grants below the
+  Voice tap's own answer path (`assist/CarPlayCalls.kt`) remains. `[tcom]` logs never carry the number or name.
+- **Telecom probe round 2 (same day): WORKS.** A MANAGED call-provider account (`carplay-call`) plus the app as
+  `android.app.role.DIALER`: Telecom hands the call to the app's `CarPlayInCallService` (its ringer stays silent:
+  `IN_CALL_SERVICE_RINGING`), and the real Voice tap, the Call tap and the Call hold each answered it —
+  `CallsManager: answerCall` → `[tcom] >>> onAnswer`. No GM call screen. Setup over adb (lost on a full uninstall):
+
+```bash
+adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run telecom_ring   # registers the account
+adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run telecom_end
+adb shell telecom set-phone-account-enabled android.car.usb.handler/zeno.gmccpa.telecom.CarPlayConnectionService carplay-call 10
+adb shell cmd role add-role-holder --user 10 android.app.role.DIALER android.car.usb.handler
+# restore GM's dialer: adb shell cmd role add-role-holder --user 10 android.app.role.DIALER com.android.car.dialer
+```
+
+Consequences of the DIALER role (by design: the radio is CarPlay-only, HFP disabled): Telecom binds the app's
+UI-less, ringer-silent `CarPlayInCallService` for EVERY call, so a radio HFP call (if HFP ever connects) gets no
+GM call screen and no Telecom ringer. The app ends its Telecom calls with `DisconnectCause.CANCELED`, which keeps
+them out of the call log and the missed-call notification; a call that stops ringing before Telecom creates it,
+or a session that ends while one rings, ends it at once; for 3 s after an answer a further key press sends
+nothing (a second Hook Switch could hang the call up).
 
 Mechanism and design: `04_SYSTEM_MODEL.md` §4e.
 
@@ -209,7 +254,8 @@ Mechanism and design: `04_SYSTEM_MODEL.md` §4e.
 - The role is not requestable in-app (roles.xml `requestable=false`); set it from the shell:
 
 ```bash
-adb shell cmd role get-role-holders --user 10 android.app.role.ASSISTANT    # note it: the restore target
+adb shell dumpsys role | grep -A2 'name=android.app.role.ASSISTANT'          # note it: the restore target
+# (`cmd role get-role-holders` does not exist on this Android 12 build: "Unknown command")
 adb shell cmd role add-role-holder --user 10 android.app.role.ASSISTANT android.car.usb.handler
 # Firmware normally writes both settings on role grant (observed); check them:
 adb shell settings --user 10 get secure voice_interaction_service   # android.car.usb.handler/zeno.gmccpa.assist.AssistantService
@@ -714,6 +760,11 @@ adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run 
 adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run capture_own
 adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run export_log
 ```
+
+Whole-OS capture is compiled out (`CapturePrefs.WHOLE_OS_ENABLED = false`, 2026-12-03): capture is own-process
+whatever is stored, and `capture_whole_os` only saves the choice for a build with the switch back on. Likewise the
+JNI core counts the per-second `iAP tunnel msg 0x5001/0x5201` and `POST /feedback` lines (one `[quiet]` line a
+minute) unless `VERBOSE_STEADY_STATE` in `native/carplay-jni/src/lib.rs` is set true.
 
 The launcher carries only Export (**Adapter & logs ▸ Export logs**); scope and status are these verbs only.
 The same sheet holds Restart adapter Bluetooth, Reboot adapter, Forget pairing (each confirmed) and the full

@@ -116,6 +116,26 @@ class NowPlayingState {
                 // One exception (plan v5.7 U10, F159): routeGuidance's state is handed to the voice
                 // router as a route-active signal; nothing is shown. The hook only stamps volatiles.
                 val kind = json.optString("kind")
+                // Second exception (2026-12-03): call state feeds the radio keys' "answer a ringing CarPlay
+                // call" — the Voice tap's own check (assist/CarPlayCalls) and the Telecom bridge
+                // (telecom/CarPlayTelecom), which lets the stock Call key answer too. Nothing shown.
+                if (kind == "callState") {
+                    val uuid = json.optString("callUuid", "").ifEmpty { null }
+                    // Every 0x4155 field is optional: a call record without a status says nothing about
+                    // ringing, and one without a direction keeps the direction last seen for that call.
+                    if (!json.has("status")) {
+                        log.i("callState without a status — ignored")
+                        return
+                    }
+                    val status = json.optInt("status", -1)
+                    val direction = zeno.gmccpa.assist.CarPlayCalls.live.resolveDirection(
+                        uuid, if (json.has("direction")) json.optInt("direction", 0) else null)
+                    zeno.gmccpa.assist.CarPlayCalls.live.onCallState(status, direction, uuid)
+                    zeno.gmccpa.telecom.CarPlayTelecom.onCarPlayCallState(status, direction, uuid)
+                    log.i("callState status=$status direction=$direction " +
+                        "(ringing in: ${zeno.gmccpa.assist.CarPlayCalls.live.incomingRinging()})")
+                    return
+                }
                 if (kind == "routeGuidance") {
                     val st = if (json.has("routeGuidanceState")) json.optInt("routeGuidanceState", -1) else -1
                     runCatching { onRouteGuidance?.invoke(st) }

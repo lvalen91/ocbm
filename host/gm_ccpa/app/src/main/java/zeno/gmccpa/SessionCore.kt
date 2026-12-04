@@ -5,6 +5,8 @@ import android.content.Intent
 import android.hardware.usb.UsbManager
 import android.os.Handler
 import android.os.Looper
+import zeno.gmccpa.bt.BtDirectController
+import zeno.gmccpa.bt.Iap2Driver
 import zeno.gmccpa.logging.CapturePrefs
 import zeno.gmccpa.logging.LogCapture
 import zeno.gmccpa.logging.SessionSummary
@@ -248,6 +250,7 @@ class SessionCore internal constructor(private val app: Context) {
         sessionUp = true
         // The post re-checks on the scheduler that rx is still the current receiver.
         supervisor.onSessionUp { isCurrentReceiver(rx) }
+        if (ModePrefs.isBtDirect(app)) checkRadioBtAudioLater()
         if (!rekey.onPairVerified()) return
         setHint("")
         emit("accessory key: pair-verify succeeded under the new key (gen=$gen) — re-pair hint cleared")
@@ -368,11 +371,11 @@ class SessionCore internal constructor(private val app: Context) {
     @Volatile private var vehicle: zeno.gmccpa.av.VehicleStateWatcher? = null
 
     /**
-     * Mode B (experimental): the driver of the GM radio's OWN Bluetooth + MFi, or null in Mode A / when
+     * Mode B: the driver of the GM radio's OWN Bluetooth + MFi, or null in Mode A / when
      * Mode B is not started. Created and started by [autoStartBtDirect]; stopped by the Stop/Restart
      * paths. No OCBM / OcbmClient / CH_MFI is involved while this is active.
      */
-    @Volatile private var btDirect: zeno.gmccpa.bt.BtDirectController? = null
+    @Volatile private var btDirect: BtDirectController? = null
 
     /** Period of the `## STATUS` anchor while the receiver is up. See SessionTrace.Board. */
     private val BOARD_TICK_MS = 60_000L
@@ -426,6 +429,7 @@ class SessionCore internal constructor(private val app: Context) {
         // What the box was actually handed (the probe's copy), not the screen's field.
         override fun hotspotSsid(): String? = ocbmProbe?.wifiSsid
         override fun adapterState(): AdapterState = readAdapterState()
+        override fun btDirect(): Boolean = ModePrefs.isBtDirect(app)
         // The three-part predicate (2026-10-06): HELLO'd link, not subscribed, and NEVER subscribed.
         override fun boxLinkedUnsubscribed(): Boolean {
             val p = ocbmProbe ?: return false
@@ -519,10 +523,10 @@ class SessionCore internal constructor(private val app: Context) {
             // with a different source after an operator restart, even if its native pump is late.
             // Mode A always has a probe by here (every caller runs ocbm() first), so this reads the
             // existing probe's selection — behaviourally identical to the old `ocbm().boxAuthV3`. Mode B
-            // (experimental) has NO probe and must not create one, so it falls back to the saved pref.
+            // has NO probe and must not create one, so it falls back to the saved pref.
             val boxAuthV3 = SessionHolder.ocbmProbe?.boxAuthV3 ?: boxAuthV3Preferred()
             val currentMfiProbe = { SessionHolder.ocbmProbe?.takeIf { it.boxAuthV3 == boxAuthV3 } }
-            // Mode B (experimental): the receiver's MFi (auth-setup + iAP2 tunnel) comes from the
+            // Mode B: the receiver's MFi (auth-setup + iAP2 tunnel) comes from the
             // bundled AuthV3 signer instead of the CCPA. Chosen ONCE per receiver, like the box source
             // above, so a receiver never changes MFi identity mid-life. Null in Mode A, where both
             // lambdas below reduce to exactly the previous OCBM-probe expressions.
@@ -546,7 +550,7 @@ class SessionCore internal constructor(private val app: Context) {
                 mfiRelay = relay,
                 // Read through SessionHolder at call time, not captured: the probe is rebuilt on every
                 // Stop->Start and Restart, and the gate must see the CURRENT one.
-                // Mode B (experimental) has no probe; its "link up" is an iAP2 link that reached
+                // Mode B has no probe; its "link up" is an iAP2 link that reached
                 // Identified over the radio's own Bluetooth. `btDirect` is always null in Mode A, so
                 // there this is exactly the old probe check.
                 nudgeAllowed = { SessionHolder.ocbmProbe?.hasLink() == true || btDirect?.isLinked == true },
@@ -698,6 +702,10 @@ class SessionCore internal constructor(private val app: Context) {
         // Both vehicle levers are session-scoped, so drop the sent-state and let onSessionUp push fresh.
         vehicle?.onSessionDown()
         setPairingCode("")
+        // Call state is session-scoped too: a call ringing when the session dropped must not keep the
+        // radio keys answering (or Telecom ringing) after it.
+        zeno.gmccpa.assist.CarPlayCalls.live.reset()
+        zeno.gmccpa.telecom.CarPlayTelecom.onSessionDown()
     }
 
     /**
@@ -772,6 +780,12 @@ class SessionCore internal constructor(private val app: Context) {
      */
     fun applyHotspotFields(creds: Creds? = null) {
         val c = creds ?: currentCreds()
+        // Mode B has no OCBM probe and must not create one: the open Bluetooth links read [btWifi] when
+        // the iPhone asks for the hotspot (0x5702), so a save takes effect without a restart.
+        if (ModePrefs.isBtDirect(app)) {
+            if (c != null && !c.missing) btWifi = btWifiOf(c)
+            return
+        }
         ocbm().apply {
             if (c != null) {
                 wifiSsid = c.ssid
@@ -779,6 +793,11 @@ class SessionCore internal constructor(private val app: Context) {
             }
         }
     }
+
+    /** Mode B: the hotspot the iAP2 0x5703 handoff sends; written on the command executor, read on BT threads. */
+    @Volatile private var btWifi: Iap2Driver.WifiConfig? = null
+
+    private fun btWifiOf(c: Creds) = Iap2Driver.WifiConfig(c.ssid, c.pass, WIFI_SEC_WPA2_WPA3, null)
 
     /**
      * The attached view's credentials (refreshing [lastCreds]), else the last a view (or the
@@ -944,7 +963,7 @@ class SessionCore internal constructor(private val app: Context) {
      * Idempotent. Returns what the bring-up achieved, or null when a guard found nothing to do.
      */
     fun autoStart(manual: Boolean): OcbmProbe.LinkResult? {
-        // Mode B (experimental): a completely separate bring-up — the GM radio's own Bluetooth + MFi,
+        // Mode B: a completely separate bring-up — the GM radio's own Bluetooth + MFi,
         // no CCPA, no OCBM. The Mode A body below is left byte-for-byte unchanged and never runs here.
         if (ModePrefs.isBtDirect(app)) { autoStartBtDirect(manual); return null }
         // Never tear down a live CarPlay session to "start" one (runAll begins with stopLocked()).
@@ -1010,22 +1029,24 @@ class SessionCore internal constructor(private val app: Context) {
         }
     }
 
-    // ---- Mode B (experimental): app-driven GM-radio Bluetooth + MFi --------------------------------
+    // ---- Mode B: app-driven GM-radio Bluetooth + MFi --------------------------------------------
 
     /** WPA2/WPA3 personal — the `AccessoryWiFiSecurityType` the 0x5703 handoff declares (GM hotspot is WPA2). */
     private val WIFI_SEC_WPA2_WPA3 = 2
 
+    /** Compile-time switch for the BTD-1 toast/message ([checkRadioBtAudioLater]); the log line stays either way. */
+    private val RADIO_BT_AUDIO_HINT_ENABLED = true
+    private val RADIO_BT_AUDIO_CHECK_MS = 8_000L
+
     /**
      * Mode B start: stand up the EXISTING CarPlay receiver and drive the GM radio's own Bluetooth + MFi
-     * with [zeno.gmccpa.bt.BtDirectController], in place of the OCBM/CCPA path. No OcbmProbe,
+     * with [BtDirectController], in place of the OCBM/CCPA path. No OcbmProbe,
      * OcbmClient, CH_MFI or native MFi relay is created or opened here. From the 0x5703 handoff onward
      * the receiver, SoftAP join and A/V pipeline are identical to Mode A.
      *
-     * Known limitation (owner's judgement): the receiver's own MFi (AirPlay `/auth-setup` and the iAP2
-     * tunnel, doc 05 §10 chip calls 3-6) resolves to the OCBM probe in Mode A; in Mode B there is no
-     * probe, so that relay has no source. The btprobe proof this ports covered the Bluetooth-side MFi
-     * only (it reached the radio's "Enable Wireless CarPlay" prompt); the full post-handoff session over
-     * the app's own receiver is the untested P2+ frontier of doc 14.
+     * The receiver's own MFi (AirPlay `/auth-setup` and the iAP2 tunnel, doc 05 §10 chip calls 3-6)
+     * comes from the same AuthV3 signer ([zeno.gmccpa.bt.AuthV3MfiRelay]). Bench-proven end to end
+     * (doc 14 §8): pairing, MFi, handoff and a full session with audio, calls, navigation and media.
      */
     private fun autoStartBtDirect(manual: Boolean) {
         if (cpRx?.sessionLive == true) {
@@ -1037,21 +1058,29 @@ class SessionCore internal constructor(private val app: Context) {
         val creds = currentCreds()
         if (creds == null || creds.missing) { blockStartForCreds("start"); return }
         credsLatch.clear()
+        val startWifi = btWifiOf(creds).also { btWifi = it }
         setStatus(LinkState.SEARCHING, "Mode B (testing): starting the CarPlay receiver…")
         // The SAME receiver as Mode A: listening on :7011 and advertising before the handoff. Its MFi
         // relay has no OCBM probe to resolve to in this mode (nothing from the CH_MFI relay is used).
         if (cpRx == null) startCarPlayRx()
-        if (btDirect?.isRunning == true) {
-            setStatus(LinkState.WAITING, "Bluetooth already up — waiting for the iPhone")
-            if (manual) emit("Mode B: Bluetooth listeners already open; nothing to do")
-            return
+        btDirect?.takeIf { it.isRunning }?.let { old ->
+            val btOn = runCatching { BtDirectController.adapterOf(app)?.isEnabled == true }.getOrDefault(false)
+            if (old.isListening || !btOn) {
+                setStatus(LinkState.WAITING, "Bluetooth already up — waiting for the iPhone")
+                if (manual) emit("Mode B: Bluetooth listeners already open (or waiting for the radio's Bluetooth); nothing to do")
+                return
+            }
+            emit("Mode B: the listeners are down with the radio's Bluetooth on — restarting them")
+            old.stop()
+            btDirect = null
         }
-        val c = zeno.gmccpa.bt.BtDirectController(
+        val c = BtDirectController(
             app,
-            wifi = zeno.gmccpa.bt.Iap2Driver.WifiConfig(creds.ssid, creds.pass, WIFI_SEC_WPA2_WPA3, null),
+            wifi = { btWifi ?: startWifi },
             accessoryName = CarPlayRx.ACCESSORY_NAME,
             log = { emit(it) },
             onPhase = { onBtDirectPhase(it) },
+            dialTarget = { pairedCarPlayPhone() },
         )
         btDirect = c
         if (!c.permissionsGranted()) {
@@ -1059,36 +1088,145 @@ class SessionCore internal constructor(private val app: Context) {
             emit("Mode B: missing Bluetooth runtime permissions — grant them (the launcher requests them), then press Start")
             return
         }
-        // Discoverable on EVERY fresh bring-up, whichever entry reached it (Start button, first-launch
-        // dispatch, cold launch, media-card tap, credentials Save, Restart). Once per fresh start: the
-        // already-running and permission-missing returns above never get here. Through the attached
-        // launcher (an Activity, so the system dialog is a foreground start); headless, the
-        // controller's application-context NEW_TASK request is the best-effort fallback.
-        if (slot.current()?.requestBtDiscoverable() != true) c.requestDiscoverable(app)
-        c.start()
+        // Before any discoverable dialog: without the signer no iPhone can authenticate.
+        if (!c.signerPresent()) {
+            btDirect = null
+            setStatus(LinkState.FAILED, "Mode B: the AuthV3 signer is missing from this build — reinstall a build that bundles it", FailReason.OTHER)
+            emit("Mode B: AuthV3 signer missing — not starting")
+            return
+        }
+        // Discoverable only for a FIRST pairing: a bonded iPhone reconnects by paging the radio's known
+        // address, which needs connectable, not discoverable. So ask only when no CarPlay iPhone is
+        // remembered or the remembered one is no longer bonded (pairing cleared on the radio). Adding
+        // another iPhone, or troubleshooting, goes through the sheet's "Pair a new iPhone"
+        // ([requestBtPairing]).
+        val remembered = ModePrefs.carPlayPhone(app)
+        val forced = pairingRequested.getAndSet(false)
+        var dialPhone: String? = null
+        if (forced) {
+            emit("Mode B: Pair a new iPhone — requesting discoverable")
+            requestDiscoverable(c)
+        } else if (remembered != null && BtDirectController.isBonded(app, remembered)) {
+            emit("Mode B: CarPlay iPhone ${ModePrefs.shortAddr(remembered)} is paired — not requesting discoverable " +
+                "(waiting for it to reconnect; use \"${ModePickerText.PAIR_NEW_IPHONE_ITEM}\" to add another)")
+            dialPhone = remembered
+        } else {
+            emit("Mode B: " + (if (remembered == null) "no CarPlay iPhone paired yet"
+                else "remembered iPhone ${ModePrefs.shortAddr(remembered)} is no longer paired") + " — requesting discoverable")
+            requestDiscoverable(c)
+        }
+        when (c.start()) {
+            BtDirectController.StartResult.STARTED -> Unit
+            BtDirectController.StartResult.NO_SIGNER -> {
+                btDirect = null
+                setStatus(LinkState.FAILED, "Mode B: the AuthV3 signer is missing from this build — reinstall a build that bundles it", FailReason.OTHER)
+                return
+            }
+            BtDirectController.StartResult.LISTEN_FAILED -> {
+                btDirect = null
+                setStatus(LinkState.FAILED, "Mode B: the Bluetooth listeners could not open — press Start to retry", FailReason.OTHER)
+                return
+            }
+        }
+        // The paired iPhone may have connected before these listeners existed (cold launch from its
+        // reconnect, or the app opened after it connected); then it will not retry iAP2 by itself.
+        dialPhone?.let { c.dialOutOnce(it) }
         setStatus(LinkState.WAITING, "Mode B (testing): Bluetooth up — connect or enable CarPlay on the iPhone")
     }
 
-    private fun onBtDirectPhase(p: zeno.gmccpa.bt.BtDirectController.Phase) {
+    private fun onBtDirectPhase(p: BtDirectController.Phase) {
+        // A live session runs over Wi-Fi: Bluetooth comings and goings (the iPhone reconnecting iAP2, a
+        // radio Bluetooth restart) must not overwrite "CarPlay live". Logged by the controller anyway.
+        val live = sessionUp
         when (p) {
-            zeno.gmccpa.bt.BtDirectController.Phase.LISTENING ->
-                setStatus(LinkState.WAITING, "Mode B: waiting for the iPhone over Bluetooth")
-            zeno.gmccpa.bt.BtDirectController.Phase.INCOMING ->
-                setStatus(LinkState.PHONE_DETECTED, "Mode B: iPhone connected over Bluetooth — authenticating and handing off Wi-Fi")
+            BtDirectController.Phase.LISTENING ->
+                if (!live) setStatus(LinkState.WAITING, "Mode B: waiting for the iPhone over Bluetooth")
+            BtDirectController.Phase.BT_OFF ->
+                if (!live) setStatus(LinkState.WAITING, "Mode B: the radio's Bluetooth is off — waiting for it to come back")
+            BtDirectController.Phase.LISTEN_FAILED ->
+                if (!live) setStatus(LinkState.FAILED, "Mode B: the Bluetooth listeners could not reopen — press Start to retry", FailReason.OTHER)
+            BtDirectController.Phase.INCOMING ->
+                if (!live) setStatus(LinkState.PHONE_DETECTED, "Mode B: iPhone connected over Bluetooth — authenticating and handing off Wi-Fi")
             // The Mode B counterpart of Mode A's `cpRx?.wakeDiscovery("OCBM link up — CT_HELLO_ACK
             // received")`: nudgeAllowed turns true here, so wake the rediscover loop to dial now.
-            zeno.gmccpa.bt.BtDirectController.Phase.LINKED -> {
-                setDetail("Mode B: iPhone authenticated and identified over Bluetooth")
+            BtDirectController.Phase.LINKED -> {
+                if (!live) setDetail("Mode B: iPhone authenticated and identified over Bluetooth")
                 cpRx?.wakeDiscovery("Mode B link up — iAP2 Identified over the radio's Bluetooth (AuthV3)")
             }
             // The phone is joining the vehicle Wi-Fi now; wake again so the dial follows its arrival.
-            zeno.gmccpa.bt.BtDirectController.Phase.WIFI_SENT -> {
-                setStatus(LinkState.STARTING, "Mode B: vehicle hotspot handed to the iPhone — waiting for it to connect over Wi-Fi")
+            BtDirectController.Phase.WIFI_SENT -> {
+                if (!live) setStatus(LinkState.STARTING, "Mode B: vehicle hotspot handed to the iPhone — waiting for it to connect over Wi-Fi")
                 cpRx?.wakeDiscovery("Mode B Wi-Fi handoff (0x5703) sent")
             }
-            zeno.gmccpa.bt.BtDirectController.Phase.CLOSED -> Unit
+            BtDirectController.Phase.CLOSED -> Unit
         }
     }
+
+    /**
+     * Mode B: "Pair a new iPhone" (sheet). Open a discoverable window on demand and make sure the iAP2
+     * listeners are up; when they are not, this is a normal manual start, which also opens them.
+     */
+    fun requestBtPairing() {
+        if (!ModePrefs.isBtDirect(app)) { emit("Pair a new iPhone: only available in Radio Bluetooth mode"); return }
+        val c = btDirect
+        if (c?.isRunning == true) {
+            emit("Mode B: Pair a new iPhone — requesting discoverable (listeners already open)")
+            requestDiscoverable(c)
+        } else {
+            // The start below asks for discoverable once it reaches the listener bring-up (one dialog).
+            emit("Mode B: Pair a new iPhone — starting the listeners, then requesting discoverable")
+            pairingRequested.set(true)
+            requestStart(manual = true)
+        }
+    }
+
+    private val pairingRequested = AtomicBoolean(false)
+
+    /**
+     * Mode B: "Forget paired iPhone" (sheet, confirmed). Clears only this app's remembered CarPlay iPhone
+     * ([ModePrefs.carPlayPhone]); a live session and the radio's bond are left alone (a 3P app cannot
+     * remove bonds). Afterwards BtReconnectReceiver ignores that phone and the next start asks for
+     * discoverable; the next iPhone to reach Identified becomes the remembered one.
+     */
+    fun forgetBtIphone() {
+        val addr = ModePrefs.carPlayPhone(app) ?: run { emit("Forget paired iPhone: none remembered"); return }
+        ModePrefs.clearCarPlayPhone(app)
+        emit("Mode B: forgot CarPlay iPhone ${ModePrefs.shortAddr(addr)} — the radio's pairing is unchanged; " +
+            "the next start requests discoverable")
+    }
+
+    /** Through the attached launcher (an Activity, so the system dialog is a foreground start); headless, the
+     *  controller's application-context NEW_TASK request is the best-effort fallback. */
+    private fun requestDiscoverable(c: BtDirectController) {
+        if (slot.current()?.requestBtDiscoverable() != true) c.requestDiscoverable(app)
+    }
+
+    /**
+     * Mode B (BTD-1): a few seconds into each session (GM connects its profiles after the Bluetooth link),
+     * say once whether the radio's own HFP client / A2DP sink is connected. If so calls go to GM's in-call
+     * UI and iOS may send media to the radio's Bluetooth, so the driver gets a toast over the CarPlay
+     * screen plus the sheet's Last message; if not, one log line. [RADIO_BT_AUDIO_HINT_ENABLED] = false
+     * (rebuild) silences the toast and message.
+     */
+    private fun checkRadioBtAudioLater() {
+        main.postDelayed({
+            if (!sessionUp || !ModePrefs.isBtDirect(app)) return@postDelayed
+            val held = BtDirectController.radioPhoneProfilesConnected(app)
+            if (held.isEmpty()) {
+                emit("Mode B: the radio's Bluetooth calling/media profiles are not connected — calls and media stay on CarPlay")
+                return@postDelayed
+            }
+            ProbeLog.sub("btaudio").w("radio Bluetooth ${held.joinToString(" and ")} connected to the phone — " +
+                "these can bypass CarPlay (BTD-1; release with bluetooth_disabled_profiles, doc 14 §9.1)")
+            if (!RADIO_BT_AUDIO_HINT_ENABLED) return@postDelayed
+            setDetail(ModePickerText.RADIO_BT_AUDIO_HINT)
+            runCatching { android.widget.Toast.makeText(app, ModePickerText.RADIO_BT_AUDIO_HINT, android.widget.Toast.LENGTH_LONG).show() }
+        }, RADIO_BT_AUDIO_CHECK_MS)
+    }
+
+    /** The remembered CarPlay iPhone while it is still in the radio's bonded set, else null. */
+    private fun pairedCarPlayPhone(): String? =
+        ModePrefs.carPlayPhone(app)?.takeIf { BtDirectController.isBonded(app, it) }
 
     /** Mode B: the GM-radio iAP2 listeners are open now (read by BtReconnectReceiver). */
     internal fun btDirectListening(): Boolean = btDirect?.isRunning == true
@@ -1230,7 +1368,7 @@ class SessionCore internal constructor(private val app: Context) {
             }
             val r = autoStart(manual = true)
             when {
-                // Mode B (experimental): autoStart re-ran the GM-radio Bluetooth bring-up (which returns
+                // Mode B: autoStart re-ran the GM-radio Bluetooth bring-up (which returns
                 // null); the OCBM-specific branches below do not apply.
                 ModePrefs.isBtDirect(app) -> emit("restart: Mode B (testing) Bluetooth restarted")
                 r == null && credsLatch.isBlocked -> emit("restart: no hotspot credentials — not re-claiming until they are set")
@@ -1343,7 +1481,7 @@ class SessionCore internal constructor(private val app: Context) {
     /** The adapter was attached (MainActivity.handleAttachIntent validated the device). */
     fun onAdapterAttached() {
         runAsync {
-            // Mode B (experimental) does not use a CCPA adapter: a plugged adapter is ignored so it can
+            // Mode B does not use a CCPA adapter: a plugged adapter is ignored so it can
             // never pull the session onto the OCBM path while the GM-radio Bluetooth driver is in use.
             if (ModePrefs.isBtDirect(app)) { emit("USB attach ignored — Mode B (testing) does not use a CCPA adapter"); return@runAsync }
             // plan v5.9 D6: the same gate as the auto-claim, with this route's foreground semantics
@@ -1419,7 +1557,7 @@ class SessionCore internal constructor(private val app: Context) {
 
     /** Main thread (AutoClaim.trigger step 6). A refused queue gives back a hold it just took. */
     fun requestAutoClaim(origin: AutoClaim.Origin, acquired: Boolean) {
-        // Mode B (experimental) never claims a CCPA: drop any auto-claim trigger (boot, attach broadcast).
+        // Mode B never claims a CCPA: drop any auto-claim trigger (boot, attach broadcast).
         if (ModePrefs.isBtDirect(app)) {
             if (acquired) AutoClaim.releaseLink(app, "auto-claim (${origin.tag}): Mode B — no CCPA claim")
             emit("auto-claim (${origin.tag}) ignored — Mode B (testing) does not use a CCPA adapter")
@@ -1514,16 +1652,18 @@ class SessionCore internal constructor(private val app: Context) {
     /** Same policy as autoStart: runAll() would CT_STOP and re-SUBSCRIBE under a live session. */
     fun verbOcbmLink() {
         runAsync {
-            if (cpRx?.sessionLive == true) emit("ocbm_link refused: a CarPlay session is live — runAll() would CT_STOP and re-SUBSCRIBE under it")
+            if (ModePrefs.isBtDirect(app)) emit("ocbm_link refused: Mode B (testing) has no OCBM link")
+            else if (cpRx?.sessionLive == true) emit("ocbm_link refused: a CarPlay session is live — runAll() would CT_STOP and re-SUBSCRIBE under it")
             else ocbm().runAll()
         }
     }
 
-    fun verbCarplayRx() { runAsync { ocbm(); if (cpRx == null) startCarPlayRx() } }
+    fun verbCarplayRx() { runAsync { if (!ModePrefs.isBtDirect(app)) ocbm(); if (cpRx == null) startCarPlayRx() } }
 
     /** Both planes at once: the OCBM/BT link and the Wi-Fi endpoint. */
     fun verbFull() {
         runAsync {
+            if (ModePrefs.isBtDirect(app)) { emit("full refused: Mode B (testing) has no OCBM link — use Start"); return@runAsync }
             ocbm()
             if (cpRx == null) startCarPlayRx()
             if (cpRx?.sessionLive == true) emit("full refused: a CarPlay session is live — runAll() would CT_STOP and re-SUBSCRIBE under it")
@@ -1581,6 +1721,9 @@ class SessionCore internal constructor(private val app: Context) {
      */
     fun setCaptureScope(scope: LogCapture.Scope) {
         CapturePrefs.setScope(app, scope)
+        if (scope == LogCapture.Scope.WHOLE_OS && !CapturePrefs.WHOLE_OS_ENABLED)
+            emit("capture scope: whole-OS is compiled out of this build (CapturePrefs.WHOLE_OS_ENABLED=false) — " +
+                "choice saved, capture stays own-process until a rebuild with it enabled")
         try {
             captureExecutor.execute {
                 runCatching {

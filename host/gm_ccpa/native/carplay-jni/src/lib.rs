@@ -107,6 +107,27 @@ fn jni_log(level: char, msg: std::fmt::Arguments<'_>) {
     let _ = std::io::stderr().lock().write_all(line.as_bytes());
 }
 
+/// Compile-time switch (owner 2026-12-03): false = the steady-state lines in [`STEADY_STATE_LINES`]
+/// are not logged one by one; a count is logged once a minute instead. They arrive about once a
+/// second for the whole session (~75% of the app's log volume on the bench) and say nothing new. Set
+/// true and rebuild to log every one again.
+const VERBOSE_STEADY_STATE: bool = false;
+
+/// Line prefixes counted instead of logged while [`VERBOSE_STEADY_STATE`] is false: the iAP2 tunnel's
+/// periodic 0x5001/0x5201 messages and the iPhone's `POST /feedback` keepalive.
+const STEADY_STATE_LINES: [&[u8]; 3] = [
+    b"[events] iAP tunnel msg 0x5001 (",
+    b"[events] iAP tunnel msg 0x5201 (",
+    b"[receiver] POST /feedback (",
+];
+
+/// How often the suppressed-line count is logged.
+const STEADY_STATE_SUMMARY: Duration = Duration::from_secs(60);
+
+fn is_steady_state(line: &[u8]) -> bool {
+    !VERBOSE_STEADY_STATE && STEADY_STATE_LINES.iter().any(|p| line.starts_with(p))
+}
+
 fn redirect_stdio_to_logcat() {
     unsafe {
         let mut fds = [0i32; 2];
@@ -121,6 +142,8 @@ fn redirect_stdio_to_logcat() {
             let tag = std::ffi::CString::new("NETPROBE").unwrap();
             let mut buf = [0u8; 2048];
             let mut line = Vec::<u8>::new();
+            let mut quiet = 0u64;
+            let mut quiet_since = std::time::Instant::now();
             loop {
                 let n = libc::read(read_fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len());
                 if n < 0 {
@@ -134,6 +157,23 @@ fn redirect_stdio_to_logcat() {
                 }
                 for &b in &buf[..n as usize] {
                     if b == b'\n' {
+                        if is_steady_state(&line) {
+                            quiet += 1;
+                            if quiet_since.elapsed() >= STEADY_STATE_SUMMARY {
+                                let msg = format!(
+                                    "[rust ] [quiet] {quiet} steady-state lines in the last {}s not logged \
+                                     (iAP tunnel 0x5001/0x5201, POST /feedback; VERBOSE_STEADY_STATE in carplay-jni)",
+                                    quiet_since.elapsed().as_secs()
+                                );
+                                if let Ok(c) = std::ffi::CString::new(msg) {
+                                    android_log(4, &tag, &c);
+                                }
+                                quiet = 0;
+                                quiet_since = std::time::Instant::now();
+                            }
+                            line.clear();
+                            continue;
+                        }
                         // Prefix so it sorts with the Kotlin side's subsystem fields.
                         let prio = log_prio(&line);
                         let mut out = b"[rust ] ".to_vec();
@@ -441,7 +481,7 @@ pub extern "system" fn JNI_OnLoad(vm: JavaVM, _reserved: *mut libc::c_void) -> j
     receiver::levers::set_hevc(true);          // backed by hevcInfo {} in /info
     receiver::levers::set_dpad(false);         // touch only -> displays[].features 0x0A
     receiver::levers::set_knob(false);
-    receiver::levers::set_telephony(false);
+    receiver::levers::set_telephony(true);     // uid-5 telephony HID in /info (tools/info_plist_telephony.py)
     receiver::levers::set_altscreen(false);    // no type-111 cluster display in /info
     // ON for the resize experiment. iOS honours displays[].viewAreas ONLY when "viewAreas" is echoed
     // in the SETUP enabledFeatures (session.rs:664-666); with it off, the /info structure is present
@@ -825,6 +865,32 @@ pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativeMediaButton(
     .unwrap_or(0)
 }
 
+/// Tap one key on the advertised telephony HID device (uid **5**, Apple `HIDTelephony`).
+///
+/// The report is ONE byte, a 1-based index into the descriptor's usage list (`receiver/src/info.rs`
+/// `telephony_descriptor`): 1 Hook Switch (answer), 2 Flash, 3 Drop (end), 4 Mute, 5..14 DTMF 0..9,
+/// 15 `*`, 16 `#`, 17 Delete. A tap is press `[index]` then release `[0]`. Only valid because
+/// `/info` advertises uid 5 (`tools/info_plist_telephony.py`) and `levers::set_telephony(true)` above.
+/// Same threading rules as [`Java_zeno_gmccpa_pair_NativeCore_nativeMediaButton`]; false between sessions.
+#[no_mangle]
+pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativeTelephonyKey(
+    _env: JNIEnv,
+    _class: JClass,
+    index: jni::sys::jint,
+) -> jni::sys::jboolean {
+    std::panic::catch_unwind(|| {
+        if !(1..=17).contains(&index) {
+            eprintln!("[jni] telephony index={index} out of range 1..=17 — dropped");
+            return 0;
+        }
+        let pressed = receiver::events::send_hid_report(5, &[index as u8]);
+        // Release even if the press was refused: a held key is worse than a dropped tap.
+        let released = receiver::events::send_hid_report(5, &[0]);
+        u8::from(pressed && released)
+    })
+    .unwrap_or(0)
+}
+
 /// `setLimitedUI` — tell iOS to restrict the CarPlay UI for driving, and to release it when parked.
 ///
 /// Wraps [`receiver::events::send_set_limited_ui`], which emits
@@ -1089,6 +1155,19 @@ pub extern "system" fn Java_zeno_gmccpa_pair_NativeCore_nativeDestroy(
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
+
+    #[test]
+    fn steady_state_lines_are_counted_not_logged() {
+        assert!(!VERBOSE_STEADY_STATE);
+        assert!(is_steady_state(b"[events] iAP tunnel msg 0x5001 (12 B body)"));
+        assert!(is_steady_state(b"[events] iAP tunnel msg 0x5201 (177 B body)"));
+        assert!(is_steady_state(b"[receiver] POST /feedback (enc, 0 B body)"));
+        // Everything else still logs: other tunnel ids, other requests, failures.
+        assert!(!is_steady_state(b"[events] iAP tunnel msg 0x4e0e (40 B body)"));
+        assert!(!is_steady_state(b"[events] iAP tunnel msg 0x5001 not yet handled"));
+        assert!(!is_steady_state(b"[receiver] POST /command (enc, 120 B body)"));
+        assert!(!is_steady_state(b"[jni] E: peer store write failed"));
+    }
 
     fn tmp_store() -> std::path::PathBuf {
         static N: AtomicUsize = AtomicUsize::new(0);

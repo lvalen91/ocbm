@@ -134,6 +134,17 @@ object ModePickerText {
         "with a self-generated test identity (not a real Apple MFi certificate), so a session may not " +
         "complete. Use the OCBM adapter for normal use. Continue with the testing mode?"
     const val CHANGE_MODE_ITEM = "Switch connection mode (testing)"
+    const val PAIR_NEW_IPHONE_ITEM = "Pair a new iPhone"
+    /** Mode B (BTD-1): shown once per session when the radio's own HFP/A2DP sink is connected. */
+    const val RADIO_BT_AUDIO_HINT = "The radio's Bluetooth phone audio is connected — calls or music may play there instead of CarPlay"
+    const val FORGET_IPHONE_ITEM = "Forget paired iPhone"
+    const val FORGET_IPHONE_TITLE = "Forget paired iPhone?"
+    fun forgetIphoneBody(shortAddr: String) =
+        "This app will stop treating the iPhone $shortAddr as its CarPlay phone: it no longer opens " +
+        "when that phone connects, and the next start makes the radio discoverable again.\n\n" +
+        "The radio's own pairing is not removed. To fully reset, also remove the iPhone in the " +
+        "vehicle's Bluetooth settings and forget the car on the iPhone, then use " +
+        "\"$PAIR_NEW_IPHONE_ITEM\"."
 }
 
 // ---- UI-3 C4: state-driven actions -----------------------------------------------------------------

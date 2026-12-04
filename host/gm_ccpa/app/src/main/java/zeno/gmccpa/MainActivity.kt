@@ -63,13 +63,21 @@ class MainActivity : Activity() {
         // linking. --es ssid/--es pass still override for that run.
         core = SessionHolder.core(applicationContext)
         ui = LauncherUi(this).apply {
-            // Mode A: the OCBM claim. Mode B (experimental): ensure Bluetooth permissions + discoverable
+            // Mode A: the OCBM claim. Mode B: ensure Bluetooth permissions + discoverable
             // first, then the same requestStart (SessionCore.autoStart branches on the saved mode).
             onStart = { if (ModePrefs.isBtDirect(applicationContext)) onBtDirectStart() else core.requestStart(manual = true) }
             // First-launch mode picker, and the "Switch connection mode" sheet item, land here.
             // Qualified: inside `apply` an unqualified onModeChosen(mode) resolves to THIS LauncherUi
             // property (the lambda being assigned) and recursed into StackOverflowError on the first pick.
             onModeChosen = { mode -> this@MainActivity.onModeChosen(mode) }
+            onPairNewIphone = { if (ensureBtPermissions()) core.requestBtPairing() }
+            onForgetIphone = {
+                ModePrefs.carPlayPhone(applicationContext)?.let { addr ->
+                    confirm(ModePickerText.FORGET_IPHONE_TITLE,
+                        ModePickerText.forgetIphoneBody(ModePrefs.shortAddr(addr)),
+                        ModePickerText.FORGET_IPHONE_ITEM) { core.forgetBtIphone() }
+                }
+            }
             // Stop: abortClaimWait on THIS thread first, then the stop is queued (see SessionCore.requestStop).
             onStop = { core.requestStop() }
             onRestart = { core.requestRestart() }
@@ -232,6 +240,7 @@ class MainActivity : Activity() {
      * Accepts: ocbm_selftest | ocbm_link | ocbm_state | ocbm_disconnect | ocbm_forget | ocbm_stop
      *          | carplay_rx | carplay_stop | carplay_ui | full | mdns_self
      *          | export_log | export_log_raw | capture_status | capture_whole_os | capture_own
+     *          | telecom_ring | telecom_end — bench: a fake ringing CarPlay call in Telecom (zeno.gmccpa.telecom)
      *          | mic_inject — BENCH builds only (GMCCPA_BENCH=1; see zeno.gmccpa.bench.BenchHooks). This
      *            activity is exported, so in a bench build any installed app can send it while
      *            `debug.gmccpa.mic_inject` is 1; a release build compiles a stub that only logs.
@@ -285,6 +294,9 @@ class MainActivity : Activity() {
             "ocbm_disconnect" -> core.verbOcbmDisconnect()
             "ocbm_forget" -> core.verbOcbmForget(i.getStringExtra("mac"))
             "ocbm_stop" -> core.verbOcbmStop()
+            // Bench: a fake ringing CarPlay call in Telecom, for the wheel Call/Voice keys (nothing reaches the iPhone).
+            "telecom_ring" -> zeno.gmccpa.telecom.CarPlayTelecom.ringFake(applicationContext)
+            "telecom_end" -> zeno.gmccpa.telecom.CarPlayTelecom.endFake("telecom_end verb")
             "mic_inject" -> zeno.gmccpa.bench.BenchHooks.micInject(applicationContext, i)
             // plan v5.9 D6 (B-D6-5): bench builds finish this activity (after the creds above).
             "finish_launcher" -> zeno.gmccpa.bench.BenchHooks.finishLauncher(this)
@@ -323,7 +335,7 @@ class MainActivity : Activity() {
         /** Set by BtReconnectReceiver (Mode B): the CarPlay iPhone reconnected over Bluetooth. Log-only. */
         const val EXTRA_FROM_BT_RECONNECT = "from_bt_reconnect"
 
-        /** requestPermissions code for the Mode B (experimental) Bluetooth runtime permissions. */
+        /** requestPermissions code for the Mode B Bluetooth runtime permissions. */
         private const val REQ_BT_PERMS = 7351
 
         /**
@@ -403,7 +415,7 @@ class MainActivity : Activity() {
         super.onActivityResult(requestCode, resultCode, data)
     }
 
-    // ---- connection mode + Mode B (experimental) -------------------------------------------------
+    // ---- connection mode + Mode B -------------------------------------------------
 
     /**
      * The mode picker was answered (first launch, or the sheet's "Switch connection mode"). Persist it;
@@ -426,9 +438,8 @@ class MainActivity : Activity() {
     }
 
     /**
-     * Mode B Start: ensure Bluetooth permissions, then start. Discoverability is requested by
-     * SessionCore.autoStartBtDirect itself on every fresh bring-up (this button is only one of the
-     * paths that reach it), so it is not requested here as well.
+     * Mode B Start: ensure Bluetooth permissions, then start. SessionCore.autoStartBtDirect decides
+     * whether to request discoverable (only when no CarPlay iPhone is paired), so not here.
      */
     private fun onBtDirectStart() {
         if (!ensureBtPermissions()) return   // requested; the user grants and presses Start again
@@ -499,7 +510,13 @@ object SessionHolder {
 
     /** The one core, built on first use from the application context. */
     fun core(ctx: android.content.Context): SessionCore =
-        core ?: synchronized(this) { core ?: SessionCore(ctx.applicationContext).also { core = it } }
+        core ?: synchronized(this) {
+            core ?: SessionCore(ctx.applicationContext).also {
+                core = it
+                // The radio keys' answer path for CarPlay calls (registers the Telecom account once).
+                zeno.gmccpa.telecom.CarPlayTelecom.ensureRegistered(ctx)
+            }
+        }
     /**
      * `elapsedRealtime` of the last `OcbmProbe.stop()` this process made, or 0. Process-scoped like the
      * probe it describes, because the settle it feeds (`MainActivity.restartSession`) is about the

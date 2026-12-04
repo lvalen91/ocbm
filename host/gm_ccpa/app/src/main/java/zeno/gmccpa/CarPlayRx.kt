@@ -2060,8 +2060,9 @@ class CarPlayRx(
      * `application/x-apple-binary-plist`; the XML stub this replaces would never have survived.
      *
      * Built for this head unit: HEVC, 2400x960 @ 60 fps, fullscreen (no viewAreas, no cornerMasks,
-     * no alt/cluster display), touch panel + media buttons only (no D-pad, no knob, no telephony
-     * buttons), and the wireless CarPlay audio set including the AAC-ELD mic uplink.
+     * no alt/cluster display), touch panel + media buttons + telephony buttons (uid 5, added
+     * 2026-12-03 by `tools/info_plist_telephony.py` for the wheel tap's call answer; no D-pad, no knob),
+     * and the wireless CarPlay audio set including the AAC-ELD mic uplink.
      * Regenerate with the `infogen` tool if the identity or geometry changes — `deviceid`/`pi`/
      * `features` MUST stay equal to the Bonjour TXT or pair-verify fails.
      */

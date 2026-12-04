@@ -35,12 +35,11 @@ internal class Iap2Driver(
     private val closer: Runnable,
     private val tag: String,
     private val log: (String) -> Unit,
-    private val budgetMs: Long,
-    skipAuth: Boolean,
     private val btMac: ByteArray,
     private val name: String,
-    private val wifi: WifiConfig,
-    private val signer: AuthV3Signer?,
+    /** Read when the iPhone asks (0x5702); null = refuse (the caller was stopped). */
+    private val wifi: () -> WifiConfig?,
+    private val signer: AuthV3Signer,
     /** Progress hook for the caller (status + receiver dial-out gate). Observes only; sends nothing. */
     private val onEvent: (Event) -> Unit = {},
 ) {
@@ -52,9 +51,6 @@ internal class Iap2Driver(
      * — Mode B's equivalent of Mode A's "OCBM link up". [WIFI_SENT]: the 0x5703 handoff was written.
      */
     enum class Event { IDENTIFIED, WIFI_SENT }
-
-    // skipAuth is a bench-only shortcut (accept 0x1D00 without MFi); it never applies with a signer.
-    private val skipAuth: Boolean = skipAuth && signer == null
 
     private val link = Link()
     private var st = State.Init
@@ -73,15 +69,13 @@ internal class Iap2Driver(
         try { onEvent(e) } catch (t: Throwable) { logm("event $e observer threw: ${t.javaClass.simpleName}: ${t.message}") }
     }
 
-    private fun abortNow(): Boolean = !identified && System.currentTimeMillis() - start >= budgetMs
+    private fun abortNow(): Boolean = !identified && System.currentTimeMillis() - start >= HANDSHAKE_BUDGET_MS
 
     private fun write(d: ByteArray, what: String): Boolean {
         if (abortNow()) { logm("write($what) refused: pre-Identify budget expired"); return false }
         return try {
             output.write(d); output.flush()
-            var sent = "TX $what (${d.size} B)"
-            if (signer == null) sent += ": " + hex(d, 0, minOf(d.size, 64)) + if (d.size > 64) "..." else ""
-            logm(sent)
+            logm("TX $what (${d.size} B)")
             true
         } catch (e: IOException) { logm("TX $what failed: ${e.message}"); false }
     }
@@ -110,8 +104,8 @@ internal class Iap2Driver(
             var lastSyn = System.currentTimeMillis()
             var synResends = 0
             while (true) {
-                if (!identified && System.currentTimeMillis() - start >= budgetMs) {
-                    logm("handshake budget (${budgetMs / 1000}s) expired before Identify"); break
+                if (abortNow()) {
+                    logm("handshake budget (${HANDSHAKE_BUDGET_MS / 1000}s) expired before Identify"); break
                 }
                 val chunk: ByteArray? = try { q.poll(1000, TimeUnit.MILLISECONDS) }
                     catch (ie: InterruptedException) { logm("interrupted"); break }
@@ -126,7 +120,6 @@ internal class Iap2Driver(
                     continue
                 }
                 if (chunk === EOF) { logm("peer closed the RFCOMM connection"); break }
-                if (signer == null) logm("RX raw (${chunk.size} B): " + hex(chunk, 0, minOf(chunk.size, 96)) + if (chunk.size > 96) "..." else "")
                 acc = acc + chunk
                 if (process()) break
             }
@@ -183,28 +176,30 @@ internal class Iap2Driver(
         if (!write(link.buildAck(), "ACK (for 0x%04X)".format(msgId))) return true
 
         if (msgId in MSG_REQUEST_AUTHENTICATION_CERTIFICATE..MSG_AUTHENTICATION_SUCCEEDED) {
-            if (signer != null && (!linkUp || rx.sess != 1 || !validControlLength(rx.payload))) {
+            if (!linkUp || rx.sess != 1 || !validControlLength(rx.payload)) {
                 logm("Authv3 ignored a message outside the active control session or with invalid length")
                 return false
             }
-            if (signer == null && (msgId == MSG_REQUEST_AUTHENTICATION_CERTIFICATE || msgId == MSG_REQUEST_AUTHENTICATION_CHALLENGE_RESPONSE))
-                logm("RX 0x%04X MFi request ignored (Authv3 test disabled)".format(msgId))
         }
 
         if (msgId == MSG_REQUEST_ACCESSORY_WIFI_CONFIG) {
-            logm("RX 0x5702 RequestAccessoryWiFiConfig -> replying 0x5703 with the vehicle hotspot (ssid=\"${wifi.ssid}\" pass=<hidden> sec=${wifi.secType} channel=${wifi.channel ?: "<omitted>"})")
-            val body = buildAccessoryWifiConfig(wifi.ssid, wifi.pass, wifi.secType, wifi.channel)
+            val cfg = wifi() ?: run { logm("RX 0x5702 RequestAccessoryWiFiConfig -> no reply (stopped)"); return true }
+            logm("RX 0x5702 RequestAccessoryWiFiConfig -> replying 0x5703 with the vehicle hotspot (ssid=<${cfg.ssid.length} chars> pass=<hidden> sec=${cfg.secType} channel=${cfg.channel ?: "<omitted>"})")
+            val body = buildAccessoryWifiConfig(cfg.ssid, cfg.pass, cfg.secType, cfg.channel)
             val sent = write(link.buildMsg(1, MSG_ACCESSORY_WIFI_CONFIG, body), "0x5703 AccessoryWiFiConfigurationInformation")
             logm("0x5703 reply sent=$sent")
             if (sent) fire(Event.WIFI_SENT)
             return !sent
         }
         if (msgId == MSG_DEVICE_TRANSPORT_IDENTIFIER_NOTIFICATION) {
-            logm("RX 0x4E0E DeviceTransportIdentifier body=" + hex(rx.payload, 6, rx.payload.size - 7))
+            // The body carries the iPhone's transport identifiers (Bluetooth address): length and tail only.
+            val body = hex(rx.payload, 6, rx.payload.size - 7)
+            logm("RX 0x4E0E DeviceTransportIdentifier (${body.length / 2} B, …${body.takeLast(4)})")
         } else if (st.ordinal >= State.Identified.ordinal &&
             msgId != 0x5001 && msgId != 0x5201 && msgId != 0x5202 && msgId != MSG_AUTHENTICATION_SUCCEEDED &&
             msgId != MSG_IDENTIFICATION_ACCEPTED && msgId != MSG_CAR_PLAY_AVAILABILITY) {
-            logm("RX unrecognized 0x%04X (%d B): %s".format(msgId, rx.payload.size, hex(rx.payload, 0, rx.payload.size)))
+            // Header + first bytes only: an unknown message may carry identifiers.
+            logm("RX unrecognized 0x%04X (%d B): %s…".format(msgId, rx.payload.size, hex(rx.payload, 0, minOf(rx.payload.size, 16))))
         }
         if (msgId == MSG_IDENTIFICATION_REJECTED)
             logm("RX 0x1D03 IdentificationRejected raw payload: " + hex(rx.payload, 0, rx.payload.size))
@@ -229,8 +224,7 @@ internal class Iap2Driver(
         Kind.SEND_CERT, Kind.SIGN_CHALLENGE -> {
             val cert = a.kind == Kind.SEND_CERT
             try {
-                val s = signer!!
-                val value = if (cert) s.certificate() else s.sign(a.challenge!!)
+                val value = if (cert) signer.certificate() else signer.sign(a.challenge!!)
                 val id = if (cert) MSG_AUTHENTICATION_CERTIFICATE else MSG_AUTHENTICATION_RESPONSE
                 if (write(link.buildMsg(1, id, Tlv().bytes(0, value).get()), "Authv3 0x%04X (%d bytes)".format(id, value.size))) 0 else 2
             } catch (e: IOException) { logm("Authv3: ${e.message}"); 1 }
@@ -251,10 +245,10 @@ internal class Iap2Driver(
     private fun onMessage(s: State, id: Int, pl: ByteArray): Step {
         when (id) {
             MSG_REQUEST_AUTHENTICATION_CERTIFICATE ->
-                if (signer != null && s == State.Init) return Step(State.CertSent, Action(Kind.SEND_CERT))
+                if (s == State.Init) return Step(State.CertSent, Action(Kind.SEND_CERT))
             MSG_REQUEST_AUTHENTICATION_CHALLENGE_RESPONSE ->
                 // One parameter (ID 0, length 36) containing the already-hashed 32-byte digest.
-                if (signer != null && s == State.CertSent) {
+                if (s == State.CertSent) {
                     if (pl.size == 43 && pl[6].toInt() == 0 && pl[7].toInt() == 36 && pl[8].toInt() == 0 && pl[9].toInt() == 0) {
                         return Step(State.SignSent, Action(Kind.SIGN_CHALLENGE).also { it.challenge = pl.copyOfRange(10, 42) })
                     }
@@ -268,11 +262,7 @@ internal class Iap2Driver(
             MSG_AUTHENTICATION_FAILED -> return Step(s, Action(Kind.ABORT))
             MSG_START_IDENTIFICATION -> {
                 val authed = s.ordinal >= State.Authenticated.ordinal
-                val allowed = (authed || (skipAuth && s == State.Init)) && s.ordinal < State.IdentSent.ordinal
-                if (allowed) {
-                    if (!authed) logm("BENCH-ONLY skipauth: accepting 0x1D00 from Init (state.rs requires Authenticated first)")
-                    return Step(State.IdentSent, Action(Kind.SEND_IDENTIFY))
-                }
+                if (authed && s.ordinal < State.IdentSent.ordinal) return Step(State.IdentSent, Action(Kind.SEND_IDENTIFY))
                 if (!authed && s.ordinal < State.IdentSent.ordinal)
                     logm("RX 0x1D00 before Authenticated -- ignored (faithful state.rs guard)")
             }
@@ -404,6 +394,8 @@ internal class Iap2Driver(
 
         private const val MAX_REASSEMBLY = 8192
         private const val SYN_RESEND_MAX = 9
+        /** Pre-Identify handshake budget (btprobe's value); once Identified the link has no deadline. */
+        private const val HANDSHAKE_BUDGET_MS = 90_000L
 
         private val EOF = ByteArray(0)
 

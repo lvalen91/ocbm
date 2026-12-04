@@ -88,6 +88,7 @@ zeno.gmccpa.InfoTxtEqualityTest                    # docs/11 5.12: TXT <-> /info
 
 # --- 2026-10-26 steering-wheel Voice -> Siri (Opus, single implementer) ---
 zeno.gmccpa.assist.AssistOutcomeTest              # tap result / showFlags log wording
+zeno.gmccpa.assist.CarPlayCallsTest               # 2026-12-03 wheel tap: answer a ringing incoming call
 
 # --- 2026-10-29 C2 bridge watch (Fable, single implementer) ---
 zeno.gmccpa.MdnsResponderBridgeTest               # self-hosted advert follows br0: BridgeWatch.decide, refreshIfChanged, boundTo

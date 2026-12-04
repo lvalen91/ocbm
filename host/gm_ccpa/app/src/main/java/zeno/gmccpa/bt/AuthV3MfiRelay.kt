@@ -6,7 +6,7 @@ import java.io.File
 import java.io.IOException
 
 /**
- * Mode B (experimental): the receiver's MFi source, backed by the bundled AuthV3 test signer instead of
+ * Mode B: the receiver's MFi source, backed by the bundled AuthV3 test signer instead of
  * the CCPA's `CH_MFI` relay.
  *
  * The receiver hands ONE [MfiRelay] to `NativeCore.nativeInit`; `native/carplay-jni` wraps it twice as
@@ -31,7 +31,7 @@ internal class AuthV3MfiRelay(
     private val log: (String) -> Unit,
 ) : MfiRelay {
 
-    private val signer = AuthV3Signer(binary, null)   // live path: sign whatever 32-byte digest arrives
+    private val signer = AuthV3Signer(binary)
     private val lock = Any()
     @Volatile private var cert: ByteArray? = null
 

@@ -26,8 +26,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * the only door; the role is not self-grantable (`requestable=false` in this firmware's roles.xml), it
  * is set over adb — docs/06_BRINGUP_RUNBOOK.md §4 "Steering-wheel Voice button".
  *
- * What is sent is one Siri-button tap, [NativeCore.siriTap]. No call-state branching here: iOS decides
- * what the Siri request means in its current state (owner direction). All lines are `[vis  ]`.
+ * What is sent (owner, 2026-12-03; was always a Siri tap before): while the iPhone reports an incoming
+ * CarPlay call ringing ([CarPlayCalls]), the tap ANSWERS it with the telephony HID Hook Switch
+ * ([NativeCore.telephonyKey], uid 5); otherwise it is one Siri-button tap ([NativeCore.siriTap]). The
+ * wheel's long press cannot be used for Siri: GM's PhoneProjectionService consumes it before any app.
+ * All lines are `[vis  ]`.
  */
 object Assistant {
     const val EXTRA_CAR_PUSH_TO_TALK = "com.android.car.input.EXTRA_CAR_PUSH_TO_TALK"
@@ -48,6 +51,29 @@ object Assistant {
             .fold({ it ?: "<unset>" }, { "<unreadable: ${it.javaClass.simpleName}>" })
         log.i("ASSISTANT status ($origin): roleHeld=$held voice_interaction_service=${secure("voice_interaction_service")} " +
             "assistant=${secure("assistant")} (expect ${ctx.packageName}/${AssistantService::class.java.name})")
+    }
+
+    /** Telephony HID index of Hook Switch (answer), `nativeTelephonyKey`. */
+    private const val TELEPHONY_HOOK_SWITCH = 1
+
+    /** One wheel Voice tap: answer a ringing incoming CarPlay call, else Siri. */
+    fun onWheelPress(why: String) {
+        when {
+            // Just answered: a second Hook Switch could hang the call up (CarPlayCalls.ANSWER_LATCH_MS).
+            CarPlayCalls.live.answerLatched() -> log.i("press ($why) ignored: a call was just answered")
+            CarPlayCalls.live.incomingRinging() -> forwardAnswer(why)
+            else -> forwardSiriTap(why)
+        }
+    }
+
+    /** Hand one Hook Switch tap to the event-channel thread and log the result. */
+    fun forwardAnswer(why: String) {
+        CarPlayCalls.live.markAnswered()
+        log.i("answer call ($why): an incoming CarPlay call is ringing — queueing Hook Switch on cp-event-tx")
+        CarPlayEventTx.execute {
+            val ok = NativeCore.telephonyKey(TELEPHONY_HOOK_SWITCH)
+            if (ok) log.i("answer call ($why): Hook Switch sent") else log.w("answer call ($why): Hook Switch NOT sent (no session?)")
+        }
     }
 
     /** Hand one Siri tap to the event-channel thread (it blocks on the native mutex) and log the result. */
@@ -98,7 +124,7 @@ class AssistantSessionService : VoiceInteractionSessionService() {
 }
 
 /**
- * No UI. Forwards one Siri tap per show and dismisses immediately — the same shape as CarlinkAndroid's
+ * No UI. Forwards one wheel press per show ([Assistant.onWheelPress]) and dismisses immediately — the same shape as CarlinkAndroid's
  * `CarlinkVoiceSession` (setUiEnabled(false), send on onShow, hide()+finish()), emulator-proven there
  * with `cmd car_service inject-key 231` (docs/ops/06_CORRECTIONS_LEDGER.md R-ANDROID-4).
  */
@@ -113,7 +139,7 @@ class AssistantSession(ctx: Context) : VoiceInteractionSession(ctx) {
         val ptt = args?.takeIf { it.containsKey(Assistant.EXTRA_CAR_PUSH_TO_TALK) }
             ?.getBoolean(Assistant.EXTRA_CAR_PUSH_TO_TALK)?.toString() ?: "absent"
         Assistant.log.i("session onShow showFlags=${AssistOutcome.describeFlags(showFlags)} pushToTalk=$ptt")
-        Assistant.forwardSiriTap("wheel/assist show")
+        Assistant.onWheelPress("wheel/assist show")
         hide()
         finish()
     }

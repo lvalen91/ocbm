@@ -6,7 +6,7 @@ import android.content.Context
 import android.content.Intent
 
 /**
- * Mode B (experimental): bring gm_ccpa up when THE CarPlay iPhone reconnects over the radio's own
+ * Mode B: bring gm_ccpa up when THE CarPlay iPhone reconnects over the radio's own
  * Bluetooth while the app is closed.
  *
  * In Mode B nothing answers a bonded iPhone's reconnect unless the app already has its iAP2 listeners
@@ -25,12 +25,12 @@ import android.content.Intent
  *    ignored;
  *  - there was no Stop this head-unit boot ([AutoClaimPrefs.suppressed], the same rule as the USB
  *    auto-claim) and no Stop is pending;
- *  - this process does not already have the Mode B listeners open (then nothing needs launching).
+ *  - no gm_ccpa screen is in front ([AppForeground]). With the listeners still open in the background
+ *    the phone reconnects on its own, so only the screen is brought forward: CarPlayActivity when a
+ *    session is live, otherwise MainActivity.
  *
- * UNVERIFIED on the GM unit: Android 10+ restricts starting an activity from a background receiver.
- * The app normally holds SYSTEM_ALERT_WINDOW (granted by `install -g`), which is one of the documented
- * exemptions and is what already lets CarPlayActivity launch in the background; whether this build
- * honours it for this start needs a live bench test. The start is logged either way.
+ * Android 10+ restricts starting an activity from a background receiver; the SYSTEM_ALERT_WINDOW grant
+ * (`install -g`) is the exemption this start relies on, bench-confirmed on the Y175 radio 2026-12-03.
  */
 class BtReconnectReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -48,11 +48,21 @@ class BtReconnectReceiver : BroadcastReceiver() {
             AutoClaimPrefs.suppressed(app) || SessionHolder.stopRequested -> {
                 log.i("CarPlay iPhone ${ModePrefs.shortAddr(addr)} reconnected — Stop is in force this boot; not launching"); return
             }
-            SessionHolder.core?.btDirectListening() == true -> {
-                log.i("CarPlay iPhone ${ModePrefs.shortAddr(addr)} reconnected — Mode B listeners already open; nothing to launch"); return
+            AppForeground.any() -> {
+                log.i("CarPlay iPhone ${ModePrefs.shortAddr(addr)} reconnected — gm_ccpa is already in front; nothing to launch"); return
+            }
+            // Listeners still open in a backgrounded process: the phone reconnects on its own, so only
+            // the screen needs bringing forward — the CarPlay screen if a session is live, else the launcher.
+            SessionHolder.cpRx?.sessionLive == true && SessionHolder.core != null -> {
+                log.i("CarPlay iPhone ${ModePrefs.shortAddr(addr)} reconnected with a live session in the background — bringing the CarPlay screen forward")
+                runCatching { SessionHolder.core?.showCarPlayScreen() }
+                    .onFailure { log.e("CarPlay screen start FAILED: ${it.javaClass.simpleName}: ${it.message}") }
+                return
             }
         }
-        log.i("CarPlay iPhone ${ModePrefs.shortAddr(addr)} reconnected over Bluetooth — launching gm_ccpa to bring the Mode B listeners up")
+        val listening = SessionHolder.core?.btDirectListening() == true
+        log.i("CarPlay iPhone ${ModePrefs.shortAddr(addr)} reconnected over Bluetooth — bringing gm_ccpa to the front" +
+            if (listening) " (listeners already open in the background)" else " to bring the Mode B listeners up")
         runCatching {
             app.startActivity(Intent(app, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

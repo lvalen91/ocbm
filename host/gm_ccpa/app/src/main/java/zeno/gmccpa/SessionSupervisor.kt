@@ -173,6 +173,12 @@ class SessionSupervisor internal constructor(
          * notification. Null for every other phase.
          */
         fun report(phase: RxPhase, detail: String, stall: StallCause? = null)
+        /**
+         * Mode B (the app drives the radio's own Bluetooth): there is no adapter, so rungs 1-2 never
+         * apply and a used-up ladder is not a stall — the iAP2 listeners stay open and the iPhone comes
+         * back by reconnecting Bluetooth. Read at each decision (the mode can change between sessions).
+         */
+        fun btDirect(): Boolean = false
     }
 
     private companion object {
@@ -1041,6 +1047,19 @@ class SessionSupervisor internal constructor(
                 return
             }
         }
+        if (runCatching { act.btDirect() }.getOrDefault(false)) {
+            // Mode B: nothing on this side is left to try and nothing is broken — the listeners stay
+            // open and the iPhone's next Bluetooth reconnect runs iAP2 + the Wi-Fi handoff again. Was:
+            // STALLED with the adapter's "no CarPlay adapter on USB" text (bench, 2026-12-03).
+            log.i("recovery ladder done in Mode B — waiting for the iPhone to reconnect over Bluetooth ($why)")
+            rung = 0
+            skipped1 = false
+            to(RxPhase.ARMED, "waiting for the iPhone to reconnect over Bluetooth")
+            // Nothing to find on the hotspot until that reconnect: let the rediscover cadence lengthen,
+            // as in STALLED. The Mode B link-up wake (SessionCore.onBtDirectPhase) resets it.
+            runCatching { act.setDiscoveryBackoff(true) }
+            return
+        }
         log.e("recovery ladder exhausted — $why")
         // C4: the phone is the side that did not come back while the box link is alive; otherwise the adapter.
         val cause = if (runCatching { act.boxLinkAlive() }.getOrDefault(false)) StallCause.PHONE else StallCause.ADAPTER
@@ -1087,7 +1106,11 @@ class SessionSupervisor internal constructor(
     }
 
     private fun boxRungOrSkip(n: Int, why: String): Boolean =
-        if (!runCatching { act.boxLinkAlive() }.getOrDefault(false)) {
+        if (runCatching { act.btDirect() }.getOrDefault(false)) {
+            if (n == 1) rung1Skipped = true
+            log.i("recovery rung $n skipped — Mode B has no adapter")
+            false
+        } else if (!runCatching { act.boxLinkAlive() }.getOrDefault(false)) {
             if (n == 1) rung1Skipped = true
             val st = runCatching { act.adapterState().name }.getOrDefault("unknown")
             log.w("recovery rung $n skipped — no subscribed OCBM link to the adapter (adapter: $st), so a box-side action cannot help")

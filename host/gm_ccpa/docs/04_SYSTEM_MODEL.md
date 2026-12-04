@@ -52,7 +52,9 @@ mode: a CCPA adapter supplies Bluetooth and MFi over OCBM. A first-launch picker
 nothing (no OCBM claim, no Mode B start).
 
 **Mode B drives the GM radio's own Bluetooth, with no CCPA and no OCBM.**
-`zeno.gmccpa.bt.BtDirectController` makes the radio discoverable, opens two RFCOMM/SDP listeners under the real
+`zeno.gmccpa.bt.BtDirectController` makes the radio discoverable (only when no CarPlay iPhone is paired yet, or
+from the sheet's "Pair a new iPhone"; a paired iPhone reconnects while the radio is only connectable), opens two
+RFCOMM/SDP listeners under the real
 iAP2 service name (`"iAP2"`) — the CarPlay EIR marker UUID `d31fbf50-5d57-2797-a240-41cd484388ec` first, then
 the accessory UUID `00000000-deca-fade-deca-deafdecacaff`, the order GM's own `BtRfcommServer` uses — and runs
 `zeno.gmccpa.bt.Iap2Driver`, a Kotlin port of the accessory-side iAP2 link/identify state machine
@@ -74,7 +76,10 @@ out of scope); the user enters the radio's existing hotspot credentials by hand 
 Device-proven (2026-11-29): Mode B runs a complete interactive CarPlay session (video decode/render, audio,
 touch input) against a real iPhone with the self-generated test credential above. The full chain (Bluetooth
 pairing → MFi cert/sign → Wi-Fi handoff → CarPlay session) works with no CCPA box. `zeno.gmccpa.BtReconnectReceiver`, a manifest-declared receiver matched to the one remembered
-CarPlay phone address, exists to re-launch the app on a Bluetooth reconnect while it is closed. Known current
+CarPlay phone address, exists to re-launch the app on a Bluetooth reconnect while it is closed. That address is the
+iPhone whose iAP2 link last reached Identified, kept in app-private prefs; the radio's bond list is GM/AAOS's and
+the app never adds or removes bonds. The sheet's "Forget paired iPhone" clears only the app's record (the
+radio's pairing stays; remove it in the vehicle's Bluetooth settings for a full reset). Known current
 limitations (BT/telephony audio-focus contention with the radio's native Bluetooth stack, the reconnect
 receiver's launch reliability, and why GM's own production MFi path is not reachable from this app) are tracked
 in [`14_GM_BT_OPEN_TEST.md`](14_GM_BT_OPEN_TEST.md) and the `BTD-*` rows of

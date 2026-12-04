@@ -921,7 +921,9 @@ private class Session(private val ctx: Context, private val cfg: LogCapture.Conf
                     prior = null
                 }
                 cfg.scope != LogCapture.Scope.WHOLE_OS ->
-                    log.i("READ_LOGS is granted (known since $since) but the requested scope is OWN_PROCESS — whole-OS capture is available: capture_whole_os")
+                    log.i("READ_LOGS is granted (known since $since) but the requested scope is OWN_PROCESS — " +
+                        if (CapturePrefs.WHOLE_OS_ENABLED) "whole-OS capture is available: capture_whole_os"
+                        else "whole-OS capture is compiled out (CapturePrefs.WHOLE_OS_ENABLED)")
                 priorSameProcess -> {
                     // No probe: this pid already proved it cannot see other uids' lines, and a
                     // restart of the capture cannot change its gids. Go straight to own-process.

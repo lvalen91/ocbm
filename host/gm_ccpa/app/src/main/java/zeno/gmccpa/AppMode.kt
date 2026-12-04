@@ -11,7 +11,8 @@ import android.content.Context
  * - [OCBM] is the shipping default and the only mode before 2026-11-29: a Carlinkit CPC200-CCPA
  *   adapter on USB supplies Bluetooth and MFi over OCBM (`OcbmClient` / `CH_MFI`), exactly as
  *   [docs/04_SYSTEM_MODEL.md] describes. Nothing about that path changed when this enum was added.
- * - [BT_DIRECT] is the new, experimental ("testing") mode: the app drives the GM radio's own
+ * - [BT_DIRECT] (Mode B, labelled "testing" in the UI because MFi comes from the AuthV3 test signer;
+ *   bench-proven end to end on 2026-12-03): the app drives the GM radio's own
  *   Bluetooth itself (dual RFCOMM/SDP listeners on the two iAP2 UUIDs, the ported iAP2 accessory
  *   driver) and performs MFi itself with the bundled AuthV3 test signer. No CCPA box, no OCBM, no
  *   `CH_MFI`. See [zeno.gmccpa.bt.BtDirectController] and `docs/14_GM_BT_OPEN_TEST.md`.
@@ -60,6 +61,11 @@ object ModePrefs {
     fun saveCarPlayPhone(ctx: Context, address: String) {
         if (address.isBlank() || address.startsWith("02:00:00")) return   // unreadable/placeholder address
         prefs(ctx).edit().putString(KEY_CARPLAY_PHONE, address.uppercase()).apply()
+    }
+
+    /** Mode B: drop the remembered CarPlay iPhone (sheet "Forget paired iPhone"). Bonds are untouched. */
+    fun clearCarPlayPhone(ctx: Context) {
+        prefs(ctx).edit().remove(KEY_CARPLAY_PHONE).apply()
     }
 
     /** "…:AB:CD" — the last two octets only, for log lines. */

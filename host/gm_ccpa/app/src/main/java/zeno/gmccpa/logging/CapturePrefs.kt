@@ -9,23 +9,28 @@ import android.content.Context
  * where it came from, which is what let it be unit-checked in isolation. This is the boot receiver's
  * and the UI's shared view of the operator's choice, and nothing else.
  *
- * Default is [LogCapture.Scope.WHOLE_OS] rather than the safer-sounding own-process. That is
- * deliberate: whole-OS DEGRADES on its own when `READ_LOGS` is not granted (the engine probes, falls
- * back, and says so in the file header), so defaulting to it costs nothing on an ungranted unit and
- * means a freshly-granted unit starts capturing the system side without anyone remembering to come
- * back and flip a switch. The failure mode of the opposite default — a granted unit quietly
- * capturing only our own process for a week of drives — is the expensive one.
+ * Whole-OS capture is compiled OFF ([WHOLE_OS_ENABLED], owner 2026-12-03): with the radio's own
+ * processes logging ~1000 lines/s (ethctrlmgr, mdnsd), recording every process costs storage writes and
+ * CPU for nothing in normal use, so the scope is always [LogCapture.Scope.OWN_PROCESS] (our tag plus
+ * the Rust core). The stored choice is kept, not overwritten: set [WHOLE_OS_ENABLED] = true and rebuild
+ * to bring back the old behaviour — the stored scope (default WHOLE_OS, which degrades on its own
+ * without READ_LOGS) and the `capture_whole_os` / `capture_own` verbs then apply again.
  */
 object CapturePrefs {
+    /** Compile-time switch: false = own-process capture only, whatever is stored. */
+    const val WHOLE_OS_ENABLED = false
+
     private const val FILE = "capture"
     private const val KEY_SCOPE = "scope"
 
-    fun scope(ctx: Context): LogCapture.Scope =
-        runCatching {
+    fun scope(ctx: Context): LogCapture.Scope {
+        if (!WHOLE_OS_ENABLED) return LogCapture.Scope.OWN_PROCESS
+        return runCatching {
             LogCapture.Scope.valueOf(
                 prefs(ctx).getString(KEY_SCOPE, LogCapture.Scope.WHOLE_OS.name)!!
             )
         }.getOrDefault(LogCapture.Scope.WHOLE_OS)
+    }
 
     fun setScope(ctx: Context, scope: LogCapture.Scope) {
         prefs(ctx).edit().putString(KEY_SCOPE, scope.name).apply()

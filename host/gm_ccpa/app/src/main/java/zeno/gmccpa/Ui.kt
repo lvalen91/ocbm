@@ -106,6 +106,8 @@ class LauncherUi(private val act: Activity) {
     var onExportLogs: () -> Unit = {}
     /** Fired when the connection-mode picker is answered (first launch, or the sheet's "Switch mode"). */
     var onModeChosen: (AppMode) -> Unit = {}
+    var onPairNewIphone: () -> Unit = {}
+    var onForgetIphone: () -> Unit = {}
 
     // Credential state lives here as plain strings, NOT as EditTexts held across dialog lifetimes:
     // a dialog's views are torn down on dismiss, so keeping references to them means reading stale or
@@ -496,6 +498,29 @@ class LauncherUi(private val act: Activity) {
             background = pillBg(Color.TRANSPARENT, Palette.STROKE, act.dp(DIALOG_BUTTON_DP) / 2, act.dp(2))
             setOnClickListener { afterDismiss = { promptForMode(forced = false) }; sheetDialog?.dismiss() }
         }, LinearLayout.LayoutParams(-1, act.dp(DIALOG_BUTTON_DP)).apply { topMargin = act.dp(SHEET_GAP_DP) })
+        // Mode B only: a normal start asks for discoverable only when no CarPlay iPhone is paired, so
+        // adding another iPhone (or re-pairing while troubleshooting) is done from here.
+        if (ModePrefs.isBtDirect(act)) body.addView(Button(act).apply {
+            text = ModePickerText.PAIR_NEW_IPHONE_ITEM
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, DIALOG_TEXT_SP)
+            setTextColor(Palette.TEXT)
+            stateListAnimator = null
+            minHeight = act.dp(DIALOG_BUTTON_DP); minimumHeight = act.dp(DIALOG_BUTTON_DP)
+            background = pillBg(Color.TRANSPARENT, Palette.STROKE, act.dp(DIALOG_BUTTON_DP) / 2, act.dp(2))
+            setOnClickListener { afterDismiss = { onPairNewIphone() }; sheetDialog?.dismiss() }
+        }, LinearLayout.LayoutParams(-1, act.dp(DIALOG_BUTTON_DP)).apply { topMargin = act.dp(SHEET_GAP_DP) })
+        // Mode B, only while an iPhone is remembered: clear this app's record of it (confirmed first).
+        if (ModePrefs.isBtDirect(act) && ModePrefs.carPlayPhone(act) != null) body.addView(Button(act).apply {
+            text = ModePickerText.FORGET_IPHONE_ITEM
+            isAllCaps = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, DIALOG_TEXT_SP)
+            setTextColor(Palette.TEXT)
+            stateListAnimator = null
+            minHeight = act.dp(DIALOG_BUTTON_DP); minimumHeight = act.dp(DIALOG_BUTTON_DP)
+            background = pillBg(Color.TRANSPARENT, Palette.STROKE, act.dp(DIALOG_BUTTON_DP) / 2, act.dp(2))
+            setOnClickListener { afterDismiss = { onForgetIphone() }; sheetDialog?.dismiss() }
+        }, LinearLayout.LayoutParams(-1, act.dp(DIALOG_BUTTON_DP)).apply { topMargin = act.dp(SHEET_GAP_DP) })
         body.addView(android.widget.CheckBox(act).apply {
             text = "Use adapter AuthV3 test signer"
             setTextColor(Palette.TEXT)
@@ -682,10 +707,9 @@ class LauncherUi(private val act: Activity) {
     }
 
     /**
-     * Mode B (experimental): ask the system to make the radio discoverable for [seconds] so a NEW
-     * iPhone can find it. Shows the system confirmation dialog the driver taps. Called by
-     * SessionCore.autoStartBtDirect on every fresh Bluetooth bring-up (whatever path reached it);
-     * safe from any thread. Returns false when this view can no longer start activities.
+     * Mode B: ask the system to make the radio discoverable for [seconds] so a NEW
+     * iPhone can find it. Shows the system confirmation dialog the driver taps. Called by SessionCore
+     * when no CarPlay iPhone is paired yet, and by "Pair a new iPhone"; safe from any thread. Returns false when this view can no longer start activities.
      */
     fun requestBtDiscoverable(seconds: Int = 300): Boolean {
         if (act.isFinishing || act.isDestroyed) return false

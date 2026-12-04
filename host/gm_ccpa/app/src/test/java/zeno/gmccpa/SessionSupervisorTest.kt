@@ -125,6 +125,8 @@ class SessionSupervisorTest {
         override fun subscribeBox(): Boolean { subscribes++; return subscribeOk }
         var lastStall: StallCause? = null
         override fun report(phase: RxPhase, detail: String, stall: StallCause?) { reports.add(phase to detail); lastStall = stall }
+        var btDirect = false
+        override fun btDirect(): Boolean = btDirect
     }
 
     private lateinit var vs: VirtualScheduler
@@ -168,6 +170,37 @@ class SessionSupervisorTest {
         assertEquals(RxPhase.GRACE, a.phase)
         sec(10.0)
         assertTrue(a.reports.any { it.first == RxPhase.ARMED && it.second.startsWith("grace expired") })
+    }
+
+    // ---- Mode B ----------------------------------------------------------------------------
+
+    /**
+     * Mode B (bench, 2026-12-03): a session that ends and is not resumed walked the box ladder with no
+     * box and landed in STALLED "no CarPlay adapter on USB". In Mode B the box rungs are skipped and the
+     * ladder ends in ARMED, waiting for the iPhone's Bluetooth reconnect, with the rediscover backoff on.
+     */
+    @Test fun modeB_endedSessionWaitsForBluetoothReconnect_neverStalls() {
+        a.btDirect = true
+        a.adapter = AdapterState.ABSENT
+        enterLadderViaGrace()
+        sec(300.0)
+        assertTrue(a.reports.none { it.first == RxPhase.STALLED })
+        assertEquals(RxPhase.ARMED, a.phase)
+        assertEquals("waiting for the iPhone to reconnect over Bluetooth", a.detail)
+        assertTrue(a.radios.isEmpty()); assertEquals(0, a.restarts)
+        assertEquals(true, a.backoff)
+        s.onSessionUp(); drain()
+        assertEquals(RxPhase.SESSION_UP, a.phase)
+        assertEquals(false, a.backoff)
+    }
+
+    /** Mode A unchanged: the same ending with no adapter still stalls on the adapter. */
+    @Test fun modeA_endedSessionWithNoAdapterStillStalls() {
+        a.adapter = AdapterState.ABSENT
+        enterLadderViaGrace()
+        sec(300.0)
+        assertEquals(RxPhase.STALLED, a.phase)
+        assertEquals(StallCause.ADAPTER, a.lastStall)
     }
 
     // ---- F001 ------------------------------------------------------------------------------
