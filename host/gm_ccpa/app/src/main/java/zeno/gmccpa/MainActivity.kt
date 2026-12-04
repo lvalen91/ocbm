@@ -235,7 +235,7 @@ class MainActivity : Activity() {
      *    since 2026-10-15 (android.car.usb.handler vs zeno.gmccpa, owner request), so the short
      *    `/.MainActivity` form does not work; this example said zeno.gmccpa/… 2026-09-09..10-15.
      *    Never re-hard-code it in a
-     *    printed string — see LogCapture.grantCmd, which derives it from ctx.packageName.
+     *    printed string — see LogCapture.grantCmdForUser, which derives it from ctx.packageName.
      *    See the manifest header.)
      * Accepts: ocbm_selftest | ocbm_link | ocbm_state | ocbm_disconnect | ocbm_forget | ocbm_stop
      *          | carplay_rx | carplay_stop | carplay_ui | full | mdns_self

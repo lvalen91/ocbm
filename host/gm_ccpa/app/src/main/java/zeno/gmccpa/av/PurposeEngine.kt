@@ -37,8 +37,6 @@ class PurposeEngine(val purpose: Purpose, private val core: VoiceStreams) {
     /** The stream's first device start stall (play() → first head advance), ms; -1 = none yet. */
     private var deviceStartStallMs = -1L
     private var headEverMoved = false
-    /** NAV: when the software duck was last lifted for an active bus1 (0 = never this stream). */
-    private var liftedAt = 0L
     /** Head frames consumed by earlier track runs of this stream (before a pause/flush reset the base). */
     private var headTotal = 0L
 
@@ -127,7 +125,7 @@ class PurposeEngine(val purpose: Purpose, private val core: VoiceStreams) {
         if (old != null && old !== s) supersede(old, s)
         current = s
         core.armIfPending(s)
-        headTotal = 0; deviceStartStallMs = -1; headEverMoved = false; liftedAt = 0; awaitingHeadSinceUs = 0
+        headTotal = 0; deviceStartStallMs = -1; headEverMoved = false; awaitingHeadSinceUs = 0
         expectDecodeTs = -1L
         inflight.clear()
         // Sink: pooled or built (a format change goes back to the pool and takes the other format).
@@ -298,7 +296,6 @@ class PurposeEngine(val purpose: Purpose, private val core: VoiceStreams) {
             if (expectDecodeTs >= 0 && n.ts != expectDecodeTs) {
                 // A discontinuity in the decode input (skipped, discarded or missing AUs): flush first.
                 runCatching { sk.codec.flush() }
-                inflight.forEach { s.jb.decodeLost(it) }
                 inflight.clear()
             }
             if (!runCatching { sk.codec.queue(n.au, n.ts) }.getOrDefault(false)) break
@@ -420,7 +417,6 @@ class PurposeEngine(val purpose: Purpose, private val core: VoiceStreams) {
     /** NAV: the platform duck carries the prompt once bus1 is active (owner 2026-10-08): lift ours. */
     private fun liftForBus(now: Long) {
         if (!core.navDuckLift()) return
-        liftedAt = now
         log.i("nav: duck lifted — the nav track is playing (bus1 active; the GM platform duck carries the prompt, " +
               "owner 2026-10-08). Bench B-V3-3: VAC/gaincontrol `ducking` ≈ -14..-16 dB with our shaper at 1.0")
         core.duck.ramp(1f, VoiceLatency.NAV_DUCK_LIFT_RAMP_MS, "lift: nav track playing (platform duck active)", now)

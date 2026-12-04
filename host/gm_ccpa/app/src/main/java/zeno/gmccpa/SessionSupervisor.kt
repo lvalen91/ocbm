@@ -156,8 +156,6 @@ class SessionSupervisor internal constructor(
          * the cadence, so relaying it on BT progress restarts the count. See `CarPlayRx.setDiscoveryBackoff`.
          */
         fun setDiscoveryBackoff(enabled: Boolean)
-        /** The hotspot SSID the box was handed for the 0x5703 handoff, for the terminal text. Never the passphrase. */
-        fun hotspotSsid(): String?
         /** What the adapter is doing now (52C), for the terminal and rung-skip text. Non-blocking. */
         fun adapterState(): AdapterState
         /**

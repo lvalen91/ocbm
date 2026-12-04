@@ -60,7 +60,6 @@ class MicUplink {
     @Volatile private var out: OutputStream? = null
     @Volatile private var activeRate = 0
     @Volatile private var activeChannels = 0
-    private var gateThread: Thread? = null
     /** Captures started this session, so each capture's first-chunk line is attributable. */
     private var captures = 0
 
@@ -127,7 +126,7 @@ class MicUplink {
     fun start() {
         if (!running.compareAndSet(false, true)) return
         SessionTrace.Board.up(BOARD, "connecting to the gate seam :$PORT")
-        gateThread = Thread({ gateLoop() }, "mic-gate").apply { isDaemon = true; start() }
+        Thread({ gateLoop() }, "mic-gate").apply { isDaemon = true; start() }
     }
 
     /** [why] is the caller's reason, so the summary and the board both say whether this was expected. */

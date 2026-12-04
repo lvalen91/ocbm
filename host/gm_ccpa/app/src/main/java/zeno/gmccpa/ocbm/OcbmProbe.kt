@@ -1330,7 +1330,4 @@ class OcbmProbe(context: Context, val boxAuthV3: Boolean = false) {
         usb = null
         sink("OCBM link stopped")
     }
-
-    private fun hex(b: ByteArray, n: Int): String =
-        b.take(n).joinToString(" ") { "%02x".format(it) } + if (b.size > n) " …" else ""
 }

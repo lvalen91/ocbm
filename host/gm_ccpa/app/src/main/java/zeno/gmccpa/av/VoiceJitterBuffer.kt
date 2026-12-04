@@ -70,8 +70,6 @@ class VoiceJitterBuffer(
         var pcm: ByteArray? = null
         /** Queued to the codec (decode-ahead). */
         var submitted = false
-        /** The decode is over and gave no PCM (codec flush or fault): played as silence. */
-        var decodeFailed = false
         /** Peak above the loud threshold — set at decode time (the NAV onset is detected there). */
         var loud = false
         /** Frames of this node already pulled. */
@@ -79,10 +77,7 @@ class VoiceJitterBuffer(
         /** Fate, assigned when the first frame is pulled. */
         var fate: Fate? = null
             internal set
-        /** Voice-clock time of its first pulled frame. */
-        var outAtUs = 0L
-            internal set
-        /** Removed from the buffer: [decoded] / [decodeLost] ignore a node once this is set (a worker
+        /** Removed from the buffer: [decoded] ignores a node once this is set (a worker
          *  holding a reference finishes its decode after the trim or drop that removed it). */
         var removed = false
             internal set
@@ -124,7 +119,6 @@ class VoiceJitterBuffer(
     var transitionTrims = 0L; private set
     var poolTriggers = 0L; private set
     var excessFramesLastTrim = 0L; private set
-    var putCount = 0L; private set
 
     private fun d32(a: Long, b: Long): Long = (a - b).toInt().toLong()   // signed mod-2^32 distance a - b
     private fun add32(a: Long, n: Long): Long = (a + n) and 0xFFFFFFFFL
@@ -158,7 +152,6 @@ class VoiceJitterBuffer(
      * AU carries no rx stamp.
      */
     @Synchronized fun put(n: Node, nowUs: Long): Put {
-        putCount++
         // U3: learn frames-per-packet from a seq+1 neighbour.
         if (lastPutSeq >= 0 && ((n.seq - lastPutSeq) and 0xFFFF) == 1) {
             val dts = d32(n.ts, lastPutTs)
@@ -285,7 +278,7 @@ class VoiceJitterBuffer(
     /**
      * Nodes due for decode-ahead: in order, not yet submitted, at most [targetMs] ahead of the
      * playhead (PLAYING) or of the first node (BUFFERING). The worker decodes them OUTSIDE this lock
-     * and reports with [decoded] / [decodeLost].
+     * and reports with [decoded] (a decode lost to a codec flush leaves pcm null: played as silence).
      */
     @Synchronized fun decodeCandidates(horizonFrames: Long = targetTs): List<Node> {
         if (nodes.isEmpty()) return emptyList()
@@ -326,15 +319,11 @@ class VoiceJitterBuffer(
         if (n.removed) return
         n.pcm = pcm
         n.loud = loud
-        if (pcm == null) n.decodeFailed = true
         val f = if (pcm != null) pcm.size / frameBytes else 0
         if (f > 0 && f != framesPerPacket && tsUnitMismatch == null) {
             tsUnitMismatch = "decoded $f frames per AU, the RTP timestamp step says $framesPerPacket"
         }
     }
-
-    /** A submitted node's decode was lost (codec flushed before it came out). */
-    @Synchronized fun decodeLost(n: Node) { if (!n.removed && n.pcm == null) n.decodeFailed = true }
 
     /**
      * Pull [frames] of output at [nowUs]. [fateOf] is called once per node, when its first frame is
@@ -391,7 +380,7 @@ class VoiceJitterBuffer(
             }
             if (n.fate == null) {
                 val f = fateOf(n)
-                n.fate = f; n.outAtUs = nowUs
+                n.fate = f
                 when (f) {
                     // Review round 1: a node due to play with no PCM yet is written as silence; it is its
                     // own bucket, decode_miss, so `played` counts only audio that was really written.

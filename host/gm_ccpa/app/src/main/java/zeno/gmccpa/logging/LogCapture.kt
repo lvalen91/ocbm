@@ -42,7 +42,7 @@ import kotlin.concurrent.withLock
  *   makes that explicit. Sees `NETPROBE` (Kotlin) and `[rust ]` (JNI core) and nothing else.
  * - [Scope.WHOLE_OS] — needs `android.permission.READ_LOGS`, whose protection level is
  *   `signature|privileged|development`. The `development` bit is why it is reachable at all:
- *   `adb shell pm grant <our-package> android.permission.READ_LOGS` — see [grantCmd], which fills
+ *   `adb shell pm grant <our-package> android.permission.READ_LOGS` — see [grantCmdForUser], which fills
  *   in the package from the running app rather than a literal (it was a literal, and it went stale
  *   at the 2026-09-08 package revert; fixed 2026-09-09). Two operational
  *   traps, both of which this class detects and logs rather than failing silently:
@@ -220,17 +220,12 @@ object LogCapture {
      * canonical build (`tools/build_apk.sh`) is a raw kotlinc compile that generates no
      * BuildConfig class, and this module does not enable `buildFeatures { buildConfig true }`.
      */
-    fun grantCmd(ctx: Context): String = grantCmd(ctx.packageName)
-
-    /** @see grantCmd */
-    fun grantCmd(pkg: String): String = "adb shell pm grant $pkg android.permission.READ_LOGS"
-
     /**
      * The same grant, pinned to the Android user this process runs as. `pm grant` without `--user`
      * targets user 0, and on this head unit the app runs as user 10 (`u10a…` in `Start proc`), where
      * runtime/development permission state is per-user. This is the form every printed recipe uses
      * since 2026-10-08 (the degraded-scope WARN in [Session.start], the capture file header, and the
-     * refuted-fork path in [Session.verifyWholeOs]); [grantCmd] remains for the user-less form.
+     * refuted-fork path in [Session.verifyWholeOs]).
      * The user id is `uid / 100000`, the same arithmetic the framework uses; nothing is hard-coded.
      */
     fun grantCmdForUser(ctx: Context): String =

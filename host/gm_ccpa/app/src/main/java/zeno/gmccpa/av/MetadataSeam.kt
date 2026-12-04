@@ -60,7 +60,6 @@ class MetadataSeam(
         private const val READ_CHUNK = 1 shl 16
     }
 
-    val messagesOut = AtomicLong(0)
     val resyncBytes = AtomicLong(0)
     val bytesIn = AtomicLong(0)
 
@@ -143,7 +142,6 @@ class MetadataSeam(
             if (mlen > 1) {
                 val marker = buf[start + 8].toInt() and 0xFF
                 val payload = buf.copyOfRange(start + 9, start + 8 + mlen)
-                messagesOut.incrementAndGet()
                 // A consumer fault must not kill this connection. Losing the buffered tail would cost
                 // the NEXT record too, and this lane is the only one whose producer never retries.
                 try { onMessage(marker, payload) }

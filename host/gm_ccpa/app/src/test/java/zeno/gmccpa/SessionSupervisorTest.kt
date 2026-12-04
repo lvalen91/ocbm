@@ -102,7 +102,6 @@ class SessionSupervisorTest {
         var unsubscribed = false
         var subscribeOk = true
         var adapter: AdapterState = AdapterState.SUBSCRIBED
-        var ssid: String? = "TestNet"
         val radios = ArrayList<Boolean>()
         var restarts = 0
         var reannounces = 0
@@ -119,7 +118,6 @@ class SessionSupervisorTest {
         override fun pauseDiscovery() {}
         override fun resumeDiscovery() {}
         override fun setDiscoveryBackoff(enabled: Boolean) { backoff = enabled }
-        override fun hotspotSsid(): String? = ssid
         override fun adapterState(): AdapterState = adapter
         override fun boxLinkedUnsubscribed(): Boolean = unsubscribed
         override fun subscribeBox(): Boolean { subscribes++; return subscribeOk }

@@ -427,7 +427,6 @@ class SessionCore internal constructor(private val app: Context) {
         override fun resumeDiscovery() { cpRx?.resumeDiscovery() }
         override fun setDiscoveryBackoff(enabled: Boolean) { cpRx?.setDiscoveryBackoff(enabled) }
         // What the box was actually handed (the probe's copy), not the screen's field.
-        override fun hotspotSsid(): String? = ocbmProbe?.wifiSsid
         override fun adapterState(): AdapterState = readAdapterState()
         override fun btDirect(): Boolean = ModePrefs.isBtDirect(app)
         // The three-part predicate (2026-10-06): HELLO'd link, not subscribed, and NEVER subscribed.
@@ -448,13 +447,9 @@ class SessionCore internal constructor(private val app: Context) {
         // renders the stored value. LinkState stays the launcher's colour/label vocabulary.
         // The supervisor's to() already logged the transition, so setStatus does not log it again.
         override fun report(phase: RxPhase, detail: String, stall: StallCause?) {
-            lastStall = stall
             setStatus(linkStateFor(phase), detail, failReasonFor(phase, stall), logged = true)
         }
     })
-
-    /** The cause of the last report into STALLED (null otherwise); plan v5.9 rev c C4. */
-    @Volatile private var lastStall: StallCause? = null
 
     /** C6/R10: the FAILED phases' reasons; null for every non-failure phase. */
     private fun failReasonFor(p: RxPhase, stall: StallCause?): FailReason? = when (p) {

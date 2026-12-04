@@ -38,9 +38,6 @@ object ModePrefs {
             else -> null
         }
 
-    /** The stored mode, defaulting to the shipping [AppMode.OCBM] when unset (for code that must pick one). */
-    fun modeOrDefault(ctx: Context): AppMode = mode(ctx) ?: AppMode.OCBM
-
     fun isBtDirect(ctx: Context): Boolean = mode(ctx) == AppMode.BT_DIRECT
 
     fun save(ctx: Context, mode: AppMode) {

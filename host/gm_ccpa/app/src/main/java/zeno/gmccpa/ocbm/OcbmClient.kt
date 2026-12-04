@@ -200,13 +200,6 @@ class OcbmClient(
      */
     var onProjMode: ((Byte) -> Unit)? = null
 
-    /**
-     * One decoded box log line off `CH_LOG`. [source] indexes [logSourceName]; [backfill] marks
-     * a line that was already on disk when the box's tailer opened the file, so it is history, not
-     * evidence of anything happening now. [unixMs] is the box's own stamp and is bogus until our
-     * CT_SETTIME has landed.
-     */
-    var onBoxLog: ((source: Int, text: String, backfill: Boolean, truncated: Boolean, unixMs: Long) -> Unit)? = null
     /** Box reported it discarded [lines] log lines from [source] — its 64 KiB queue overflowed. */
     var onBoxLogDropped: ((source: Int, lines: Long) -> Unit)? = null
 
@@ -704,7 +697,6 @@ class OcbmClient(
                 if (truncated) append("[cut]")
             }
             blog.i("$tag $text")
-            onBoxLog?.invoke(source, text, backfill, truncated, unixMs)
         }
     }
 
@@ -758,20 +750,6 @@ class OcbmClient(
                 boardFailed(OcbmBoard.CH_LOG, "CT_LOG_CTL write failed — box narration will NOT reach this log")
             }
         }
-        return ok
-    }
-
-    /**
-     * Answer the box's SSP numeric-comparison prompt: `[CT_PAIR_CONFIRM][accept u8]`.
-     *
-     * Only reachable when the subscribe config asks for `pairing: numeric_comparison`; under this
-     * app's `just_works` the box auto-accepts in-kernel and never prompts. Implemented anyway
-     * because since 2026-09-03 the box no longer auto-accepts in numeric mode — it waits 55 s for
-     * this and then gives up, so a host without it cannot ever switch pairing modes.
-     */
-    fun pairConfirm(accept: Boolean): Boolean {
-        val ok = send(Ocbm.CH_CTRL, byteArrayOf(Ocbm.CT_PAIR_CONFIRM, if (accept) 1 else 0))
-        log.i(">> CT_PAIR_CONFIRM ${if (accept) "ACCEPT" else "REJECT"}${if (ok) "" else " (write FAILED)"}")
         return ok
     }
 
