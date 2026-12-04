@@ -298,12 +298,55 @@ Other wheel keys (decompile only, no press log):
 - **Hangup** (1003 → `KEYCODE_VOLUME_MUTE` 164) never reaches the app. GMCarInputService ends the call or
   offers it to projection/OnStar; the window manager routes 164 only to AudioService. Expect
   `onKeyEvent(KeyEvent { … keyCode=164 … })` / `handle ENDCALL key` and nothing from the app. CarPlay's
-  answer/end are the uid-5 Telephony HID, not advertised in `/info` (§6.4).
+  answer/end are the uid-5 Telephony HID, advertised in `/info` since 2026-12-03 (`tools/info_plist_telephony.py`,
+  §6.4).
 - **Call** (1001 → `KEYCODE_CALL` 5) CAN reach a focused gm_ccpa activity (UNMEASURED). With no key handler,
   `PhoneFallbackEventHandler` would start `ACTION_CALL_BUTTON` (short) or `ACTION_VOICE_COMMAND` (long).
   Bench: CarPlay focused, no call ringing,
   `adb logcat -b all | grep -a -E 'GMCarInputService|CALL_BUTTON|VOICE_COMMAND|START u10'` while pressing
   short, then long.
+
+### Radio Bluetooth profiles (Mode B: keep calls and media on CarPlay)
+
+In Mode B the iPhone is bonded to the radio's own Bluetooth, so the radio's HFP client takes calls into GM's
+in-call UI and its A2DP sink takes media, both away from CarPlay (`11` row BTD-1, `14` §9.1). The radio drops a
+profile listed in the global Android setting `bluetooth_disabled_profiles`, a bit mask of `1 << BluetoothProfile`
+id. It needs ADB (shell); the app cannot set it. It is global (every phone on the radio loses that profile through
+GM's own UI) and persists across restarts.
+
+| Profile | Id | Bit value | `dumpsys` service name |
+|---|---|---|---|
+| A2DP sink (phone media to the radio) | 11 | 2048 | `A2dpSinkService` |
+| AVRCP controller | 12 | 4096 | `AvrcpControllerService` |
+| HFP client (phone calls to the radio) | 16 | 65536 | `HeadsetClientService` |
+| PBAP client (phonebook) | 17 | 131072 | `PbapClientService` |
+| MAP client (messages) | 18 | 262144 | `MapClientService` |
+
+Add the values to combine: 67584 = HFP client + A2DP sink (bench-verified: calls and media through CarPlay with
+the iPhone's Bluetooth on). 0 (or unset, which reads `null`) disables nothing.
+
+```bash
+# What is disabled now: the value, then the profile ids its bits name (null = unset = nothing)
+adb shell settings get global bluetooth_disabled_profiles
+v=$(adb shell settings get global bluetooth_disabled_profiles | tr -d '\r'); [ "$v" = null ] && v=0
+for i in $(seq 0 31); do if [ $(( (v >> i) & 1 )) = 1 ]; then echo "disabled: profile id $i (bit $((1 << i)))"; fi; done
+
+# What is active now: the profile services running on the radio (a disabled profile is not listed)
+adb shell dumpsys bluetooth_manager | grep 'Profile: '
+
+# Disable HFP client + A2DP sink, then restart the radio's Bluetooth to apply it (no reboot)
+adb shell settings put global bluetooth_disabled_profiles 67584
+adb shell svc bluetooth disable; sleep 3; adb shell svc bluetooth enable
+
+# Revert (all profiles back), then the same Bluetooth restart
+adb shell settings put global bluetooth_disabled_profiles 0
+adb shell svc bluetooth disable; sleep 3; adb shell svc bluetooth enable
+```
+
+Expect, with 67584: `HeadsetClientService` and `A2dpSinkService` absent from the `Profile:` list (GATT, AVRCP
+controller, PBAP and MAP clients remain). The app checks too: 8 s into each Mode B session it logs `[btaudio]` and
+shows a toast if the radio's HFP client or A2DP sink is connected. A radio calibration can disable HFP instead
+(then only A2DP sink, 2048, is needed here); either way the `Profile:` list shows what is actually running.
 
 ### Run (scriptable — no tapping)
 

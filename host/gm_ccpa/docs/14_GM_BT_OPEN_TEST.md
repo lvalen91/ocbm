@@ -385,7 +385,8 @@ Three limitations as of 2026-11-29, tracked as `BTD-1`..`BTD-3` in [`11_HARDENIN
    Bluetooth left on, calls skip GM's in-call UI and play through CarPlay, and media plays through CarPlay with the
    radio's player off its Bluetooth source. The setting is global (every phone on the radio loses calls and
    Bluetooth audio through GM's own UI), persists across restarts, and is reverted with value 0 plus a Bluetooth
-   restart. It needs ADB (shell) access, so this app cannot apply it itself. Eight seconds into each Mode B session the app checks
+   restart. It needs ADB (shell) access, so this app cannot apply it itself (commands to read, decode, set and revert it and
+   to list the active profiles: `06_BRINGUP_RUNBOOK.md` §4 "Radio Bluetooth profiles"). Eight seconds into each Mode B session the app checks
    whether the radio's HFP client or A2DP sink is connected and, if so, logs a warning (`[btaudio]`) and shows a
    toast over the CarPlay screen.
 2. **Reconnect auto-launch.** `BtReconnectReceiver` (manifest receiver for `ACTION_ACL_CONNECTED`, matched to

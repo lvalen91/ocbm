@@ -51,7 +51,8 @@ on the truck. Check the installed build (§5) before reading a result against th
 
 Bench radio state (2026-12-04): CarPlay-only. The radio's own HFP client is disabled by a radio calibration and its
 A2DP sink over ADB with `Settings.Global` `bluetooth_disabled_profiles` = 2048 (67584 disables both over ADB alone;
-`11` row BTD-1, `14` §9.1). The `ASSISTANT` and `DIALER` roles and the `carplay-call` account enable are adb grants
+commands to read, set and revert it and to list the active profiles: `06` §4 "Radio Bluetooth profiles"; `11` row
+BTD-1, `14` §9.1). The `ASSISTANT` and `DIALER` roles and the `carplay-call` account enable are adb grants
 (`06` §4); like the USB grant they are lost on a full uninstall.
 
 ## 4. Verified vs pending
