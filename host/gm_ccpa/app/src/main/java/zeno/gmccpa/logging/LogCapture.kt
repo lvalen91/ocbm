@@ -216,7 +216,7 @@ object LogCapture {
      * on 2026-09-08: the app kept printing a grant recipe for a package that no longer exists on
      * the device, and `pm grant` fails with nothing but "Unknown package". Derived, it cannot drift
      * across the next rename (fixed 2026-09-09) — and it did not when the install package went back
-     * to android.car.usb.handler on 2026-10-15. BuildConfig is deliberately NOT used — the
+     * to android.car.usb.handler on 2026-10-15, nor back to zeno.gmccpa on 2026-12-04. BuildConfig is deliberately NOT used — the
      * canonical build (`tools/build_apk.sh`) is a raw kotlinc compile that generates no
      * BuildConfig class, and this module does not enable `buildFeatures { buildConfig true }`.
      */

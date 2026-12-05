@@ -19,7 +19,13 @@ import android.hardware.usb.UsbManager
  * No meta-data/device filter: those are matched for activities only. [UsbManager.EXTRA_DEVICE] is a
  * hint — anything that is not the OCBM device (0x1314:0x2d00) is logged and ignored here; the real
  * checks (enumeration, mode, permission) are AutoClaim's pre-check and policy. Never requests
- * permission, never starts an activity.
+ * permission.
+ *
+ * Auto-open (owner, 2026-12-04): in OCBM adapter mode it also starts the attach trampoline
+ * ([UsbAttachActivity] → MainActivity's attach path), so the app opens on box connect. Until 2026-12-04
+ * GM's fixed USB handler did that start (the app installed as `android.car.usb.handler` with an alias);
+ * as `zeno.gmccpa` the receiver does it. The background start relies on the SYSTEM_ALERT_WINDOW grant
+ * (`install -g`), as [BtReconnectReceiver]'s does for Radio mode.
  */
 class AdapterAttachReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -31,6 +37,15 @@ class AdapterAttachReceiver : BroadcastReceiver() {
             ProbeLog.sub("autoclaim").i("auto-claim (usb-attach): ignored — not the OCBM device")
             return
         }
-        AutoClaim.trigger(context.applicationContext, AutoClaim.Origin.USB_ATTACH)
+        val app = context.applicationContext
+        AutoClaim.trigger(app, AutoClaim.Origin.USB_ATTACH)
+        if (ModePrefs.mode(app) != AppMode.OCBM) return   // Radio mode / no mode yet: never open on a USB attach
+        runCatching {
+            app.startActivity(Intent(app, UsbAttachActivity::class.java)
+                .setAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+                .putExtra(UsbManager.EXTRA_DEVICE, dev)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onSuccess { ProbeLog.sub("autoclaim").i("usb-attach: opening the app (attach trampoline)") }
+         .onFailure { ProbeLog.sub("autoclaim").e("usb-attach: app open FAILED: ${it.javaClass.simpleName}: ${it.message}") }
     }
 }

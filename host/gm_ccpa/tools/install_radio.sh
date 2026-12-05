@@ -36,11 +36,11 @@ if [ -z "$APK" ]; then
     [ -n "$APK" ] || { echo "FATAL: no apk/gmccpa-debug-*.apk — run tools/build_apk.sh first" >&2; exit 2; }
 fi
 [ -f "$APK" ] || { echo "FATAL: APK not found: $APK" >&2; exit 2; }
-# The package comes from the APK itself (x86_64 builds install as android.car.usb.handler, arm64 as zeno.gmccpa).
+# The package comes from the APK itself (zeno.gmccpa since 2026-12-04; android.car.usb.handler before).
 AAPT2="$(ls -d "$SDK"/build-tools/*/aapt2 2>/dev/null | sort -V | tail -1 || true)"
 PKG=""
 [ -n "$AAPT2" ] && PKG="$("$AAPT2" dump packagename "$APK" 2>/dev/null || true)"
-if [ -z "$PKG" ]; then case "$APK" in *-arm64-v8a*) PKG=zeno.gmccpa ;; *) PKG=android.car.usb.handler ;; esac; fi
+[ -n "$PKG" ] || PKG=zeno.gmccpa
 
 # ---- device ----------------------------------------------------------------------------------------
 if [ -z "${ADB_SERIAL:-}" ]; then

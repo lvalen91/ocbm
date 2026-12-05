@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Launcher icon (owner, 2026-12-04): screen outline, play triangle, three wireless arcs. Paths are the
+  owner's design (viewBox 0 0 1024 1024). Matched to the GM HomeScreen's own tile glyphs (Phone, Cameras,
+  Settings, Wi-Fi Hotspot): the same flat grey #919191 sampled from them, a stroke about as heavy as theirs,
+  and the glyph scaled to fill the width the way theirs do. The group scales the glyph (bounds x 69..955,
+  y 210..815, already centred) by 1.06 about the viewport centre (on screen ~89 px wide, like Cameras 87 and Trailering 91);
+  strokeWidth is in path units: 29 * 1.06 = 31 viewport units.
+
+  Deliberately a PLAIN 48dp drawable, NOT an <adaptive-icon>: on the HomeScreen an adaptive icon with a
+  transparent background renders as a black disc (device-proven 2026-10-15). No roundIcon, same reason.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="1024"
+    android:viewportHeight="1024">
+    <group
+        android:pivotX="512"
+        android:pivotY="512"
+        android:scaleX="1.06"
+        android:scaleY="1.06">
+        <path
+            android:pathData="M 391.881 722.052 L 138.999 722.052 C 120.562 722.052 102.862 714.759 89.825 701.79 C 76.788 688.821 69.456 671.214 69.456 652.873 L 69.456 278.679 C 69.456 260.338 76.788 242.731 89.825 229.762 C 102.862 216.793 120.562 209.5 138.999 209.5 L 885.001 209.5 C 903.438 209.5 921.138 216.793 934.175 229.762 C 947.212 242.731 954.544 260.338 954.544 278.679 L 954.544 652.873 C 954.544 671.214 947.212 688.821 934.175 701.79 C 921.138 714.759 903.438 722.052 885.001 722.052 L 689.017 722.052"
+            android:fillColor="#00000000"
+            android:strokeColor="#FF919191"
+            android:strokeWidth="29"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+        <path
+            android:pathData="M 455.734 629.604 L 455.734 814.5 L 626.113 722.052 Z"
+            android:fillColor="#00000000"
+            android:strokeColor="#FF919191"
+            android:strokeWidth="29"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+        <path
+            android:pathData="M 429.023 556.966 C 443.582 543.429 461.727 533.69 481.624 528.734 C 501.522 523.779 522.478 523.779 542.376 528.734 C 562.273 533.69 580.418 543.429 594.977 556.966 M 346.046 479.896 C 375.163 452.821 411.453 433.343 451.248 423.432 C 491.044 413.521 532.956 413.521 572.752 423.432 C 612.547 433.343 648.837 452.821 677.954 479.896 M 263.069 402.825 C 306.745 362.213 361.18 332.997 420.873 318.13 C 480.565 303.262 543.435 303.262 603.127 318.13 C 662.82 332.997 717.255 362.213 760.931 402.825"
+            android:fillColor="#00000000"
+            android:strokeColor="#FF919191"
+            android:strokeWidth="29"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"/>
+    </group>
+</vector>

@@ -26,13 +26,15 @@ places: the Realtek part must load its WLAN driver before Bluetooth will attach,
 (§2), and the two boxes derive different identities (each box's Bluetooth name is derived from its own
 identity), so a phone bonded to one holds no record for the other.
 
-**Install identity and USB attach.** The app installs as package `android.car.usb.handler` (classes stay
-`zeno.gmccpa.*`; `tools/build_apk.sh` `INSTALL_PKG`). GM's fixed USB handler is that literal package, so on
-every USB host attach the framework grants device permission to this uid and then starts
-`android.car.usb.handler.UsbHostManagementActivity`, which the manifest declares as an alias onto
-`UsbAttachActivity` (post-grant entry). `AdapterAttachReceiver` (manifest receiver for
-`USB_DEVICE_ATTACHED`) is the route that runs before the grant; its broadcast can precede the grant, so
-its background pre-check may read "no permission". `UsbAttachActivity` also carries the `device_filter.xml`
+**Install identity and USB attach.** The app installs as package `zeno.gmccpa`, app list name "OCBM" (classes
+`zeno.gmccpa.*`; `tools/build_apk.sh` `INSTALL_PKG`). From 2026-10-15 to 2026-12-04 it installed as
+`android.car.usb.handler`, the literal package of GM's fixed USB handler, so the framework granted it device
+permission and started an alias (`…UsbHostManagementActivity` onto `UsbAttachActivity`) on every attach; that
+alias is gone. The live attach route is `AdapterAttachReceiver` (manifest receiver for `USB_DEVICE_ATTACHED`):
+it triggers the background auto-claim and, in OCBM adapter mode, starts the attach trampoline itself, so the app
+still opens on box connect (Radio mode opens on the iPhone's Bluetooth connect, `BtReconnectReceiver`). The claim
+needs the persistent USB grant (`06` §4, `UsbGrant`, or "always open" once in the system dialog); without it a
+Start asks through the app's claim loop. `UsbAttachActivity` also carries the `device_filter.xml`
 filter for `0x1314:0x2d00`; the ordinary resolver path to it does not run on this unit.
 
 The USB permission prompt is removed by a *persistent* grant written once over adb by an `app_process`

@@ -14,7 +14,7 @@ access boundaries, codec inventory, two resolved protocol investigations, debloa
 Target: `gm/full_gminfo37_gb/gminfo37:12/W231E-Y181.3.2-SIHM22B-499.3/231:user/release-keys`,
 Android 12 / API 32 (the Y181B truck; the bench radio is a Y175), SELinux Enforcing, verified-boot green, `ro.debuggable=0`, GAS build (Play Store +
 GMS present at the factory; the debloat script uninstalls both per-user, see §8). Installs as package
-`android.car.usb.handler` (owner request); source classes are `zeno.gmccpa.*`
+`zeno.gmccpa` (owner, 2026-12-04; `android.car.usb.handler` before); source classes are `zeno.gmccpa.*`
 (`app/build.gradle:20,26`, `tools/build_apk.sh` `INSTALL_PKG`).
 
 ---

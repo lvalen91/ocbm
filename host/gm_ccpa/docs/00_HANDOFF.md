@@ -13,7 +13,7 @@ Authority on conflict: 04, then 05, then 12, then 11.
 ## 1. What this is
 
 A wireless-only CarPlay receiver running as an unprivileged app on a GM Info 3.7 head unit (`gminfo37`,
-Android 12 / API 32, x86_64; installed package `android.car.usb.handler`, classes `zeno.gmccpa.*`). The iPhone
+Android 12 / API 32, x86_64; installed package `zeno.gmccpa`, classes `zeno.gmccpa.*`). The iPhone
 streams CarPlay to the app over the vehicle's own 5 GHz hotspot. In the default connection mode (`AppMode.OCBM`),
 a Carlinkit CPC200-CCPA on USB, speaking OCBM, supplies only the Bluetooth radio and the MFi coprocessor. The app
 uses only these parts; the box still carries the complete OCBM set, as every OCBM install does. An opt-in AuthV3
@@ -73,7 +73,7 @@ verified on the bench radio with the `ASSISTANT` role held (2026-12-03, Mode B; 
 
 Next actions, in order:
 
-1. Confirm what is on the radio: `dumpsys package android.car.usb.handler` (versionName), `UsbGrant status`,
+1. Confirm what is on the radio: `dumpsys package zeno.gmccpa` (versionName), `UsbGrant status`,
    `READ_LOGS`; re-run the USB grant (`06` §4) and `READ_LOGS` grant (`06` §8.1) as needed.
 2. At the next truck failure, export logs (`06` §8) and record the time and installed build.
 3. Run the pending bench checks listed in `11` ("Still pending bench checks").
@@ -100,7 +100,7 @@ lines found.
   (iPhone re-pairs; the uid changes, so the USB grant, the `ASSISTANT`/`DIALER` roles and the `carplay-call` account
   enable are re-run, `06` §4); `uninstall -k` keeps data.
 - 30 s between any uninstall and reinstall.
-- Rolling back to an older artifact needs `adb uninstall -k android.car.usb.handler` first (`versionCode` is the
+- Rolling back to an older artifact needs `adb uninstall -k zeno.gmccpa` first (`versionCode` is the
   commit count). The frozen golden build `netprobe-debug-v4.0.apk` (tag `baseline-2026-08-05-working`) is NOT in
   this tree; it exists only in the archived standalone `gm_ccpa` checkout, which is also the archive of record for
   `evidence/` and for the pre-merge commit hashes (they do not resolve in `ocbm`). Do not delete that checkout.
@@ -155,11 +155,11 @@ lines found.
   has only `host/uart_cmd.sh`, which has the incompatible signature `"shell command" [read_seconds]` and fails
   against these examples). One or two short commands per call; long compounds get garbled.
 - Package/activity names: `am`/`appops`/`pm grant`/`force-stop`/`uninstall`/`dumpsys package` take
-  `android.car.usb.handler`; activity components are `android.car.usb.handler/zeno.gmccpa.<Class>` (e.g.
-  `MainActivity.kt` KDoc `am start` example). `tools/build_apk.sh` sets the package at link time (`INSTALL_PKG`);
-  the manifest declares `android.car.usb.handler.UsbHostManagementActivity` as an `<activity-alias>` onto
-  `UsbAttachActivity`, the component GM's fixed handler starts after its grant. Switching to a different package
-  is an uninstall + reinstall.
+  `zeno.gmccpa`; activity components are `zeno.gmccpa/zeno.gmccpa.<Class>` (e.g.
+  `MainActivity.kt` KDoc `am start` example). `tools/build_apk.sh` sets the package at link time (`INSTALL_PKG`).
+  It was `android.car.usb.handler` (GM's USB fixed-handler package, with an alias for its component) until
+  2026-12-04. Switching to a different package is an uninstall + reinstall (a separate app; re-run the grants,
+  `tools/install_radio.sh`).
 - Mac toolchain: Android SDK at `~/Library/Android/sdk` (hard-coded in the scripts), kotlinc 2.3.10, Gradle-free `tools/build_apk.sh` (Java 21 fights AGP
   7.4). Compile against `android-32`: newer SDKs let API 33+ symbols resolve and `NoSuchMethodError` on the unit.
   Rust core: NDK `30.0.15729638`, target `x86_64-linux-android`, not `cargo-ndk` (panics on this workspace),

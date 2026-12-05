@@ -207,8 +207,8 @@ class MainActivity : Activity() {
      * squat was SUPPOSED to make the framework grant our UID USB permission silently on every attach;
      * corrected 2026-09-10, it did not — the app still needed the user to grant adapter permission,
      * which is why it was reverted. The squat was reverted; the install package was `zeno.gmccpa`
-     * 2026-09-08..10-15. Since 2026-10-15 it is `android.car.usb.handler` again, owner request, and
-     * the fixed handler starts this trampoline through the manifest's activity-alias.)
+     * 2026-09-08..10-15, `android.car.usb.handler` again 2026-10-15..12-04 with a fixed-handler alias,
+     * and `zeno.gmccpa` since 2026-12-04, owner request.)
      * In a wireless-only design this attach is also the only physical trigger there is. Device-proven
      * 2026-08-17. The bring-up itself (credentials, receiver first, then the link; no CT_SUBSCRIBE
      * under a live session) is [SessionCore.onAdapterAttached], on the command executor.
@@ -230,11 +230,9 @@ class MainActivity : Activity() {
 
     /**
      * Scriptable entry point, so bring-up can be driven from a shell instead of by tapping:
-     *   adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run ocbm_selftest
-     *   (the am component is <install-pkg>/<class>. Install package and class package DIFFER again
-     *    since 2026-10-15 (android.car.usb.handler vs zeno.gmccpa, owner request), so the short
-     *    `/.MainActivity` form does not work; this example said zeno.gmccpa/… 2026-09-09..10-15.
-     *    Never re-hard-code it in a
+     *   adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run ocbm_selftest
+     *   (the am component is <install-pkg>/<class>; both are zeno.gmccpa since 2026-12-04 (they
+     *    differed 2026-10-15..12-04, android.car.usb.handler). Never re-hard-code it in a
      *    printed string — see LogCapture.grantCmdForUser, which derives it from ctx.packageName.
      *    See the manifest header.)
      * Accepts: ocbm_selftest | ocbm_link | ocbm_state | ocbm_disconnect | ocbm_forget | ocbm_stop

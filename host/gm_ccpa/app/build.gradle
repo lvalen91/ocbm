@@ -17,13 +17,13 @@ plugins {
 }
 
 android {
-    namespace "zeno.gmccpa"  // the CLASS package; the install id below differs on purpose (2026-10-15)
+    namespace "zeno.gmccpa"  // the CLASS package; the install id below is the same since 2026-12-04
     compileSdk 32
 
     defaultConfig {
-        // android.car.usb.handler DELIBERATELY again, owner request 2026-10-15 (GM's USB fixed-handler
-        // package). Must match INSTALL_PKG in tools/build_apk.sh, which is what actually builds the APK.
-        applicationId "android.car.usb.handler"
+        // zeno.gmccpa (owner, 2026-12-04; android.car.usb.handler 2026-10-15..12-04). Must match INSTALL_PKG
+        // in tools/build_apk.sh, which is what actually builds the APK.
+        applicationId "zeno.gmccpa"
         minSdk 32          // owner decision OD-4 (2026-10-06): the app targets API 32 (GM Info 3.7) only — was 26
         targetSdk 32       // Android 12 (GM Info 3.7 / API 32)
         versionCode 7        // stub, Studio-only — build_apk.sh injects the real code (commit count)

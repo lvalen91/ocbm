@@ -374,7 +374,7 @@ POST /feedback every 2 s
 > `[cprx] acceptLoop: BindException: EADDRINUSE`, then a second `claimed interface 0`, then `read: rapid -1
 > x50 — device gone`, and a `consecutive=` counter that only climbs (it resets to 0 on any successful write,
 > so a monotonic climb means nothing has been written since). Verify with `grep -c "claimed interface 0"`;
-> it must be exactly **1**. When re-launching by hand, `adb shell am force-stop android.car.usb.handler`
+> it must be exactly **1**. When re-launching by hand, `adb shell am force-stop zeno.gmccpa`
 > before `am start`.
 
 - **Streams are not batched.** `audio(102)` arrived ~4 minutes after `screen(110)` in the reference run.
@@ -568,7 +568,7 @@ the next pair writes `NEW_LINK_KEY ... store_hint=1`; that pair of lines is the 
 
 Health check (derive the uid — it changes on every reinstall):
 ```bash
-APPID=$(adb shell dumpsys package android.car.usb.handler | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)
+APPID=$(adb shell dumpsys package zeno.gmccpa | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)
 adb shell "cat /proc/net/tcp6" | awk -v u="$((1000000 + APPID))" '$8==u && $4=="01"'
 ```
 4–6 established sockets plus `POST /feedback` every 2 s is a healthy session.

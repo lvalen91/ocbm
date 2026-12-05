@@ -11,7 +11,7 @@
 # Usage:
 #   ./adb_radio_probe.sh                 # probe the only/attached device
 #   ANDROID_SERIAL=<serial> ./adb_radio_probe.sh
-#   APP=android.car.usb.handler ./adb_radio_probe.sh    # also introspect a sideloaded app's grants
+#   APP=zeno.gmccpa ./adb_radio_probe.sh    # also introspect a sideloaded app's grants
 #   USERS="0 10" ./adb_radio_probe.sh       # which Android users to enumerate packages for
 #
 # Packages are PER ANDROID USER. `pm list packages` with no --user reports the CALLING user, which
@@ -22,7 +22,7 @@
 
 set -u
 ADB="${ADB:-adb}"
-APP="${APP:-android.car.usb.handler}"   # gm_ccpa install package (zeno.gmccpa 2026-09-08..10-15)
+APP="${APP:-zeno.gmccpa}"   # gm_ccpa install package (android.car.usb.handler 2026-10-15..12-04)
 USERS="${USERS:-0 10}"
 STAMP="$(date +%Y%m%d_%H%M%S)"
 # Output goes to /tmp (override with GM_OUT), never beside the script: a capture written into tools/

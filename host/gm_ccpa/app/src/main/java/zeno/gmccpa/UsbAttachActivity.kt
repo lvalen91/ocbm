@@ -51,7 +51,9 @@ import zeno.gmccpa.ocbm.UsbBulkTransport
  * transport death (MainActivity `BoxRelink`). [UsbBulkTransport] polls `hasPermission()` as the
  * authoritative signal, so the loop simply waits until the grant exists.
  *
- * **2026-10-15 (owner request): the app installs as `android.car.usb.handler` again**, and the
+ * **2026-12-04 (owner): the app installs as `zeno.gmccpa`; the fixed-handler alias below is gone**, so
+ * this trampoline is again only the ordinary resolver's (dormant on this unit). History, 2026-10-15..12-04:
+ * the app installed as `android.car.usb.handler` again, and the
  * manifest declares `android.car.usb.handler.UsbHostManagementActivity` as an `<activity-alias>` onto
  * THIS class — so the fixed-handler path resolves to us again, grants this uid permission and then
  * starts this trampoline for every USB attach (the class itself stays `zeno.gmccpa`). The two
@@ -191,8 +193,8 @@ class UsbAttachActivity : Activity() {
         log.i("attach ctx: uid=$uid user=${uid / 100_000} pid=${Process.myPid()} process_age=${ageMs}ms")
 
         val pkg = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull()
-        // via = the component the framework started: the fixed-handler alias
-        // (android.car.usb.handler.UsbHostManagementActivity) or the ordinary resolver's UsbAttachActivity.
+        // via = the component the framework started (the ordinary resolver's UsbAttachActivity; until
+        // 2026-12-04 also the fixed-handler alias android.car.usb.handler.UsbHostManagementActivity).
         log.i("attach ctx: pkg=$packageName via=${intent?.component?.className} v=${pkg?.versionName} src=${applicationInfo.sourceDir}")
 
         if (dev == null) return SessionSummary.SerialOutcome.UNKNOWN

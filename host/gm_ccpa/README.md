@@ -72,7 +72,7 @@ below, which is reached over `CH_MFI` and applies to the default (OCBM) mode onl
 | | |
 |---|---|
 | Head unit | GM Info 3.7, AAOS API 32, x86_64, 2400x960: Y181B (truck, daily use), Y175 (bench radio) |
-| Package | `android.car.usb.handler` (GM's USB fixed-handler name); classes `zeno.gmccpa.*` |
+| Package | `zeno.gmccpa` (app list name "OCBM"; `android.car.usb.handler` until 2026-12-04); classes `zeno.gmccpa.*` |
 | Video | HEVC 2400x960, hardware decoder `OMX.Intel.hw_vd.h265`, HWC `composition=DEVICE` |
 | Audio | AAC-LC 48 kHz out, AAC-ELD voice, mic uplink |
 | Core | Rust receiver/pairing/MFi via JNI, cross-built for `x86_64-linux-android` |
@@ -125,7 +125,7 @@ bash tools/install_radio.sh            # --fresh: uninstall first; --bt-profiles
 
 # By hand: confirm `adb shell am get-current-user` prints the driver user (10 or 11) first; wait 30 s between an uninstall and a reinstall.
 adb install --user 10 -g -r -i com.android.vending apk/gmccpa-debug-<STAMP>.apk
-adb shell "am start -n android.car.usb.handler/zeno.gmccpa.MainActivity"   # then press Start
+adb shell "am start -n zeno.gmccpa/zeno.gmccpa.MainActivity"   # then press Start
 ```
 
 Hotspot credentials are entered once in the app (none are compiled in). Everything else (logging revival, USB
@@ -181,7 +181,7 @@ in the standalone `gm_ccpa` archive checkout, which is the archive of record. `e
 name files there; they are not paths in this tree.
 
 `versionCode` is the commit count, so the golden build cannot be installed over a newer one with `-r`: run
-`adb uninstall -k android.car.usb.handler` first (`-k` keeps the data). A build under another package name is a
+`adb uninstall -k zeno.gmccpa` first (`-k` keeps the data). A build under another package name is a
 separate app, not an upgrade: uninstall it fully. A pairing made by a current build does not match the golden
-build's fixed key, nor the reverse: expect a re-pair. A plain `adb uninstall android.car.usb.handler` also removes
+build's fixed key, nor the reverse: expect a re-pair. A plain `adb uninstall zeno.gmccpa` also removes
 the pairing, the accessory key and the saved hotspot.

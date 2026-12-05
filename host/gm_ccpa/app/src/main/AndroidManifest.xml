@@ -1,12 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  INSTALL PACKAGE IS android.car.usb.handler AGAIN, DELIBERATELY (owner request 2026-10-15: recent bench
-  testing used that package name). package="zeno.gmccpa" below is the CLASS package / Gradle namespace
-  and stays; tools/build_apk.sh renames the installed id at link time (aapt2 link rename-manifest-package,
-  = Gradle applicationId). Every component name is fully qualified, so nothing below moves. Use
-  android.car.usb.handler/zeno.gmccpa.<Class> in am commands (a short ".<Class>" would resolve against
-  android.car.usb.handler and miss). The history below is kept as history: between 2026-09-08 and
-  2026-10-15 the install package was zeno.gmccpa.
+  INSTALL PACKAGE IS zeno.gmccpa (owner, 2026-12-04), the same as the class package below; app label "OCBM".
+  tools/build_apk.sh still sets the installed id at link time (aapt2 link rename-manifest-package, = Gradle
+  applicationId). History: android.car.usb.handler until 2026-09-08, zeno.gmccpa 2026-09-08..10-15,
+  android.car.usb.handler (GM's USB fixed-handler package, with an alias for its component) 2026-10-15..12-04.
+  Leaving that package drops only GM's fixed-handler start + grant on attach; the live attach route
+  (AdapterAttachReceiver + the persistent USB grant) does not depend on the package name.
 
   It used to be android.car.usb.handler — a deliberate squat on the stock component GM points its
   config_UsbDeviceConnectionHandling_component at, on the theory that squatting the name would earn a
@@ -31,8 +30,7 @@
 
   Component android:name values stay FULLY QUALIFIED. They no longer have to be (a leading '.' would
   resolve correctly again), but they are unambiguous and it keeps the diff off every component line.
-  (2026-09-08..10-15: adb/am commands took zeno.gmccpa. Since 2026-10-15 they take
-  android.car.usb.handler — see README and docs/06.)
+  adb/am commands take zeno.gmccpa/zeno.gmccpa.<Class> (README, docs/06).
 -->
 <!-- NO versionCode/versionName here, deliberately (2026-09-11). `aapt2 link` honours its
      version-code/version-name flags only when the manifest declares NEITHER, so tools/build_apk.sh
@@ -55,7 +53,7 @@
          `development` flag means adb can grant it, and a permission can only be granted if the
          package DECLARES it — hence this line. One-time bench step, survives reboots and
          `install -r`, lost only on a full uninstall:
-           adb shell pm grant android.car.usb.handler android.permission.READ_LOGS
+           adb shell pm grant zeno.gmccpa android.permission.READ_LOGS
          Without it the logger still captures this app's own process (no permission needed); with
          it, it also captures GM's CarPlay receiver, wpa_supplicant and the USB stack — the parts
          of the USB-grant and Bluetooth faults that happen before our process exists. -->
@@ -140,13 +138,12 @@
          owner's decision is that a second rules surface is more than the threat warrants on a head
          unit that is never the source of a phone-style migration. Not an oversight; do not add it
          without re-opening that decision. -->
-    <!-- icon: outline USB trident in the HomeScreen's own grey wireframe style. Without it the tile
-         showed the stock Android robot. It is a PLAIN vector on purpose: an <adaptive-icon> renders a
-         transparent background as a black disc (see the comment in res/drawable/ic_launcher_usb.xml).
-         No roundIcon, for the same reason. -->
+    <!-- icon: the owner's outline glyph (res/drawable/ic_launcher_ocbm.xml, 2026-12-04; was a USB trident).
+         It is a PLAIN vector on purpose: an <adaptive-icon> renders a transparent background as a black
+         disc on the GM HomeScreen (device-proven 2026-10-15). No roundIcon, for the same reason. -->
     <application
-        android:label="GM CCPA"
-        android:icon="@drawable/ic_launcher_usb"
+        android:label="OCBM"
+        android:icon="@drawable/ic_launcher_ocbm"
         android:allowBackup="false"
         android:theme="@android:style/Theme.DeviceDefault">
 
@@ -162,8 +159,8 @@
              this unit (corrected 2026-10-08, plan v5.9 D6): GM routes attach to an absent fixed
              handler, so the resolver never launches it; AdapterAttachReceiver is the live route.
              Kept as the fallback for a unit whose resolver does run. Before 2026-09-08 this was the
-             fixed-handler squat (android.car.usb.handler.UsbHostManagementActivity); since 2026-10-15
-             that component exists again as the activity-alias right below. -->
+             fixed-handler squat (android.car.usb.handler.UsbHostManagementActivity); 2026-10-15..12-04 an
+             activity-alias of that name pointed here (removed with the zeno.gmccpa package). -->
         <activity
             android:name="zeno.gmccpa.UsbAttachActivity"
             android:exported="true"
@@ -178,22 +175,6 @@
             <meta-data android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter"/>
         </activity>
-        <!-- THE FIXED-HANDLER COMPONENT (2026-10-15, with the android.car.usb.handler install package).
-             GM's config_UsbDeviceConnectionHandling_component is the literal
-             android.car.usb.handler/android.car.usb.handler.UsbHostManagementActivity. On every USB
-             host attach the framework (deviceAttachedForFixedHandler) broadcasts, grants device
-             permission to this package's uid, then starts THAT component explicitly. Same component
-             name as the pre-2026-09-08 squat class, but as an alias onto UsbAttachActivity so no class
-             leaves zeno.gmccpa. The grant itself needs only the package; the alias is what gives a
-             post-grant entry: AdapterAttachReceiver's broadcast is sent BEFORE the grant, so its
-             background pre-check can read "no permission" and SKIP_NO_GRANT, while this start comes
-             after it on the same system_server thread. It fires for EVERY USB device; the trampoline
-             ignores anything that is not 0x1314:0x2d00. No intent-filter: one plug must not resolve
-             to two activities of this app on a unit whose ordinary resolver runs. -->
-        <activity-alias
-            android:name="android.car.usb.handler.UsbHostManagementActivity"
-            android:targetActivity="zeno.gmccpa.UsbAttachActivity"
-            android:exported="true"/>
 
         <activity
             android:name="zeno.gmccpa.MainActivity"
@@ -340,7 +321,7 @@
             android:name="com.android.automotive"
             android:resource="@xml/automotive_app_desc" />
         <!-- Fully qualified like every other component here — NECESSARY again since 2026-10-15: the
-             applicationId is android.car.usb.handler, so a leading '.' would resolve against it. -->
+             applicationId and the class package are both zeno.gmccpa. -->
         <!-- plan v5.9 D6 trigger T1: the adapter attached (hot plug, box reboot) with the app closed.
              exported=false: the sender is system_server (its uid passes any receiver check); a shell
              or app broadcast is refused. One action, no meta-data (device filters are matched for

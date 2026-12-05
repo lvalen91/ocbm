@@ -104,7 +104,7 @@ The gate's first step, `tools/tree_artifact_guard.sh`, FAILS on any real
   symlink; the STAMP is the only tie between a binary and its sources.
 - Dirty builds on one commit share a `versionCode`; identity is in `versionName`/`build_sha`.
 - An artifact with a higher `versionCode` cannot be installed over a newer build with `-r`: roll back with
-  `adb uninstall -k android.car.usb.handler` first (`-k` keeps the data, so the pairing survives).
+  `adb uninstall -k zeno.gmccpa` first (`-k` keeps the data, so the pairing survives).
 
 **Install (owner-set).** Confirm `adb shell am get-current-user` prints `10`; stop and report if not.
 
@@ -120,13 +120,12 @@ adb install --user 10 -g -r -i com.android.vending apk/gmccpa-debug-<STAMP>.apk
   `carplay_peers.bin`, the per-install accessory seed and the saved hotspot details (iPhone must re-pair, hotspot
   dialog returns); use `uninstall -k` only to keep them.
 
-The package is `android.car.usb.handler`, source classes `zeno.gmccpa.*`; every `am`/`pm`/`appops`/`dumpsys`
-command targets the package. Activities are `android.car.usb.handler/zeno.gmccpa.<Activity>`; the short
-`/.MainActivity` form resolves against the package and fails. Uninstall any old `zeno.gmccpa` install, or two
-copies coexist, each with its own `AdapterAttachReceiver` auto-claim. GM's fixed handler starts the manifest
-alias `android.car.usb.handler.UsbHostManagementActivity` (target `UsbAttachActivity`) on each attach, after
-granting this uid. Not bench-verified: whether that makes the persistent grant below redundant. Keep running
-`UsbGrant grant` after a reinstall.
+The package is `zeno.gmccpa`, source classes `zeno.gmccpa.*`; every `am`/`pm`/`appops`/`dumpsys`
+command targets the package. Activities are `zeno.gmccpa/zeno.gmccpa.<Activity>`; the short
+`/.MainActivity` form also works now that both are `zeno.gmccpa`. Uninstall any old `android.car.usb.handler`
+install (the package until 2026-12-04), or two copies coexist, each with its own `AdapterAttachReceiver`
+auto-claim. GM's fixed-handler start + grant applied only to that old package; for OCBM mode run `UsbGrant grant`
+after every reinstall.
 
 ### One-step install + grants (radio on this machine's ADB)
 
@@ -147,7 +146,7 @@ needs owner approval):
 
 ```bash
 CLASSPATH=/data/local/tmp/usbgrant.dex app_process /system/bin UsbGrant <list|grant|revoke|status> [pkg] [userId]
-# e.g. ... UsbGrant grant android.car.usb.handler 10     (adapter attached)
+# e.g. ... UsbGrant grant zeno.gmccpa 10     (adapter attached)
 ```
 
 - Key: the adapter's descriptor strings and serial, plus the app uid and user. Re-run after any
@@ -180,13 +179,13 @@ media browser within ~1 s and CarPlay is live again ~4 s later. To stop it:
 
 **SYSTEM_ALERT_WINDOW rule** (admits the background FGS start and the CarPlay screen's background launch):
 effective = appop `allow`, OR appop `default` AND permission granted. `install -g` grants it. Never set the
-appop to `ignore`/`deny` (overrides the grant); `appops set --user 10 android.car.usb.handler
+appop to `ignore`/`deny` (overrides the grant); `appops set --user 10 zeno.gmccpa
 SYSTEM_ALERT_WINDOW allow` is optional and lost on uninstall. Preflight (read-only, no serials):
 
 ```bash
-adb shell appops get --user 10 android.car.usb.handler SYSTEM_ALERT_WINDOW
-adb shell dumpsys package android.car.usb.handler | grep -c 'android.permission.SYSTEM_ALERT_WINDOW: granted=true'
-adb shell cmd package query-receivers --user 10 -a android.hardware.usb.action.USB_DEVICE_ATTACHED | grep -c android.car.usb.handler
+adb shell appops get --user 10 zeno.gmccpa SYSTEM_ALERT_WINDOW
+adb shell dumpsys package zeno.gmccpa | grep -c 'android.permission.SYSTEM_ALERT_WINDOW: granted=true'
+adb shell cmd package query-receivers --user 10 -a android.hardware.usb.action.USB_DEVICE_ATTACHED | grep -c zeno.gmccpa
 adb logcat -d -b all | grep -a -E 'auto-claim \(|link hold|stop flag' | tail -20
 ```
 
@@ -234,10 +233,10 @@ speechRecognition`). The 2026-11-29 failure was most likely the role not being h
   `CallsManager: answerCall` → `[tcom] >>> onAnswer`. No GM call screen. Setup over adb (lost on a full uninstall):
 
 ```bash
-adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run telecom_ring   # registers the account
-adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run telecom_end
-adb shell telecom set-phone-account-enabled android.car.usb.handler/zeno.gmccpa.telecom.CarPlayConnectionService carplay-call 10
-adb shell cmd role add-role-holder --user 10 android.app.role.DIALER android.car.usb.handler
+adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run telecom_ring   # registers the account
+adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run telecom_end
+adb shell telecom set-phone-account-enabled zeno.gmccpa/zeno.gmccpa.telecom.CarPlayConnectionService carplay-call 10
+adb shell cmd role add-role-holder --user 10 android.app.role.DIALER zeno.gmccpa
 # restore GM's dialer: adb shell cmd role add-role-holder --user 10 android.app.role.DIALER com.android.car.dialer
 ```
 
@@ -266,14 +265,14 @@ Mechanism and design: `04_SYSTEM_MODEL.md` §4e.
 ```bash
 adb shell dumpsys role | grep -A2 'name=android.app.role.ASSISTANT'          # note it: the restore target
 # (`cmd role get-role-holders` does not exist on this Android 12 build: "Unknown command")
-adb shell cmd role add-role-holder --user 10 android.app.role.ASSISTANT android.car.usb.handler
+adb shell cmd role add-role-holder --user 10 android.app.role.ASSISTANT zeno.gmccpa
 # Firmware normally writes both settings on role grant (observed); check them:
-adb shell settings --user 10 get secure voice_interaction_service   # android.car.usb.handler/zeno.gmccpa.assist.AssistantService
+adb shell settings --user 10 get secure voice_interaction_service   # zeno.gmccpa/zeno.gmccpa.assist.AssistantService
 adb shell settings --user 10 get secure assistant                   # same value
 # If they did not follow, re-run add-role-holder (preferred). A settings-only fallback must set BOTH keys
 # (GMCarInputService calls getAssistComponentForUser) and is fragile: the observer re-runs at user start.
-adb shell settings --user 10 put secure voice_interaction_service android.car.usb.handler/zeno.gmccpa.assist.AssistantService
-adb shell settings --user 10 put secure assistant android.car.usb.handler/zeno.gmccpa.assist.AssistantService
+adb shell settings --user 10 put secure voice_interaction_service zeno.gmccpa/zeno.gmccpa.assist.AssistantService
+adb shell settings --user 10 put secure assistant zeno.gmccpa/zeno.gmccpa.assist.AssistantService
 # Restore the previous assistant (the role is exclusive; this replaces Google Assistant for user 10):
 adb shell cmd role add-role-holder --user 10 android.app.role.ASSISTANT <previous holder>
 ```
@@ -287,7 +286,7 @@ Revive logging first (§7). Watch: `adb logcat -s NETPROBE GMCarInputService | g
 Expected on a short press:
 
 ```
-[vis  ] ASSISTANT status (service): roleHeld=true voice_interaction_service=android.car.usb.handler/zeno.gmccpa.assist.AssistantService ...
+[vis  ] ASSISTANT status (service): roleHeld=true voice_interaction_service=zeno.gmccpa/zeno.gmccpa.assist.AssistantService ...
 [vis  ] service created / service ready (connected; assist structure + screenshot disabled)
 GMCarInputService: Receive Voice Assist Key Short Press / voice key, invoke AssistUtils
 [vis  ] session onShow showFlags=0x23 (WITH_ASSIST|WITH_SCREENSHOT|SOURCE_PUSH_TO_TALK) pushToTalk=true
@@ -362,11 +361,11 @@ shows a toast if the radio's HFP client or A2DP sink is connected. A radio calib
 
 ```bash
 # framing + state machine, no hardware needed at all
-adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run ocbm_selftest
+adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run ocbm_selftest
 
 # the real link. NOTE the nested quotes: an SSID with a space is otherwise split by the remote
 # shell and every later --es extra is silently swallowed by `am`.
-adb shell "am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run ocbm_link \
+adb shell "am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run ocbm_link \
   --es ssid '<vehicle SSID>' --es pass '<passphrase>'"
 
 adb logcat -d -s NETPROBE
@@ -641,7 +640,7 @@ adb logcat -G 16M                       # 64 KiB is ~2 s of A/V logging
 uninstall/reinstall, and a stale literal shows an empty table on a healthy session.
 
 ```bash
-APPID=$(adb shell dumpsys package android.car.usb.handler | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)
+APPID=$(adb shell dumpsys package zeno.gmccpa | sed -n 's/.*userId=\([0-9]*\).*/\1/p' | head -1)
 SOCKUID=$((1000000 + APPID))     # user 10 => 10*100000 + appId; on user 0 it is just $APPID
 adb shell "cat /proc/net/tcp6" | awk -v u="$SOCKUID" '$8==u && $4=="01"'   # 01 = ESTABLISHED
 ```
@@ -663,9 +662,9 @@ Assumes the CCPA adapter is on USB and the iPhone is paired to the vehicle over 
 **Step 1. Start the session (BT handoff + Wi-Fi receiver).**
 
 ```bash
-adb shell am force-stop android.car.usb.handler
+adb shell am force-stop zeno.gmccpa
 adb logcat -c
-adb shell "am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run full \
+adb shell "am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run full \
            --es ssid '<vehicle SSID>' --es pass '<passphrase>'"
 ```
 
@@ -696,7 +695,7 @@ running; `carplay_ui` (or a launcher resume) reattaches it. Health without logs:
 **Step 4. Restore the screen after anything backgrounds it:** `--es run carplay_ui` (refused with `carplay_ui refused: no live CarPlay session` when no session is live). Video returns in ~250 ms
 via the producer's re-dial + ForceKeyFrame; audio is never interrupted.
 
-**Do NOT** `am start -n android.car.usb.handler/zeno.gmccpa.av.CarPlayActivity`: it is `exported="false"` and
+**Do NOT** `am start -n zeno.gmccpa/zeno.gmccpa.av.CarPlayActivity`: it is `exported="false"` and
 `adb shell` (uid 2000) lacks `START_ANY_ACTIVITY` on this user build (`SecurityException: … not exported from
 uid 1010123`). Always go through `MainActivity`.
 
@@ -775,8 +774,9 @@ Two faults occur only with no Mac attached, so the app captures itself:
 `logcat -d` dumps the ring buffer, so capture need not be running at the fault, only within the ring window
 afterwards. Capture is armed idempotently from every entry point (`MainActivity.onCreate`, `AutoClaim.trigger`, `BootReceiver`,
 `CarPlayMediaBrowserService.onCreate`, `UsbAttachActivity` when it runs; `LogCapture.start` call sites) and
-drains the backlog before tailing. `UsbAttachActivity` is reached through the `UsbHostManagementActivity`
-alias after GM's handler grants the uid; before the grant, `AdapterAttachReceiver` is the live route.
+drains the backlog before tailing. `AdapterAttachReceiver` is the live attach route; in OCBM adapter mode it
+starts `UsbAttachActivity` itself (since 2026-12-04, when the `android.car.usb.handler` package and GM's
+fixed-handler start were dropped), so the app opens on box connect.
 
 ### 8.1 One-time bench grant
 
@@ -787,8 +787,8 @@ capture header. `READ_LOGS` is `signature|privileged|development`: declaring it 
 but adb can grant it (the app declares it so `pm grant` accepts it).
 
 ```bash
-adb shell pm grant --user 10 android.car.usb.handler android.permission.READ_LOGS
-adb shell am force-stop android.car.usb.handler       # NOT optional
+adb shell pm grant --user 10 zeno.gmccpa android.permission.READ_LOGS
+adb shell am force-stop zeno.gmccpa       # NOT optional
 ```
 
 The remediation the app prints (`LogCapture.grantCmdForUser`/`forceStopCmd`) is built from the running package
@@ -812,10 +812,10 @@ lose it (§4): check `capture_status` after any install and re-run the grant whe
 ### 8.2 Operating it
 
 ```bash
-adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run capture_status   # scope, buffers, bytes, drops
-adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run capture_whole_os
-adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run capture_own
-adb shell am start -n android.car.usb.handler/zeno.gmccpa.MainActivity --es run export_log
+adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run capture_status   # scope, buffers, bytes, drops
+adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run capture_whole_os
+adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run capture_own
+adb shell am start -n zeno.gmccpa/zeno.gmccpa.MainActivity --es run export_log
 ```
 
 Whole-OS capture is compiled out (`CapturePrefs.WHOLE_OS_ENABLED = false`, 2026-12-03): capture is own-process

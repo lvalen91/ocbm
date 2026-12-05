@@ -16,7 +16,7 @@ case "$ANDROID_ABI" in
         RUST_TARGET=x86_64-linux-android
         FDK_TARGET=x86_64
         ABI_SFX=""
-        INSTALL_PKG=android.car.usb.handler
+        INSTALL_PKG=zeno.gmccpa
         ;;
     arm64-v8a)
         RUST_TARGET=aarch64-linux-android
@@ -61,14 +61,12 @@ PROJ="$GM_ROOT"
 # compile rather than a package glob so a new subpackage never has to be added here to get built.
 SRCDIR="$PROJ/app/src/main/java"
 MAN="$PROJ/app/src/main/AndroidManifest.xml"
-# The x86_64 package is android.car.usb.handler (owner request 2026-10-15: recent
-# bench testing used that package name). It is the package GM's config_UsbDeviceConnectionHandling_component
-# names (ocbm/docs/host/01_ANDROID_AND_AAOS.md); it was this app's package until 2026-09-08,
-# then zeno.gmccpa until 2026-10-15. The manifest keeps package="zeno.gmccpa" (= the Gradle namespace,
+# The install package is zeno.gmccpa for both ABIs (owner, 2026-12-04). It was android.car.usb.handler (the
+# package GM's config_UsbDeviceConnectionHandling_component names, ocbm/docs/host/01_ANDROID_AND_AAOS.md)
+# until 2026-09-08 and again 2026-10-15..12-04. The manifest keeps package="zeno.gmccpa" (= the Gradle namespace,
 # the class package) and `aapt2 link --rename-manifest-package` below sets the installed id, exactly as
 # Gradle's applicationId does (app/build.gradle carries the same value). Classes, JNI
 # symbol names (Java_zeno_gmccpa_*) and every fully-qualified component android:name are unaffected.
-# The arm64 test package uses zeno.gmccpa so it can coexist with the emulator's system USB handler.
 # Use the fully qualified activity when launching either build.
 
 # ---- flavor: release (default) or bench (plan v5.9 MIC) -----------------------------------------
