@@ -128,6 +128,16 @@ alias `android.car.usb.handler.UsbHostManagementActivity` (target `UsbAttachActi
 granting this uid. Not bench-verified: whether that makes the persistent grant below redundant. Keep running
 `UsbGrant grant` after a reinstall.
 
+### One-step install + grants (radio on this machine's ADB)
+
+`tools/install_radio.sh [--fresh] [--bt-profiles] [APK]` installs the newest `apk/gmccpa-debug-*.apk` (or `APK`)
+with `-i com.android.vending -r -g --user <current user>`, launches the app once (registers the call account),
+then grants the runtime permissions, `READ_LOGS`, the display-over-apps appop, the `ASSISTANT` and `DIALER` roles
+and the `carplay-call` account enable, and prints a check. `--fresh` uninstalls first (wipes app data) and waits
+30 s; `--bt-profiles` also sets `bluetooth_disabled_profiles` = 67584 with a Bluetooth restart (global, see
+"Radio Bluetooth profiles" below). With several devices attached, set `ADB_SERIAL`. The USB adapter grant below
+(Mode A only) is not part of it.
+
 ### USB permission grant (re-run after every uninstall + reinstall)
 
 A persistent grant, written once from the shell uid (holds `MANAGE_USB`) through an `app_process` helper,

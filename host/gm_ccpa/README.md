@@ -120,7 +120,10 @@ bash tools/test.sh          # Tier-0 gate
 bash tools/build_apk.sh     # -> apk/gmccpa-debug-<STAMP>.apk; prints the install command
                             #    (GMCCPA_BENCH=1: bench flavor)
 
-# Confirm `adb shell am get-current-user` prints 10 first; wait 30 s between an uninstall and a reinstall.
+# Radio on this machine's ADB: install the newest APK and run every adb grant (docs/06 §4) in one step.
+bash tools/install_radio.sh            # --fresh: uninstall first; --bt-profiles: also 67584 (global)
+
+# By hand: confirm `adb shell am get-current-user` prints the driver user (10 or 11) first; wait 30 s between an uninstall and a reinstall.
 adb install --user 10 -g -r -i com.android.vending apk/gmccpa-debug-<STAMP>.apk
 adb shell "am start -n android.car.usb.handler/zeno.gmccpa.MainActivity"   # then press Start
 ```
