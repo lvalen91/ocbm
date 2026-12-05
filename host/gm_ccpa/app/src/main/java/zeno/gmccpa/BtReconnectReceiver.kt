@@ -26,8 +26,9 @@ import android.content.Intent
  *  - there was no Stop this head-unit boot ([AutoClaimPrefs.suppressed], the same rule as the USB
  *    auto-claim) and no Stop is pending;
  *  - no gm_ccpa screen is in front ([AppForeground]). With the listeners still open in the background
+ *    (a backgrounded app, or the Radio mode start at process start, [SessionCore.primeReceiverForRadioMode])
  *    the phone reconnects on its own, so only the screen is brought forward: CarPlayActivity when a
- *    session is live, otherwise MainActivity.
+ *    session is live, otherwise MainActivity, whose start finds the listeners up and starts nothing more.
  *
  * Android 10+ restricts starting an activity from a background receiver; the SYSTEM_ALERT_WINDOW grant
  * (`install -g`) is the exemption this start relies on, bench-confirmed on the Y175 radio 2026-12-03.

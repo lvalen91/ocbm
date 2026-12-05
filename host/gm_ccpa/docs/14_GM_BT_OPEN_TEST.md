@@ -398,6 +398,13 @@ Three limitations as of 2026-11-29, tracked as `BTD-1`..`BTD-3` in [`11_HARDENIN
    inbound link has arrived after 2 s. BENCH (2026-12-03): the outbound dial connected and the session went live
    about 8 s after the phone's Bluetooth link. Since then the dial starts as soon as the listeners are open (no
    2 s wait); if the phone connects in before the outbound link is Identified, the outbound one is closed.
+   Radio mode also starts the Bluetooth side at process start (assistant/media binds, BOOT_COMPLETED), without
+   a screen: `SessionCore.primeBluetooth`, gated by `RadioBootStart` (no Stop, no live session, controller not
+   running, saved hotspot credentials, Bluetooth permissions, signer present, no pending "Pair a new iPhone", a
+   remembered iPhone still bonded; Bluetooth off defers it until it turns on). It opens the listeners and dials
+   the phone as above, never prompts; any other case logs `Bluetooth not started at boot — <reason>` and this
+   receiver/opening the app stay the way in. The receiver still brings the launcher forward over listeners
+   already open, and that start finds them up and does nothing more. Not yet bench-verified on a reboot.
 3. **GM's production MFi path is not reachable from this app.** A direct Binder call to
    `com.gm.carplay.service.BINDER` (`ICarPlayService.startAuth()`), which would let Mode B use GM's existing MFi
    path instead of the bundled signer, was investigated: the platform's service lookup for that binder returns

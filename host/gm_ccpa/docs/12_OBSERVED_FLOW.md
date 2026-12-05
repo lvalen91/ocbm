@@ -261,7 +261,9 @@ Owner account, 2026-11-29.
   <ours>`. A Bluetooth reconnect does not recover it; an iPhone Wi-Fi off/on does (`UpdateBrowseContext … Terminating
   endpoint`, fresh browse, ours first). This corrects the "one endpoint per host" model in Failure Point 3. Mitigation:
   Radio mode advertises from process start (`SessionCore.primeReceiverForRadioMode`, from the assistant/media binds
-  and BOOT_COMPLETED); the STALLED text says to cycle the iPhone's Wi-Fi. GM's `CarPlayService` cannot be disabled
+  and BOOT_COMPLETED), and when no dialog is needed also opens the iAP2 listeners and dials the remembered
+  iPhone there (`RadioBootStart`; 14 §9.2; not yet bench-verified on a reboot); the STALLED text says to cycle the
+  iPhone's Wi-Fi. GM's `CarPlayService` cannot be disabled
   from adb ("Shell cannot change component state"); its UI app `com.gm.hmi.applecarplay` can (`pm disable-user`), which
   does not remove the advert. Mode A likely has the same race (no receiver while the adapter is absent at boot); not yet
   changed there.

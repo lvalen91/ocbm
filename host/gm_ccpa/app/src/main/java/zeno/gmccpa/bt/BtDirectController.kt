@@ -84,12 +84,9 @@ internal class BtDirectController(
     val isListening: Boolean get() = synchronized(sockLock) { markerSock != null }
 
     /** True once the runtime Bluetooth permissions Mode B needs are all granted (checked before [start]). */
-    fun permissionsGranted(): Boolean = PERMS.all {
-        app.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
-    }
+    fun permissionsGranted(): Boolean = permissionsGranted(app)
 
-    /** The bundled AuthV3 test signer, located where the installer extracts packaged native libs. */
-    private fun signerBinary(): File = File(app.applicationInfo.nativeLibraryDir, "libauthv3_sign.so")
+    private fun signerBinary(): File = signerBinary(app)
 
     /** False on a build without the AuthV3 signer: no iPhone can authenticate, so do not ask for discoverable. */
     fun signerPresent(): Boolean = signerBinary().exists()
@@ -378,6 +375,14 @@ internal class BtDirectController(
             Manifest.permission.BLUETOOTH_SCAN,
             Manifest.permission.BLUETOOTH_ADVERTISE,
         )
+
+        /** [BtDirectController.permissionsGranted] without a controller (the boot-start gate). */
+        fun permissionsGranted(ctx: Context): Boolean = PERMS.all {
+            ctx.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
+
+        /** The bundled AuthV3 test signer, located where the installer extracts packaged native libs. */
+        fun signerBinary(ctx: Context): File = File(ctx.applicationInfo.nativeLibraryDir, "libauthv3_sign.so")
 
         fun adapterOf(ctx: Context): BluetoothAdapter? =
             try { (ctx.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter } catch (_: Throwable) { null }

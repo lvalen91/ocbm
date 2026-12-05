@@ -1036,6 +1036,97 @@ class SessionCore internal constructor(private val app: Context) {
     private val RADIO_BT_AUDIO_CHECK_MS = 8_000L
 
     /**
+     * Radio mode: put the CarPlay receiver and its adverts up as soon as this process exists (boot: the
+     * assistant/media binds, BOOT_COMPLETED), before the iPhone joins the hotspot. iOS keeps ONE CarPlay
+     * endpoint per Wi-Fi join and the first advert it hears takes it: when the phone auto-joined before
+     * this receiver existed, GM's own `CarPlay._airplay` advert (published even with GM CarPlay
+     * calibrated off) took the slot, every nudge then failed "No matching endpoint found", and only an
+     * iPhone Wi-Fi cycle recovered (bench 2026-12-04, iPhone airplayd log). The nudge stays held until
+     * iAP2 is Identified. Then [primeBluetooth] also brings the Bluetooth side up when that needs no
+     * dialog. Skipped in OCBM adapter mode (its own start paths are unchanged), with no mode yet, and
+     * after a Stop. Idempotent: the call sites can all fire in one boot.
+     */
+    fun primeReceiverForRadioMode(origin: String) {
+        if (!ModePrefs.isBtDirect(app)) return
+        runAsync {
+            if (SessionHolder.stopRequested || AutoClaimPrefs.suppressed(app)) {
+                if (cpRx == null) emit("receiver prime ($origin): Stop is in force — not advertising, Bluetooth not started")
+                return@runAsync
+            }
+            if (cpRx == null) {
+                emit("receiver prime ($origin): Radio mode — advertising before the iPhone joins the hotspot")
+                startCarPlayRx()
+            }
+            primeBluetooth(origin)
+        }
+    }
+
+    /**
+     * Radio mode, process start (command executor): open the iAP2 listeners and dial the remembered
+     * iPhone in the background, so its iAP2 attempt when GM's stack reconnects it finds them open
+     * without waiting for the screen to come up. Only when [RadioBootStart] says it is silent (saved
+     * credentials, permissions, signer, a remembered iPhone still bonded); otherwise one log line and
+     * BtReconnectReceiver / opening the app stay the way in. With the radio's Bluetooth still off, it
+     * retries once when it turns on ([primeBluetoothWhenOn]).
+     */
+    private fun primeBluetooth(origin: String) {
+        val btOn = runCatching { BtDirectController.adapterOf(app)?.isEnabled == true }.getOrDefault(false)
+        val phone = ModePrefs.carPlayPhone(app)
+        val v = RadioBootStart.decide(
+            stopped = SessionHolder.stopRequested || AutoClaimPrefs.suppressed(app),
+            sessionLive = cpRx?.sessionLive == true,
+            controllerRunning = btDirect?.isRunning == true,
+            credsSaved = !credsMissing(),
+            permissionsGranted = BtDirectController.permissionsGranted(app),
+            signerPresent = BtDirectController.signerBinary(app).exists(),
+            pairingRequested = pairingRequested.get(),
+            phoneRemembered = phone != null,
+            btOn = btOn,
+            phoneBonded = phone != null && btOn && BtDirectController.isBonded(app, phone),
+        )
+        when (v) {
+            RadioBootStart.Verdict.START -> {
+                emit("receiver prime ($origin): starting Bluetooth in the background — paired iPhone ${ModePrefs.shortAddr(phone)}")
+                autoStartBtDirect(manual = false, headless = true)
+            }
+            RadioBootStart.Verdict.ALREADY_RUNNING -> Unit
+            RadioBootStart.Verdict.BT_OFF -> {
+                emit("receiver prime ($origin): Bluetooth not started at boot — ${v.reason}; retrying when it turns on")
+                primeBluetoothWhenOn(origin)
+            }
+            else -> emit("receiver prime ($origin): Bluetooth not started at boot — ${v.reason}")
+        }
+    }
+
+    private val bootBtWait = AtomicBoolean(false)
+
+    /** One-shot: re-run the prime when the radio's Bluetooth turns on (at most one waiter). */
+    private fun primeBluetoothWhenOn(origin: String) {
+        if (!bootBtWait.compareAndSet(false, true)) return
+        val r = object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: Intent) {
+                if (i.getIntExtra(android.bluetooth.BluetoothAdapter.EXTRA_STATE, -1) != android.bluetooth.BluetoothAdapter.STATE_ON) return
+                runCatching { app.unregisterReceiver(this) }
+                bootBtWait.set(false)
+                primeReceiverForRadioMode("$origin, Bluetooth on")
+            }
+        }
+        try {
+            app.registerReceiver(r, android.content.IntentFilter(android.bluetooth.BluetoothAdapter.ACTION_STATE_CHANGED))
+        } catch (t: Throwable) {
+            bootBtWait.set(false)
+            emit("receiver prime ($origin): cannot follow the radio's Bluetooth power: ${t.javaClass.simpleName}: ${t.message}")
+            return
+        }
+        // Turned on between the check and the registration: no broadcast will come.
+        if (runCatching { BtDirectController.adapterOf(app)?.isEnabled == true }.getOrDefault(false) &&
+            runCatching { app.unregisterReceiver(r) }.isSuccess) {
+            bootBtWait.set(false)
+            primeReceiverForRadioMode("$origin, Bluetooth on")
+        }
+    }
+
+    /**
      * Mode B start: stand up the EXISTING CarPlay receiver and drive the GM radio's own Bluetooth + MFi
      * with [BtDirectController], in place of the OCBM/CCPA path. No OcbmProbe,
      * OcbmClient, CH_MFI or native MFi relay is created or opened here. From the 0x5703 handoff onward
@@ -1044,33 +1135,12 @@ class SessionCore internal constructor(private val app: Context) {
      * The receiver's own MFi (AirPlay `/auth-setup` and the iAP2 tunnel, doc 05 §10 chip calls 3-6)
      * comes from the same AuthV3 signer ([zeno.gmccpa.bt.AuthV3MfiRelay]). Bench-proven end to end
      * (doc 14 §8): pairing, MFi, handoff and a full session with audio, calls, navigation and media.
+     *
+     * [headless] (the background start from [primeBluetooth]): never prompts. Where a visible start opens
+     * the credentials dialog or requests discoverable, it logs and returns instead ([RadioBootStart]
+     * already refuses those cases; this keeps the boot path from reaching a dialog regardless).
      */
-    /**
-     * Radio mode: put the CarPlay receiver and its adverts up as soon as this process exists (boot: the
-     * assistant/media binds, BOOT_COMPLETED), before the iPhone joins the hotspot. iOS keeps ONE CarPlay
-     * endpoint per Wi-Fi join and the first advert it hears takes it: when the phone auto-joined before
-     * this receiver existed, GM's own `CarPlay._airplay` advert (published even with GM CarPlay
-     * calibrated off) took the slot, every nudge then failed "No matching endpoint found", and only an
-     * iPhone Wi-Fi cycle recovered (bench 2026-12-04, iPhone airplayd log). Advert only: the nudge stays
-     * held until iAP2 is Identified, and the Bluetooth listeners still start on the normal paths. Skipped
-     * in OCBM adapter mode (its own start paths are unchanged), with no mode yet, and after a Stop.
-     */
-    fun primeReceiverForRadioMode(origin: String) {
-        if (!ModePrefs.isBtDirect(app)) return
-        runAsync {
-            when {
-                cpRx != null -> Unit
-                SessionHolder.stopRequested || AutoClaimPrefs.suppressed(app) ->
-                    emit("receiver prime ($origin): Stop is in force — not advertising")
-                else -> {
-                    emit("receiver prime ($origin): Radio mode — advertising before the iPhone joins the hotspot")
-                    startCarPlayRx()
-                }
-            }
-        }
-    }
-
-    private fun autoStartBtDirect(manual: Boolean) {
+    private fun autoStartBtDirect(manual: Boolean, headless: Boolean = false) {
         if (cpRx?.sessionLive == true) {
             setStatus(LinkState.LIVE, "CarPlay session is live")
             if (manual) emit("a CarPlay session is live — Start would restart Bluetooth under it; refusing (Mode B)")
@@ -1078,7 +1148,11 @@ class SessionCore internal constructor(private val app: Context) {
         }
         if (SessionHolder.stopRequested) { emit("Stop was pressed before this Start ran — not starting (Mode B)"); return }
         val creds = currentCreds()
-        if (creds == null || creds.missing) { blockStartForCreds("start"); return }
+        if (creds == null || creds.missing) {
+            if (headless) emit("Mode B: background start — no hotspot credentials saved; not starting")
+            else blockStartForCreds("start")
+            return
+        }
         credsLatch.clear()
         val startWifi = btWifiOf(creds).also { btWifi = it }
         setStatus(LinkState.SEARCHING, "Mode B (testing): starting the CarPlay receiver…")
@@ -1123,7 +1197,7 @@ class SessionCore internal constructor(private val app: Context) {
         // another iPhone, or troubleshooting, goes through the sheet's "Pair a new iPhone"
         // ([requestBtPairing]).
         val remembered = ModePrefs.carPlayPhone(app)
-        val forced = pairingRequested.getAndSet(false)
+        val forced = !headless && pairingRequested.getAndSet(false)
         var dialPhone: String? = null
         if (forced) {
             emit("Mode B: Pair a new iPhone — requesting discoverable")
@@ -1133,8 +1207,14 @@ class SessionCore internal constructor(private val app: Context) {
                 "(waiting for it to reconnect; use \"${ModePickerText.PAIR_NEW_IPHONE_ITEM}\" to add another)")
             dialPhone = remembered
         } else {
-            emit("Mode B: " + (if (remembered == null) "no CarPlay iPhone paired yet"
-                else "remembered iPhone ${ModePrefs.shortAddr(remembered)} is no longer paired") + " — requesting discoverable")
+            val why = if (remembered == null) "no CarPlay iPhone paired yet"
+                else "remembered iPhone ${ModePrefs.shortAddr(remembered)} is no longer paired"
+            if (headless) {
+                btDirect = null
+                emit("Mode B: background start — $why; not starting (pairing needs the app open)")
+                return
+            }
+            emit("Mode B: $why — requesting discoverable")
             requestDiscoverable(c)
         }
         when (c.start()) {

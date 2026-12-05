@@ -95,3 +95,6 @@ zeno.gmccpa.MdnsResponderBridgeTest               # self-hosted advert follows b
 
 # --- 2026-11-25 port status report ---
 zeno.gmccpa.PortStatusTest
+
+# --- 2026-12-04 Radio mode background Bluetooth start at boot ---
+zeno.gmccpa.RadioBootStartTest

@@ -82,7 +82,12 @@ out of scope); the user enters the radio's existing hotspot credentials by hand 
 Device-proven (2026-11-29): Mode B runs a complete interactive CarPlay session (video decode/render, audio,
 touch input) against a real iPhone with the self-generated test credential above. The full chain (Bluetooth
 pairing → MFi cert/sign → Wi-Fi handoff → CarPlay session) works with no CCPA box. `zeno.gmccpa.BtReconnectReceiver`, a manifest-declared receiver matched to the one remembered
-CarPlay phone address, exists to re-launch the app on a Bluetooth reconnect while it is closed. That address is the
+CarPlay phone address, exists to re-launch the app on a Bluetooth reconnect while it is closed. At process
+start in Radio mode (assistant/media binds, BOOT_COMPLETED) `SessionCore.primeReceiverForRadioMode` puts the
+receiver's adverts up and, when no dialog is needed (`RadioBootStart`: saved credentials, permissions, signer, a
+remembered iPhone still bonded, no Stop), also opens the iAP2 listeners and dials that iPhone in the background;
+otherwise it logs why and the reconnect receiver or opening the app starts them (14 §9.2; not yet bench-verified
+on a reboot). That address is the
 iPhone whose iAP2 link last reached Identified, kept in app-private prefs; the radio's bond list is GM/AAOS's and
 the app never adds or removes bonds. The sheet's "Forget paired iPhone" clears only the app's record (the
 radio's pairing stays; remove it in the vehicle's Bluetooth settings for a full reset). Known limitations (the
