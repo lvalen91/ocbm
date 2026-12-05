@@ -667,32 +667,31 @@ class LauncherUi(private val act: Activity) {
 
     /**
      * The first-launch connection-mode picker (also reachable later from the "Adapter & logs" sheet).
-     * OCBM is the recommended primary; the experimental "Radio Bluetooth (testing)" choice asks a
-     * confirmation before it commits. [forced] (first launch, nothing chosen yet) makes it
-     * non-cancelable so a mode must be picked. The choice is reported through [onModeChosen].
+     * Buttons [Radio] (left) and [OCBM] (right), no follow-on confirmation. [forced] (first launch,
+     * nothing chosen yet) makes it non-cancelable and puts it in front of any other dialog: the mode is
+     * always the first question. The choice is reported through [onModeChosen].
      */
     private var modeDialog: AlertDialog? = null
 
     fun promptForMode(forced: Boolean) = act.runOnUiThread {
-        if (act.isFinishing || act.isDestroyed || anyDialogShowing()) return@runOnUiThread
+        if (act.isFinishing || act.isDestroyed) return@runOnUiThread
+        if (modeDialog?.isShowing == true) return@runOnUiThread
+        if (anyDialogShowing()) {
+            if (!forced) return@runOnUiThread
+            dismissDialogs()   // first launch: the mode comes before anything else
+        }
         val pad = act.dp(32)
         val text = dialogText(ModePickerText.BODY).apply { setPadding(pad, act.dp(16), pad, act.dp(8)) }
-        // A second dialog (the testing-mode confirmation) opens only from this picker's dismiss
-        // listener, after it is gone — never stacked, matching the sheet/credentials pattern.
+        // The choice runs from this picker's dismiss listener, after it is gone (so a dialog it leads
+        // to, e.g. the hotspot prompt, is never stacked on it).
         var afterDismiss: (() -> Unit)? = null
         val b = AlertDialog.Builder(act, android.R.style.Theme_DeviceDefault_Dialog_Alert)
             .setTitle(ModePickerText.TITLE)
             .setView(scrolling(text))
             .setCancelable(!forced)
-            // Positive = the recommended, supported OCBM mode.
+            // [Radio] left (neutral), [OCBM] right (positive).
             .setPositiveButton(ModePickerText.OCBM_LABEL) { _, _ -> afterDismiss = { onModeChosen(AppMode.OCBM) } }
-            // Neutral = the experimental mode, behind a confirmation shown after this dialog closes.
-            .setNeutralButton(ModePickerText.BT_DIRECT_LABEL) { _, _ ->
-                afterDismiss = {
-                    confirm(ModePickerText.BT_DIRECT_CONFIRM_TITLE, ModePickerText.BT_DIRECT_CONFIRM_BODY,
-                        positive = "Use testing mode", negative = "Cancel") { onModeChosen(AppMode.BT_DIRECT) }
-                }
-            }
+            .setNeutralButton(ModePickerText.BT_DIRECT_LABEL) { _, _ -> afterDismiss = { onModeChosen(AppMode.BT_DIRECT) } }
         if (!forced) b.setNegativeButton("Cancel", null)
         modeDialog = b.setOnDismissListener {
             modeDialog = null
@@ -815,8 +814,15 @@ class LauncherUi(private val act: Activity) {
      *  test `isDestroyed`, which `isFinishing` alone does not cover for a system-driven destroy. */
     fun release() {
         handler.removeCallbacks(expireTransient)
-        for (d in listOf(credDialog, sheetDialog, confirmDialog, modeDialog)) runCatching { if (d?.isShowing == true) d.dismiss() }
-        credDialog = null; sheetDialog = null; confirmDialog = null; modeDialog = null
+        dismissDialogs()
+        runCatching { if (modeDialog?.isShowing == true) modeDialog?.dismiss() }
+        modeDialog = null
+    }
+
+    /** Every dialog but the mode picker. */
+    private fun dismissDialogs() {
+        for (d in listOf(credDialog, sheetDialog, confirmDialog)) runCatching { if (d?.isShowing == true) d.dismiss() }
+        credDialog = null; sheetDialog = null; confirmDialog = null
     }
 
     private companion object {

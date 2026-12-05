@@ -117,21 +117,14 @@ fun sheetItemsFor(btDirect: Boolean): List<SheetItem> =
 
 /**
  * Copy for the mode picker ([AppMode]; shown by [LauncherUi.promptForMode]). Kept here with the rest of
- * the pure UI model so the wording is testable. Mode B is clearly marked experimental/testing per the
- * owner's requirement.
+ * the pure UI model so the wording is testable. No follow-on confirmation for either mode (owner,
+ * 2026-12-04).
  */
 object ModePickerText {
-    const val TITLE = "How does this app connect the iPhone?"
-    const val BODY =
-        "Choose how the iPhone gets Bluetooth and MFi. Change it later in “Adapter & logs”.\n\n" +
-        "• OCBM adapter — a CCPA adapter on USB.\n\n" +
-        "• Radio Bluetooth (testing) — the radio's own Bluetooth and a test signer; no adapter."
-    const val OCBM_LABEL = "OCBM adapter (recommended)"
-    const val BT_DIRECT_LABEL = "Radio Bluetooth (testing)"
-    /** Confirmation shown before committing to the experimental mode. */
-    const val BT_DIRECT_CONFIRM_TITLE = "Use the testing mode?"
-    const val BT_DIRECT_CONFIRM_BODY =
-        "Uses the radio's Bluetooth and a test MFi identity, not Apple's. For testing only."
+    const val TITLE = "How does this app connect?"
+    const val BODY = "Pick a mode.\n\nOCBM — CCPA via USB\nRadio — the radio's own Bluetooth"
+    const val OCBM_LABEL = "OCBM"
+    const val BT_DIRECT_LABEL = "Radio"
     const val CHANGE_MODE_ITEM = "Switch connection mode (testing)"
     const val PAIR_NEW_IPHONE_ITEM = "Pair a new iPhone"
     /** Mode B (BTD-1): shown once per session when the radio's own HFP/A2DP sink is connected. */

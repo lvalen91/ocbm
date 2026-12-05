@@ -47,9 +47,10 @@ never prompts: it logs `SKIP_NO_GRANT` and the driver's Start asks as before (`A
 
 Everything above describes **Mode A** (`AppMode.OCBM`), the shipping default and, before 2026-11-29, the only
 mode: a CCPA adapter supplies Bluetooth and MFi over OCBM. A first-launch picker (also reachable later from
-"Adapter & logs" → "Switch connection mode") now also offers **Mode B** (`AppMode.BT_DIRECT`), labelled
-"testing" in the picker UI. The picker did not change Mode A. Until a mode is chosen the app dispatches
-nothing (no OCBM claim, no Mode B start).
+"Adapter & logs" → "Switch connection mode") now also offers **Mode B** (`AppMode.BT_DIRECT`): buttons [Radio]
+and [OCBM], no follow-on confirmation. The picker did not change Mode A. On first launch it is the first dialog
+(it replaces any other), and until a mode is chosen the app dispatches nothing (no OCBM claim, no auto-claim, no
+Mode B start, no hotspot prompt).
 
 **Mode B drives the GM radio's own Bluetooth, with no CCPA and no OCBM.**
 `zeno.gmccpa.bt.BtDirectController` makes the radio discoverable (only when no CarPlay iPhone is paired yet, or

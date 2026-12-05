@@ -100,7 +100,9 @@ class SessionCore internal constructor(private val app: Context) {
         slot.attach(ui)
         ui.setRestartBusy(restartInProgress.get())
         // A start refused for missing credentials while no view was attached (headless) asks here.
-        if (credsLatch.repromptOnAttach(ui.credentialsMissing)) ui.promptForCredentials(CREDS_WHY)
+        // Not before a connection mode is chosen: the mode picker is the first question, and its answer
+        // runs the start that asks for credentials if they are missing.
+        if (ModePrefs.mode(app) != null && credsLatch.repromptOnAttach(ui.credentialsMissing)) ui.promptForCredentials(CREDS_WHY)
         val s = slot.stored()
         emit("launcher view attached to the session core (stored: ${s?.state?.label ?: "nothing yet"})")
     }
@@ -1552,6 +1554,12 @@ class SessionCore internal constructor(private val app: Context) {
 
     /** Main thread (AutoClaim.trigger step 6). A refused queue gives back a hold it just took. */
     fun requestAutoClaim(origin: AutoClaim.Origin, acquired: Boolean) {
+        // No mode chosen yet (first launch): nothing starts until the picker is answered.
+        if (ModePrefs.mode(app) == null) {
+            if (acquired) AutoClaim.releaseLink(app, "auto-claim (${origin.tag}): no connection mode chosen yet")
+            emit("auto-claim (${origin.tag}) ignored — no connection mode chosen yet")
+            return
+        }
         // Mode B never claims a CCPA: drop any auto-claim trigger (boot, attach broadcast).
         if (ModePrefs.isBtDirect(app)) {
             if (acquired) AutoClaim.releaseLink(app, "auto-claim (${origin.tag}): Mode B — no CCPA claim")
