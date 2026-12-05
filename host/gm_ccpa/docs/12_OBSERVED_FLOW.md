@@ -253,6 +253,18 @@ Owner account, 2026-11-29.
   Relation to Failure Point 5: unknown.
 - **Next action:** at the next failure, export logs (`06` §8), record the time and installed build, and add an
   iPhone log if possible.
+- **Root cause found (2026-12-04, Mode B, radio reboot, iPhone airplayd log):** iOS keeps ONE CarPlay endpoint per
+  Wi-Fi join, and the first `_airplay` instance it hears takes it; later ones are logged `Update received for WiFi
+  endpoint … (ignoring)` until the phone rejoins Wi-Fi. When the phone auto-joins the hotspot before this receiver
+  advertises, GM's own `CarPlay._airplay` advert (published even with GM CarPlay calibrated off; its id is the
+  radio's internal Ethernet MAC) takes the slot, and every nudge ends `No matching endpoint found for deviceID
+  <ours>`. A Bluetooth reconnect does not recover it; an iPhone Wi-Fi off/on does (`UpdateBrowseContext … Terminating
+  endpoint`, fresh browse, ours first). This corrects the "one endpoint per host" model in Failure Point 3. Mitigation:
+  Radio mode advertises from process start (`SessionCore.primeReceiverForRadioMode`, from the assistant/media binds
+  and BOOT_COMPLETED); the STALLED text says to cycle the iPhone's Wi-Fi. GM's `CarPlayService` cannot be disabled
+  from adb ("Shell cannot change component state"); its UI app `com.gm.hmi.applecarplay` can (`pm disable-user`), which
+  does not remove the advert. Mode A likely has the same race (no receiver while the adapter is absent at boot); not yet
+  changed there.
 
 ## Phase 5 — The phone dials back
 

@@ -346,6 +346,7 @@ class CarPlayMediaBrowserService : MediaBrowserService() {
         // plan v5.9 D6 trigger T3: at boot this bind (~+7 s, when CCPA is the media source) is the
         // first thing that runs in this process — claim an adapter that is already present.
         zeno.gmccpa.AutoClaim.trigger(applicationContext, zeno.gmccpa.AutoClaim.Origin.MEDIA_BIND)
+        runCatching { zeno.gmccpa.SessionHolder.core(applicationContext).primeReceiverForRadioMode("media bind") }
     }
 
     override fun onDestroy() {

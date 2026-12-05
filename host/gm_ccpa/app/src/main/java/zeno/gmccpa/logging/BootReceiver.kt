@@ -38,5 +38,6 @@ class BootReceiver : BroadcastReceiver() {
             .getOrDefault(false)
         log.i("BOOT_COMPLETED — capture start=$started scope=${CapturePrefs.scope(context)}")
         zeno.gmccpa.AutoClaim.trigger(context.applicationContext, zeno.gmccpa.AutoClaim.Origin.BOOT)
+        runCatching { zeno.gmccpa.SessionHolder.core(context.applicationContext).primeReceiverForRadioMode("boot") }
     }
 }

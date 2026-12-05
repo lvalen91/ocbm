@@ -839,7 +839,10 @@ class SessionSupervisor internal constructor(
         }
         cancelAllTimers()
         toStalled("iPhone sees this receiver but will not connect ($dials tries) — " +
-            "reconnect Bluetooth to the car from the iPhone", "stall after $dials accepted dials", skipped1 = false, cause = StallCause.PHONE)
+            // iOS answers the nudge but holds another CarPlay endpoint for this Wi-Fi join (GM's own advert
+            // won it before ours existed; iPhone airplayd "No matching endpoint found", bench 2026-12-04).
+            // Only a Wi-Fi rejoin makes iOS browse again; a Bluetooth reconnect does not.
+            "turn the iPhone's Wi-Fi off and on", "stall after $dials accepted dials", skipped1 = false, cause = StallCause.PHONE)
     }
 
     /**

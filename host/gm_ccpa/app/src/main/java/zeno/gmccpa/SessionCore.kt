@@ -1045,6 +1045,31 @@ class SessionCore internal constructor(private val app: Context) {
      * comes from the same AuthV3 signer ([zeno.gmccpa.bt.AuthV3MfiRelay]). Bench-proven end to end
      * (doc 14 §8): pairing, MFi, handoff and a full session with audio, calls, navigation and media.
      */
+    /**
+     * Radio mode: put the CarPlay receiver and its adverts up as soon as this process exists (boot: the
+     * assistant/media binds, BOOT_COMPLETED), before the iPhone joins the hotspot. iOS keeps ONE CarPlay
+     * endpoint per Wi-Fi join and the first advert it hears takes it: when the phone auto-joined before
+     * this receiver existed, GM's own `CarPlay._airplay` advert (published even with GM CarPlay
+     * calibrated off) took the slot, every nudge then failed "No matching endpoint found", and only an
+     * iPhone Wi-Fi cycle recovered (bench 2026-12-04, iPhone airplayd log). Advert only: the nudge stays
+     * held until iAP2 is Identified, and the Bluetooth listeners still start on the normal paths. Skipped
+     * in OCBM adapter mode (its own start paths are unchanged), with no mode yet, and after a Stop.
+     */
+    fun primeReceiverForRadioMode(origin: String) {
+        if (!ModePrefs.isBtDirect(app)) return
+        runAsync {
+            when {
+                cpRx != null -> Unit
+                SessionHolder.stopRequested || AutoClaimPrefs.suppressed(app) ->
+                    emit("receiver prime ($origin): Stop is in force — not advertising")
+                else -> {
+                    emit("receiver prime ($origin): Radio mode — advertising before the iPhone joins the hotspot")
+                    startCarPlayRx()
+                }
+            }
+        }
+    }
+
     private fun autoStartBtDirect(manual: Boolean) {
         if (cpRx?.sessionLive == true) {
             setStatus(LinkState.LIVE, "CarPlay session is live")

@@ -97,6 +97,8 @@ class AssistantService : VoiceInteractionService() {
         super.onCreate()
         Assistant.log.i("service created")
         Assistant.logStatusOnce(this, "service")
+        // At boot the role binding is the first thing that starts this process: advertise now (Radio mode).
+        runCatching { zeno.gmccpa.SessionHolder.core(this).primeReceiverForRadioMode("assistant bind") }
     }
 
     override fun onReady() {
