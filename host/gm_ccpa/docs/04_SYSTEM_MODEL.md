@@ -530,7 +530,8 @@ verbs are **Set hotspot** (while credentials are missing), **Start**, **Restart 
 (`SessionSupervisor.onOperatorRestart`). The **Adapter & logs** sheet (`SheetItem`, `ADAPTER_SHEET_TITLE`)
 holds Restart adapter Bluetooth, Reboot adapter, Forget pairing (each confirmed, `confirmBodyFor`), Export
 logs, "Switch connection mode (testing)", in Mode B "Pair a new iPhone" and (while one is remembered)
-"Forget paired iPhone", the "Use adapter AuthV3 test signer" checkbox, and the full "Last message". Saving changed hotspot details while the box is subscribed offers **Apply
+"Forget paired iPhone", the "Use adapter AuthV3 test signer" checkbox, and the full "Last message". In Mode B
+the adapter items and the checkbox are hidden (`sheetItemsFor`): there is no adapter. Saving changed hotspot details while the box is subscribed offers **Apply
 now (restarts the session)** / Later (OD-9A: the offer in `Ui.kt`, `credentialsApplyOffer` →
 `SessionCore.credentialsNeedResubscribe`; `LauncherUi.onApplyCredentialsNow`, wired in `MainActivity` to
 `SessionCore.requestRestart`). Driver wording is the

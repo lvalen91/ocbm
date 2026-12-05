@@ -24,6 +24,11 @@ class LauncherModelTest {
             SheetItem.values().map { it.label })
     }
 
+    @Test fun radioBluetoothModeHidesTheAdapterActions() {
+        assertEquals(SheetItem.values().toList(), sheetItemsFor(btDirect = false))
+        assertEquals(listOf(SheetItem.EXPORT), sheetItemsFor(btDirect = true))
+    }
+
     @Test fun everySheetItemIsAConfirmedAdapterActionOrExport() {
         for (i in SheetItem.values()) {
             if (i == SheetItem.EXPORT) assertNull(i.box)

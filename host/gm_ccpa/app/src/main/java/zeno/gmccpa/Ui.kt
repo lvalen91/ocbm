@@ -456,9 +456,9 @@ class LauncherUi(private val act: Activity) {
 
     /**
      * The "Adapter & logs" sheet (plan v5.9 D004/C1): Restart adapter Bluetooth, Reboot adapter,
-     * Forget pairing, Export logs ([SheetItem], in that order); "Switch connection mode (testing)"; in Mode B "Pair a
-     * new iPhone" and, with one remembered, "Forget paired iPhone"; the adapter AuthV3 checkbox; the full
-     * "Last message"; and Close.
+     * Forget pairing, Export logs ([SheetItem], in that order; in Mode B only Export logs, [sheetItemsFor]);
+     * "Switch connection mode (testing)"; in Mode B "Pair a new iPhone" and, with one remembered, "Forget
+     * paired iPhone"; the adapter AuthV3 checkbox (OCBM adapter mode only); the full "Last message"; and Close.
      * A pressed item dismisses the sheet and runs from the sheet's dismiss listener, so MainActivity's
      * confirmation (a second dialog) opens only after the sheet is gone.
      */
@@ -470,7 +470,9 @@ class LauncherUi(private val act: Activity) {
             setPadding(pad, act.dp(8), pad, act.dp(8))
         }
         var afterDismiss: (() -> Unit)? = null
-        SheetItem.values().forEachIndexed { i, item ->
+        val btDirect = ModePrefs.isBtDirect(act)
+        // Adapter actions (and the adapter signer option below) only in OCBM adapter mode.
+        sheetItemsFor(btDirect).forEachIndexed { i, item ->
             val b = Button(act).apply {
                 text = item.label
                 isAllCaps = false
@@ -502,7 +504,7 @@ class LauncherUi(private val act: Activity) {
         }, LinearLayout.LayoutParams(-1, act.dp(DIALOG_BUTTON_DP)).apply { topMargin = act.dp(SHEET_GAP_DP) })
         // Mode B only: a normal start asks for discoverable only when no CarPlay iPhone is paired, so
         // adding another iPhone (or re-pairing while troubleshooting) is done from here.
-        if (ModePrefs.isBtDirect(act)) body.addView(Button(act).apply {
+        if (btDirect) body.addView(Button(act).apply {
             text = ModePickerText.PAIR_NEW_IPHONE_ITEM
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, DIALOG_TEXT_SP)
@@ -513,7 +515,7 @@ class LauncherUi(private val act: Activity) {
             setOnClickListener { afterDismiss = { onPairNewIphone() }; sheetDialog?.dismiss() }
         }, LinearLayout.LayoutParams(-1, act.dp(DIALOG_BUTTON_DP)).apply { topMargin = act.dp(SHEET_GAP_DP) })
         // Mode B, only while an iPhone is remembered: clear this app's record of it (confirmed first).
-        if (ModePrefs.isBtDirect(act) && ModePrefs.carPlayPhone(act) != null) body.addView(Button(act).apply {
+        if (btDirect && ModePrefs.carPlayPhone(act) != null) body.addView(Button(act).apply {
             text = ModePickerText.FORGET_IPHONE_ITEM
             isAllCaps = false
             setTextSize(TypedValue.COMPLEX_UNIT_SP, DIALOG_TEXT_SP)
@@ -523,7 +525,7 @@ class LauncherUi(private val act: Activity) {
             background = pillBg(Color.TRANSPARENT, Palette.STROKE, act.dp(DIALOG_BUTTON_DP) / 2, act.dp(2))
             setOnClickListener { afterDismiss = { onForgetIphone() }; sheetDialog?.dismiss() }
         }, LinearLayout.LayoutParams(-1, act.dp(DIALOG_BUTTON_DP)).apply { topMargin = act.dp(SHEET_GAP_DP) })
-        body.addView(android.widget.CheckBox(act).apply {
+        if (!btDirect) body.addView(android.widget.CheckBox(act).apply {
             text = "Use adapter AuthV3 test signer"
             setTextColor(Palette.TEXT)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, DIALOG_TEXT_SP)
@@ -531,7 +533,7 @@ class LauncherUi(private val act: Activity) {
             isChecked = boxAuthV3Preferred()
             setOnCheckedChangeListener { _, checked -> onBoxAuthV3Preferred(checked) }
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(SHEET_GAP_DP) })
-        body.addView(dialogText("Applies after Restart Session. Requires a signer installed on the adapter.",
+        if (!btDirect) body.addView(dialogText("Applies after Restart Session. Requires a signer installed on the adapter.",
             Palette.TEXT_DIM), LinearLayout.LayoutParams(-1, -2))
         body.addView(dialogText("Last message", Palette.TEXT_DIM),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(SHEET_GAP_DP) })

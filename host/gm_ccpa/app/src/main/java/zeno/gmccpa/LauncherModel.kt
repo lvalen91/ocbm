@@ -109,6 +109,10 @@ enum class SheetItem(val label: String, val box: BoxAction?) {
 
 const val ADAPTER_SHEET_TITLE = "Adapter & logs"
 
+/** The sheet's items for the current mode: Radio Bluetooth (Mode B) has no adapter, so only Export logs. */
+fun sheetItemsFor(btDirect: Boolean): List<SheetItem> =
+    SheetItem.values().filter { !btDirect || it.box == null }
+
 // ---- first-launch connection-mode picker ------------------------------------------------------------
 
 /**
@@ -119,20 +123,15 @@ const val ADAPTER_SHEET_TITLE = "Adapter & logs"
 object ModePickerText {
     const val TITLE = "How does this app connect the iPhone?"
     const val BODY =
-        "Choose how gm_ccpa gives the iPhone Bluetooth and MFi. You can change this later in " +
-        "“Adapter & logs”. Either way you then enter the vehicle hotspot, and CarPlay renders the same.\n\n" +
-        "• OCBM adapter — the normal, supported mode: a Carlinkit CCPA adapter on USB supplies " +
-        "Bluetooth and MFi.\n\n" +
-        "• Radio Bluetooth (testing) — experimental: the app uses the radio's OWN Bluetooth and a " +
-        "bundled test signer, with no adapter. Not fully verified end to end."
+        "Choose how the iPhone gets Bluetooth and MFi. Change it later in “Adapter & logs”.\n\n" +
+        "• OCBM adapter — a CCPA adapter on USB.\n\n" +
+        "• Radio Bluetooth (testing) — the radio's own Bluetooth and a test signer; no adapter."
     const val OCBM_LABEL = "OCBM adapter (recommended)"
     const val BT_DIRECT_LABEL = "Radio Bluetooth (testing)"
     /** Confirmation shown before committing to the experimental mode. */
     const val BT_DIRECT_CONFIRM_TITLE = "Use the testing mode?"
     const val BT_DIRECT_CONFIRM_BODY =
-        "Radio Bluetooth mode is EXPERIMENTAL. It drives the radio's own Bluetooth and authenticates " +
-        "with a self-generated test identity (not a real Apple MFi certificate), so a session may not " +
-        "complete. Use the OCBM adapter for normal use. Continue with the testing mode?"
+        "Uses the radio's Bluetooth and a test MFi identity, not Apple's. For testing only."
     const val CHANGE_MODE_ITEM = "Switch connection mode (testing)"
     const val PAIR_NEW_IPHONE_ITEM = "Pair a new iPhone"
     /** Mode B (BTD-1): shown once per session when the radio's own HFP/A2DP sink is connected. */

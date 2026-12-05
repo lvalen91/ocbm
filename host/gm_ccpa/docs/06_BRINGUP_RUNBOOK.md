@@ -816,7 +816,7 @@ minute) unless `VERBOSE_STEADY_STATE` in `native/carplay-jni/src/lib.rs` is set 
 The launcher carries only Export (**Adapter & logs ▸ Export logs**); scope and status are these verbs only.
 The same sheet holds Restart adapter Bluetooth, Reboot adapter, Forget pairing (each confirmed), the connection
 mode switch, the Mode B pairing items, the adapter AuthV3 test-signer checkbox and the full
-"Last message" (also logged as `ui: <STATE> — <detail>`). `MGMT_GET_INFO` runs on every link-up; `ocbm_state`
+"Last message" (Mode B hides the adapter items and the checkbox) (also logged as `ui: <STATE> — <detail>`). `MGMT_GET_INFO` runs on every link-up; `ocbm_state`
 reads the box state.
 
 Export tries, in order, and reports which one it used: SAF picker → mounted USB volume
