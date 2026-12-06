@@ -7,12 +7,12 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.graphics.Rect
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,6 +46,7 @@ import com.carlink.protocol.KnownDevices
 import com.carlink.ui.MainScreen
 import com.carlink.ui.SettingsActions
 import com.carlink.ui.SettingsScreen
+import com.carlink.ui.components.VideoSurfaceState
 import com.carlink.ui.components.captureSurfaceBitmap
 import com.carlink.ui.components.rememberVideoSurfaceState
 import com.carlink.ui.settings.DisplayMode
@@ -53,10 +55,15 @@ import com.carlink.ui.settings.SafeAreaPreference
 import com.carlink.ui.theme.CarlinkTheme
 import com.carlink.util.DisplayProfile
 import com.carlink.util.EdgeInsets
-import com.carlink.util.LogCallback
 import com.carlink.voice.VoiceKeys
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** Wait between applying the display mode and re-detecting the display in [MainActivity.reinitialize]. */
+private const val REINIT_SETTLE_MS = 200L
 
 /**
  * Main Activity — Entry Point for Carlink Native.
@@ -107,36 +114,17 @@ class MainActivity : ComponentActivity() {
      * Boot-race fix (2026-05-03): previously this Activity created the manager, which
      * meant the session didn't exist until the user tapped the launcher icon — AAOS
      * auto-launches the MBS at boot and probes onGetSession within ~50ms, so the
-     * Activity-scoped initialize never won the race. Ownership moved to MBS.onCreate.
+     * Activity-scoped initialize never won the race. The MBS creates it in its onCreate;
+     * on a cold launch where the MBS is not running yet this Activity creates it first
+     * (see [applyAudioTransferModeToMediaSession]) and the MBS adopts the same instance.
      */
     private var mediaSessionManager: MediaSessionManager? = null
-
-    /**
-     * LogCallback routed to the app's [com.carlink.logging.Logger] + any active file log.
-     * Passed to [MediaSessionManager] so its lifecycle events surface through the same
-     * infrastructure that [CarlinkManager] uses. Stable singleton — one instance per
-     * Activity lifetime, safe to share across rebuilds.
-     */
-    private val mediaSessionLogCallback =
-        object : LogCallback {
-            override fun log(message: String) {
-                logInfo(message, tag = "MEDIA_SESSION")
-            }
-
-            override fun log(
-                tag: String,
-                message: String,
-            ) {
-                logInfo(message, tag = tag)
-            }
-        }
 
     // Observable state for Compose — replacement triggers recomposition of CarlinkApp
     private val carlinkManagerState = mutableStateOf<CarlinkManager?>(null)
 
-    // Pending reinit handler — tracked for cancellation on rapid Reset Connection taps
-    private var pendingReinitRunnable: Runnable? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
+    // The in-flight rebuild ([reinitialize]): release of the old manager, settle delay, new manager.
+    private var reinitJob: Job? = null
 
     // Microphone permission launcher. Denial is survivable — CarlinkManager still constructs;
     // mic features (Siri, phone-call capture) just fail silently.
@@ -401,7 +389,7 @@ class MainActivity : ComponentActivity() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         val before = activeProfile ?: return
-        if (carlinkManager == null || pendingReinitRunnable != null) return
+        if (carlinkManager == null || reinitJob?.isActive == true) return
         val now = detectProfile()
         if (now.geometry == before.geometry && now.barInsets == before.barInsets) return
         logInfo(
@@ -492,16 +480,18 @@ class MainActivity : ComponentActivity() {
      * singleton (owned by [CarlinkMediaBrowserService]).
      *
      * - ADAPTER mode: take a reference to the singleton so [CarlinkManager] can publish
-     *   metadata. The MBS already initialized it at boot; we never call `initialize()`
-     *   from the Activity anymore.
+     *   metadata, creating it when the MBS has not done so yet (below).
      * - BLUETOOTH mode: drop our local reference and flip the session to placeholder
      *   via [MediaSessionManager.setInactive]. Crucially we do NOT call `release()` —
      *   destroying the session token here would re-trigger the boot-race-equivalent
      *   stale-card bug if the user toggles back to ADAPTER.
      *
-     * Defensive bootstrap: if the singleton somehow isn't present yet (MBS not started
-     * for any reason), we call [MediaSessionManager.getOrCreate] + `initialize()` to
-     * cover the gap. In normal flow this branch is never taken.
+     * Creation from here is the normal path on a cold launch from the launcher: nothing has
+     * started [CarlinkMediaBrowserService] yet (CarlinkManager first starts it at its CONNECTING
+     * transition, and AAOS binds it on its own schedule), so the singleton does not exist and
+     * [MediaSessionManager.getOrCreate] + `initialize()` create it. The MBS's `onCreate` then
+     * gets the same instance back. When the MBS ran first (AAOS bound it at boot) the instance
+     * already exists and is only referenced.
      *
      * @param audioTransferMode `false` = ADAPTER (audio routed via USB, media session
      *   actively published), `true` = BLUETOOTH (audio via phone BT, session stays
@@ -512,16 +502,16 @@ class MainActivity : ComponentActivity() {
             if (mediaSessionManager == null) {
                 mediaSessionManager = MediaSessionManager.instance()
                     ?: try {
-                        // Defensive — should not be reached in normal flow because MBS.onCreate
-                        // already bootstrapped the singleton. Pass applicationContext for the
-                        // same StaticFieldLeak-free lifetime guarantees as the MBS path.
+                        // applicationContext and the process-scoped log callback: the singleton
+                        // outlives this Activity and must retain nothing Activity-scoped.
                         MediaSessionManager
-                            .getOrCreate(applicationContext, mediaSessionLogCallback)
+                            .getOrCreate(applicationContext, MediaSessionManager.processLogCallback)
                             .apply {
                                 initialize()
                             }.also {
-                                logWarn(
-                                    "[MEDIA_SESSION] singleton missing — bootstrapped from Activity (unexpected)",
+                                logInfo(
+                                    "[MEDIA_SESSION] singleton created by the Activity (browser service not started yet; " +
+                                        "its onCreate adopts this instance)",
                                     tag = "MAIN",
                                 )
                             }
@@ -552,40 +542,53 @@ class MainActivity : ComponentActivity() {
      * re-asserts the display mode, and reconstructs the manager against fresh WindowMetrics once
      * the system-UI transition settles. End state equals kill+relaunch: new SurfaceView, fresh HWC
      * plane, renegotiated Open().
+     *
+     * The blocking teardown ([CarlinkManager.releaseOffMain]: CT_STOP, thread joins, USB close) runs
+     * off the main thread. Ordering it keeps:
+     *  - The replacement manager is constructed only after the old one's release has returned, so the
+     *    USB interface is released before anything can claim it again and the old MediaSession
+     *    transport callback is detached before the new one attaches.
+     *  - The Compose reference is cleared before the release starts, so no UI action reaches the old
+     *    manager. Its SurfaceView is disposed while the teardown runs; the old manager's
+     *    `onSurfaceDestroyed` and the teardown retire the video epoch under the same monitor, so the
+     *    codec is released before the surface callback returns, whichever gets there first.
+     *  - A rebuild requested while one is in flight waits for the in-flight release, drops the
+     *    superseded rebuild at its settle delay, and builds once.
      */
     fun reinitialize() {
-        // Cancel any pending reinit from a rapid double-tap.
-        pendingReinitRunnable?.let { mainHandler.removeCallbacks(it) }
-        pendingReinitRunnable = null
-
         logInfo("[REINIT] Begin — rebuilding CarlinkManager", tag = "MAIN")
 
-        // 1. Tear down current adapter session.
+        // 1. Detach the current manager. Clear the Compose reference FIRST — stops surface callbacks
+        //    and UI actions into the old manager.
         val oldManager = carlinkManager
-        if (oldManager != null) {
-            // Clear Compose reference FIRST — stops surface callbacks into the old manager.
-            carlinkManagerState.value = null
-            oldManager.release()
-            carlinkManager = null
-            logInfo("[REINIT] Old CarlinkManager released", tag = "MAIN")
-        }
+        carlinkManagerState.value = null
+        carlinkManager = null
 
         // 2. Re-assert the display mode (a mode change lands here with the new mode already set).
         appliedDisplayMode = displayMode
         applyDisplayMode()
 
-        // 3. Rebuild after the system-bar/WindowMetrics transition settles (200ms).
-        val reinitRunnable =
-            Runnable {
+        // 3. Release the old manager off the main thread, let the system-bar/WindowMetrics transition
+        //    settle, then rebuild.
+        val superseded = reinitJob
+        reinitJob =
+            lifecycleScope.launch {
+                superseded?.cancelAndJoin()
+                if (oldManager != null) {
+                    val startedAt = SystemClock.elapsedRealtime()
+                    oldManager.releaseOffMain()
+                    logInfo(
+                        "[REINIT] Old CarlinkManager released (${SystemClock.elapsedRealtime() - startedAt} ms, off the main thread)",
+                        tag = "MAIN",
+                    )
+                }
+                delay(REINIT_SETTLE_MS)
                 if (!isDestroyed && !isFinishing) {
                     logInfo("[REINIT] Rebuilding CarlinkManager with fresh metrics", tag = "MAIN")
                     initializeCarlinkManager()
                     logInfo("[REINIT] Complete", tag = "MAIN")
                 }
-                pendingReinitRunnable = null
             }
-        pendingReinitRunnable = reinitRunnable
-        mainHandler.postDelayed(reinitRunnable, 200)
     }
 
     private fun requestMicrophonePermission() {
@@ -677,9 +680,15 @@ fun CarlinkApp(
     var statusText by remember(carlinkManager) { mutableStateOf("") }
     var projecting by remember(carlinkManager) { mutableStateOf(false) }
     var projectionDismissed by remember(carlinkManager) { mutableStateOf(false) }
-    val showProjection = projecting && !projectionDismissed
+    val aaShowingNativeUi by carlinkManager.aaShowingNativeUi.collectAsState()
+    // An Android Auto link with no box data (AaLinkWatchdog) must not keep its last frame on screen: the
+    // dashboard covers it, with the manager's "Phone not responding..." status line, until data resumes
+    // or the session ends. No snapshot backdrop and no Return action in that state (canReturn is unchanged).
+    val aaLinkStale by carlinkManager.aaLinkStale.collectAsState()
+    val showProjection = projecting && !projectionDismissed && !aaShowingNativeUi && !aaLinkStale
+    val canReturn = aaShowingNativeUi || (projecting && projectionDismissed)
     val surfaceState = rememberVideoSurfaceState()
-    var sessionBackdrop by remember(carlinkManager) { mutableStateOf<ImageBitmap?>(null) }
+    val sessionBackdrop = rememberSessionBackdrop(carlinkManager, canReturn, surfaceState)
 
     val returnToProjection = {
         logInfo(
@@ -697,14 +706,13 @@ fun CarlinkApp(
         if (!projecting && projectionDismissed) projectionDismissed = false
     }
 
-    // Screen log + backdrop lifecycle: a frozen frame only while the dashboard covers live video.
+    // Log both the visible screen and whether the decoder still has a rendered frame.
     LaunchedEffect(showProjection, projecting) {
         logInfo("[UI_NAV] Active screen: ${if (showProjection) "Projection" else "Dashboard"} (projecting=$projecting)", tag = "UI")
-        sessionBackdrop = if (!showProjection && projecting) captureSurfaceBitmap(surfaceState) else null
     }
 
     // Back over a hidden live session returns to it; otherwise Back keeps its default (leave the app).
-    BackHandler(enabled = projecting && projectionDismissed) { returnToProjection() }
+    BackHandler(enabled = canReturn) { returnToProjection() }
 
     Box(modifier = Modifier.fillMaxSize()) {
         MainScreen(
@@ -729,7 +737,7 @@ fun CarlinkApp(
                 displayMode = displayMode,
                 actions =
                     SettingsActions(
-                        onReturnToProjection = if (projecting) returnToProjection else null,
+                        onReturnToProjection = if (canReturn) returnToProjection else null,
                         onDisplayModeSelected = onDisplayModeSelected,
                         onSafeAreaApplied = onSafeAreaApplied,
                     ),
@@ -737,4 +745,33 @@ fun CarlinkApp(
             )
         }
     }
+}
+
+/**
+ * The blurred-backdrop source for the dashboard over a live session: a snapshot of the projection surface
+ * taken when [canReturn] turns true, dropped when it turns false. AA stops its video channel after Exit, so
+ * the snapshot is kept for the entire dashboard visit.
+ */
+@Composable
+private fun rememberSessionBackdrop(
+    carlinkManager: CarlinkManager,
+    canReturn: Boolean,
+    surfaceState: VideoSurfaceState,
+): ImageBitmap? {
+    var sessionBackdrop by remember(carlinkManager) { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(carlinkManager, canReturn) {
+        sessionBackdrop =
+            if (canReturn) {
+                val crop =
+                    carlinkManager.aaVideoMode.value?.let { mode ->
+                        val x = (mode.resolution.w - mode.visibleWidth) / 2
+                        val y = (mode.resolution.h - mode.visibleHeight) / 2
+                        Rect(x, y, x + mode.visibleWidth, y + mode.visibleHeight)
+                    }
+                captureSurfaceBitmap(surfaceState, crop)
+            } else {
+                null
+            }
+    }
+    return sessionBackdrop
 }

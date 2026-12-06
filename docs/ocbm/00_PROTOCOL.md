@@ -81,10 +81,10 @@ AAOS integration shell, phone-call audio over the voice seam, a resolution/orien
 - CarlinkAndroid and gm_ccpa both carry a local `F_BOTH` constant not in `ocbm-proto`; the Swift client
   names `CT_SETTIME` as `CT_SET_TIME`.
 
-None of this is a protocol change; the box side predates it. See `host/CarlinkAndroid/OCBMANDROID.md`.
+None of this is a protocol change; the box side predates it. CarlinkAndroid constants: `OcbmProto.kt`, see `host/CarlinkAndroid/docs/architecture.md`.
 
 **Only what a byte means is shared.** The two Android apps serve different roles (gm_ccpa is the GM
-head-unit bridge; CarlinkAndroid targets a GM gminfo3.7 AAOS unit, see `host/CarlinkAndroid/OCBMANDROID.md`),
+head-unit bridge; CarlinkAndroid is an AAOS host app for the complete OCBM set, API 32 or newer, see `host/CarlinkAndroid/README.md`),
 so `OcbmClient`, `VoiceRouter`, the media player (gm_ccpa `AacPlayer`, CarlinkAndroid `MediaAudioPlayer`),
 the mic uplink (gm_ccpa `MicUplink`, CarlinkAndroid `MicrophoneCaptureManager`), the transports and the
 protocol files are separate implementations and may differ within what the checker enforces. Deployment policy stays in
@@ -746,7 +746,7 @@ streams sharing the voice sink (telephony + alert) cannot clobber each other. Th
   length, and dropping rather than rendering an undecodable stream). The voice router carries the codec
   through instead of assuming AAC-ELD for every voice stream. **Test-green only** (JVM unit tests,
   `AudioSeamPlainTest.kt`), **not yet hardware-verified**: no phone call has exercised it. See
-  `host/CarlinkAndroid/OCBMANDROID.md` "Phone-call audio (WP2)".
+  `host/CarlinkAndroid/docs/av-matrix.md` "CarPlay audio routing in the app" (codec dispatch) and "Microphone uplink".
 
 The datagram is the iPhone's packet verbatim: `[12B RTP hdr][ciphertext][16B tag][8B nonce]`. Nonce =
 `[0,0,0,0]‖pkt[len-8..]`, AAD = `pkt[4..12]` (ts‖ssrc), ciphertext‖tag = `pkt[12..len-8]`. **This lane

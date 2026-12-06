@@ -476,7 +476,7 @@ be reversed if it is disruptive in the vehicle.
 8. **Android Auto is licensing-blocked, not merely unbuilt** (§5.9). Do not schedule it as
    engineering work until the licensing position is confirmed. *(Superseded: `host/CarlinkAndroid`
    carries an Android Auto engine, `com.carlink.aa`, and advertises `android_auto` only when its
-   build has the AA head-unit credential; `host/CarlinkAndroid/OCBMANDROID.md`.)*
+   build has the AA head-unit credential; `host/CarlinkAndroid/docs/android-auto.md` "Credential".)*
 
 ---
 

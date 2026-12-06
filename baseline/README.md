@@ -223,7 +223,7 @@ power on -> vendor HAB U-Boot (untouched) -> reads 0x302fd8 B @0x40000, decrypts
          -> recovery initramfs /init (PID 1)
               pseudo fs, /run tmpfs, /run/ocbm identity
               'rootfs' MTD holds a squashfs with /etc/baseline-release, /init, /sbin/init?
-              'bootstate' marker clear?   nobody pressed Enter on the UART within 1 s?
+              'bootstate' marker clear?   no manual UART recovery request (CCPA only)?
                  yes -> write marker, move /dev + /run, switch_root -> rootfs /init -> busybox init
                         rcS: mdev -d (USB sticks), NCM 192.168.50.2 + DHCP(.100) + dropbear (key or
                         password); if NCM and SSH are up: clear marker, red LED off
@@ -233,6 +233,11 @@ power on -> vendor HAB U-Boot (untouched) -> reads 0x302fd8 B @0x40000, decrypts
                         ccpa-baseline/ bundle flashed if it differs from flash
 ```
 
+- **Pending CCPA boot-image change (2026-12-01).** The shared recovery initramfs ignores UART input during boot
+  by default. C2Air uses that default. The i.MX6UL CCPA variants share the explicit `UART_ENTER_RECOVERY=1`
+  setting in `arm-imx6ul/board.env`. For their next rollout, remove that setting, rebuild the affected boot
+  images, and verify that a newline during a normal boot reaches the rootfs and that `reboot-recovery` still
+  enters recovery.
 - **Console**: UART pads, `ttymxc0` 115200. UART shell in both recovery and rootfs, unauthenticated
   (physical access to the pads is the credential).
 - **NCM**: device 192.168.50.2/24, `udhcpd` hands the host exactly 192.168.50.100 (one-address pool;

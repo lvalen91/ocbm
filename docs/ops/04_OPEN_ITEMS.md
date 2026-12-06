@@ -195,7 +195,7 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   sets `radios_yielded_to_wired`, and the falling edge restores nothing after the unplug. A2's own
   comment says the restore claim is conditional on purpose, so this needs an owner call, not a patch.
 - **Host-app controls waiting on box verbs (2026-09-25, from the Android Settings → OCBM audit;
-  app side landed in `host/CarlinkAndroid`, see OCBMANDROID.md "Settings → OCBM action mappings").**
+  app side landed in `host/CarlinkAndroid`, see `host/CarlinkAndroid/docs/ui-and-controls.md` "Dashboard actions").**
   The app hooks exist and are capability-gated; NOTHING below is implemented box-side, and no verb
   id is assigned. Proposed shapes:
   [../ocbm/00_PROTOCOL.md](../ocbm/00_PROTOCOL.md) ("Proposed MGMT verbs").

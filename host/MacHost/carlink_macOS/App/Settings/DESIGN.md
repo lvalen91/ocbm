@@ -410,7 +410,7 @@ always-visible caption rows. The strings, and this table as their source of trut
 | `branding` | `oemIconConfig` when `advertise && icon != nil` | name only |
 | `display.panel` W×H, `maxFPS` | `pixelDimensions`, `maxFPS` | `Resolution.tierAndVisible` when `androidAuto.fitPanelWithMargins`, else `nearest`; `FrameRate.nearest` |
 | `display.panel.dpi` | — | `density` (replaces `AA_DENSITY`; env still overrides for the bench) |
-| `display.insets` | `viewAreas.safeArea` | recorded; NOT sent until the SDR field is confirmed (`FeatureSupport` says so) |
+| `display.insets` | `viewAreas.safeArea` | recorded by MacHost. The Android host encodes `ui_config.content_insets` at discovery (2026-12-01, `docs/androidauto/01_SESSION_AND_AV.md`). |
 | `video.hevcAllowed` | `enablesHEVC` | §7 defect 5 |
 | `appearance.theme` | `setNightMode` live (Controls window path) | `night_mode` sensor: dark=true, light=false, auto=Mac appearance |
 | `appearance.statusBar` | — | recorded; NOT sent until field numbers are confirmed |

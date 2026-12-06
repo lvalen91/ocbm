@@ -144,6 +144,67 @@ class SeamTest {
 
     // ---- video -----------------------------------------------------------------------------------
 
+    @Test(timeout = 5_000)
+    fun `unauthenticated jump cannot suppress later frames across signed wrap`() {
+        val pipe = SeamPipe(1 shl 20)
+        var gaps = 0
+        val seam = VideoSeam(pipe, log) { gaps++ }
+        val key = ByteArray(32) { 7 }
+        seam.feed(videoMsg(SeamCrypto.MARK_KEY, key + le64(1L)))
+        val hdr = videoHeader(SeamCrypto.OPCODE_FRAME, keyframe = true)
+        val idr = byteArrayOf(0x65, 0x80.toByte())
+
+        fun frame(seq: Long) {
+            val ct = seal(key, independentVideoNonce(seq), hdr, avccAu(idr))
+            seam.feed(videoMsg(SeamCrypto.MARK_FRAME, le64(seq) + hdr + ct))
+        }
+        frame(Long.MAX_VALUE)
+        seam.feed(videoMsg(SeamCrypto.MARK_FRAME, le64(Long.MIN_VALUE + 75) + hdr + ByteArray(32)))
+        frame(Long.MIN_VALUE)
+        assertEquals(1, gaps)
+        assertEquals(2L, seam.decryptOk.get())
+        assertArrayEquals(byteArrayOf(VideoSeam.DISCONTINUITY), readMsg(pipe))
+        assertArrayEquals(be32(1) + idr, readMsg(pipe))
+    }
+
+    @Test(timeout = 5_000)
+    fun `loss drops queued pictures while preserving in-band configuration and in-hand framing`() {
+        val pipe = SeamPipe(1 shl 20)
+        var gaps = 0
+        val seam = VideoSeam(pipe, log) { gaps++ }
+        val key = ByteArray(32) { 7 }
+        seam.feed(videoMsg(SeamCrypto.MARK_KEY, key + le64(1)))
+        val hdr = videoHeader(SeamCrypto.OPCODE_FRAME, keyframe = false)
+        val sps = byteArrayOf(0x67, 0x42)
+        val delta = byteArrayOf(0x41, 0x80.toByte())
+        val idr = byteArrayOf(0x65, 0x80.toByte())
+
+        fun frame(
+            seq: Long,
+            vararg nals: ByteArray,
+        ) {
+            val ct = seal(key, independentVideoNonce(seq), hdr, avccAu(*nals))
+            seam.feed(videoMsg(SeamCrypto.MARK_FRAME, le64(seq) + hdr + ct))
+        }
+        val start = be32(1)
+        frame(-2L, delta)
+        val length = ByteArray(4)
+        assertTrue(readFully(pipe, length)) // the decoder has already read the old AU's length
+        frame(-1L, sps, delta)
+        frame(0L, delta) // contiguous at unsigned wrap
+        frame(0L, idr) // delayed duplicate, must not become a fresh IDR
+        frame(3L, delta)
+        frame(6L, sps, idr) // second jump before the consumer read the first marker
+        assertEquals(2, gaps)
+        val held = ByteArray(6)
+        assertTrue(readFully(pipe, held))
+        assertArrayEquals(start + delta, held)
+        assertArrayEquals(byteArrayOf(VideoSeam.DISCONTINUITY), readMsg(pipe))
+        assertArrayEquals(start + sps, readMsg(pipe))
+        assertArrayEquals(start + sps + start + idr, readMsg(pipe))
+        assertEquals(0L, pipe.residentBytes())
+    }
+
     @Test
     fun `encrypted video frame decrypts and converts AVCC to Annex-B`() {
         val pipe = SeamPipe(1 shl 20)

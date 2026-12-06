@@ -1,6 +1,8 @@
 package com.carlink.aa
 
 import android.media.AudioAttributes
+import com.carlink.ocbm.PixelRect
+import com.carlink.util.EdgeInsets
 
 /**
  * What this head unit tells Android Auto about itself — the AA projection of the same panel facts the
@@ -14,16 +16,12 @@ import android.media.AudioAttributes
  */
 @Suppress("LongParameterList") // the panel facts the SD response needs, as plain values
 class AaCapability(
-    panelWidth: Int,
-    panelHeight: Int,
-    maxFps: Int,
+    val video: VideoMode,
+    val contentInsets: EdgeInsets,
     dpi: Int,
     val name: String,
     val nightMode: Boolean,
     val driverSeat: DriverSeat,
-    /** True only when the head unit can decode H.265 at the tier (a hardware decoder, see [AaController]). */
-    val hevcAllowed: Boolean,
-    private val warn: (String) -> Unit,
 ) {
     /** gal `VideoCodecResolutionType`. */
     enum class Resolution(
@@ -49,10 +47,7 @@ class AaCapability(
             private val LANDSCAPE = listOf(R3840X2160, R2560X1440, R1920X1080, R1280X720, R800X480)
             private val PORTRAIT = listOf(P2160X3840, P1440X2560, P1080X1920, P720X1280)
 
-            fun candidates(
-                portrait: Boolean,
-                allowHevc: Boolean,
-            ): List<Resolution> = (if (portrait) PORTRAIT else LANDSCAPE).filter { allowHevc || !it.needsHevc }
+            fun candidates(portrait: Boolean): List<Resolution> = if (portrait) PORTRAIT else LANDSCAPE
         }
     }
 
@@ -118,12 +113,39 @@ class AaCapability(
         val channels: Int = 1,
     )
 
-    val resolution: Resolution
-    val frameRate: FrameRate
+    data class VideoMode(
+        val resolution: Resolution,
+        val frameRate: FrameRate,
+        val visibleWidth: Int,
+        val visibleHeight: Int,
+        val decoder: String,
+    ) {
+        /** The safe rectangle is relative to the projection panel after system bars were removed.
+         * AA consumes inset distances inside its visible video area. Round inward at every edge.
+         */
+        fun contentInsets(
+            panelWidth: Int,
+            panelHeight: Int,
+            safe: PixelRect,
+        ): EdgeInsets {
+            fun inset(
+                edge: Int,
+                visible: Int,
+                panel: Int,
+            ) = ((edge.toLong() * visible + panel - 1) / panel).toInt()
+            return EdgeInsets(
+                left = inset(safe.x, visibleWidth, panelWidth),
+                top = inset(safe.y, visibleHeight, panelHeight),
+                right = inset(panelWidth - safe.x - safe.width, visibleWidth, panelWidth),
+                bottom = inset(panelHeight - safe.y - safe.height, visibleHeight, panelHeight),
+            )
+        }
+    }
 
-    /** Visible (margin-cropped) rect inside the codec frame; equal to the tier when no margins are declared. */
-    val visibleWidth: Int
-    val visibleHeight: Int
+    val resolution get() = video.resolution
+    val frameRate get() = video.frameRate
+    val visibleWidth get() = video.visibleWidth
+    val visibleHeight get() = video.visibleHeight
     val marginWidth: Int get() = resolution.w - visibleWidth
     val marginHeight: Int get() = resolution.h - visibleHeight
     val hasMargins: Boolean get() = marginWidth > 0 || marginHeight > 0
@@ -131,8 +153,8 @@ class AaCapability(
     /** Touch is sent relative to the visible rect (gearhead adds dispLeft/dispTop itself). */
     val touchWidth: Int get() = visibleWidth
     val touchHeight: Int get() = visibleHeight
-    val density: Int
-    val videoCodecHevc: Boolean
+    val density = dpi.coerceIn(80, 640)
+    val videoCodecHevc get() = resolution.needsHevc
     val driverPosition: Long get() = driverSeat.wire
 
     /** Guidance/system at 48 kHz: the reference 16 kHz made prompts sound call-like (owner-confirmed, macOS). */
@@ -148,64 +170,32 @@ class AaCapability(
     /** The `driving_status` bits sent when driving: no keyboard, no config, limited message length (26). */
     val drivingMask: Long = 2L or 8L or 16L
 
-    init {
-        val (tier, w, h) = tierAndVisible(panelWidth, panelHeight, hevcAllowed)
-        resolution = tier
-        visibleWidth = w
-        visibleHeight = h
-        if (!hevcAllowed) {
-            val unclamped = tierAndVisible(panelWidth, panelHeight, true).first
-            if (unclamped != tier) {
-                warn(
-                    "panel ${panelWidth}x$panelHeight would declare ${unclamped.w}x${unclamped.h} (H.265-only) but this " +
-                        "head unit has no hardware H.265 decoder there — clamped to ${tier.w}x${tier.h}",
-                )
-            }
-        }
-        if (tier.w != w || tier.h != h) {
-            warn("panel ${panelWidth}x$panelHeight is not an Android Auto tier — declaring ${tier.w}x${tier.h} with margins ${tier.w - w}x${tier.h - h} (visible ${w}x$h)")
-        }
-        if (w < panelWidth - (panelWidth and 1) || h < panelHeight - (panelHeight and 1)) {
-            warn("no tier contains panel ${panelWidth}x$panelHeight — visible ${w}x$h is upscaled to fit it")
-        }
-        videoCodecHevc = tier.needsHevc
-        frameRate = if (maxFps >= 60) FrameRate.FPS60 else FrameRate.FPS30
-        if (maxFps != 30 && maxFps != 60) warn("panel $maxFps fps is not an Android Auto rate — negotiating ${frameRate.fps}")
-        density = dpi.coerceIn(80, 640)
-    }
-
     companion object {
         val MIC = MicSource()
 
-        /**
-         * Tier + VISIBLE rect for a panel (AACapability.swift `tierAndVisible`): smallest tier of the panel's
-         * orientation whose panel-aspect fit covers the panel (one pixel of slack on an odd axis), else the
-         * largest tier available. The visible size is even, because gearhead splits each margin evenly.
+        /** Smallest decodable tier that covers the panel. Otherwise upscale the largest usable
+         * visible rectangle. Probe the whole encoded frame at its actual frame rate.
          */
-        fun tierAndVisible(
+        fun selectVideo(
             width: Int,
             height: Int,
-            allowHevc: Boolean,
-        ): Triple<Resolution, Int, Int> {
-            val ordered = Resolution.candidates(height > width, allowHevc).reversed() // smallest first
-            val aspect = width.toDouble() / height.toDouble()
-
-            fun fit(t: Resolution): Pair<Int, Int> {
-                var vw = minOf(t.w.toDouble(), t.h * aspect)
-                var vh = vw / aspect
-                if (vh > t.h) {
-                    vh = t.h.toDouble()
-                    vw = vh * aspect
-                }
-                return minOf(t.w, vw.toInt() and 1.inv()) to minOf(t.h, vh.toInt() and 1.inv())
+            maxFps: Int,
+            decoderFor: (Resolution, FrameRate) -> String?,
+        ): VideoMode? {
+            require(width > 0 && height > 0)
+            var largest: VideoMode? = null
+            for (tier in Resolution.candidates(height > width).asReversed()) {
+                val w = minOf(tier.w.toLong(), tier.h.toLong() * width / height).toInt() and -2
+                val h = minOf(tier.h.toLong(), tier.w.toLong() * height / width).toInt() and -2
+                val rates = if (maxFps >= 60) FrameRate.entries else listOf(FrameRate.FPS30)
+                val mode =
+                    rates.firstNotNullOfOrNull { rate ->
+                        decoderFor(tier, rate)?.let { VideoMode(tier, rate, w, h, it) }
+                    } ?: continue
+                if (w >= (width and -2) && h >= (height and -2)) return mode
+                largest = mode
             }
-            for (t in ordered) {
-                val (w, h) = fit(t)
-                if (w + (width and 1) >= width && h + (height and 1) >= height) return Triple(t, w, h)
-            }
-            val big = ordered.last()
-            val (w, h) = fit(big)
-            return Triple(big, w, h)
+            return largest
         }
     }
 }

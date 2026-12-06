@@ -9,7 +9,10 @@ import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbEndpoint
 import android.hardware.usb.UsbInterface
 import android.hardware.usb.UsbManager
+import android.hardware.usb.UsbRequest
 import android.os.Build
+import java.nio.ByteBuffer
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -75,6 +78,7 @@ class UsbBulkTransport(
 
         /** Android's bulkTransfer is unreliable above 16 KiB on some platforms; frames reassemble anyway. */
         private const val READ_BUF = 16384
+        private const val AA_READ_BUF = 65536 // MacHost bulk IN request size for the CH_IP byte stream
         private const val READ_TIMEOUT_MS = 250
         private const val WRITE_TIMEOUT_MS = 2000
         private const val WRITE_CHUNK = 16384
@@ -206,8 +210,90 @@ class UsbBulkTransport(
         t.start()
     }
 
+    @Volatile var aaReads = false
+
+    /** Keep a second IN transfer outstanding while we dispatch the first. A requestWait timeout
+     * only polls for shutdown; it never cancels a partially received TLS stream fragment.
+     */
+    @Suppress("TooGenericExceptionCaught") // A driver or dispatch failure invalidates this ordered byte stream.
+    private fun readAaStream(
+        c: UsbDeviceConnection,
+        ep: UsbEndpoint,
+        scratch: ByteArray,
+    ): Boolean {
+        val requests = ArrayList<UsbRequest>(2)
+        val pending = ArrayDeque<UsbRequest>()
+        val completed = mutableSetOf<UsbRequest>()
+
+        fun submitIfReading(request: UsbRequest) {
+            if (!aaReads || !running.get()) return
+            val buffer = request.clientData as ByteBuffer
+            buffer.clear()
+            check(request.queue(buffer)) { "bulk IN queue failed" }
+            pending.addLast(request)
+        }
+        try {
+            repeat(2) {
+                val request = UsbRequest()
+                requests.add(request)
+                check(request.initialize(c, ep)) { "bulk IN initialize failed" }
+                request.clientData = ByteBuffer.allocateDirect(scratch.size)
+                submitIfReading(request)
+            }
+            while (running.get() && pending.isNotEmpty()) {
+                val done =
+                    try {
+                        c.requestWait(READ_TIMEOUT_MS.toLong()) ?: return false
+                    } catch (_: TimeoutException) {
+                        continue
+                    }
+                completed.add(done)
+                while (pending.isNotEmpty() && completed.remove(pending.first())) {
+                    val request = pending.removeFirst()
+                    val buffer = request.clientData as ByteBuffer
+                    val n = buffer.position()
+                    buffer.flip()
+                    buffer.get(scratch, 0, n)
+                    submitIfReading(request)
+                    dispatchRead(scratch, n, scratch.size)
+                }
+            }
+            return true
+        } catch (e: RuntimeException) {
+            log.w("AA bulk IN ended: ${e.message}")
+            return false
+        } finally {
+            closeReadRequests(c, requests, pending.filterNot { it in completed }.toMutableSet())
+        }
+    }
+
+    private fun closeReadRequests(
+        connection: UsbDeviceConnection,
+        requests: List<UsbRequest>,
+        active: MutableSet<UsbRequest>,
+    ) {
+        active.forEach { it.cancel() }
+        while (active.isNotEmpty()) {
+            val done = runCatching { connection.requestWait(READ_TIMEOUT_MS.toLong()) }.getOrNull() ?: break
+            active.remove(done)
+        }
+        requests.forEach { it.close() }
+    }
+
+    private fun dispatchRead(
+        buffer: ByteArray,
+        count: Int,
+        capacity: Int,
+    ) {
+        if (count == 0) return
+        bytesRead += count
+        reads++
+        if (count == capacity) saturatedReads++
+        handler?.invoke(buffer, count)
+    }
+
     private fun readLoop() {
-        val buf = ByteArray(READ_BUF)
+        val buf = ByteArray(AA_READ_BUF)
         while (running.get()) {
             // Any throw here would otherwise propagate out of the thread and Android's default
             // handler would kill the PROCESS — one malformed frame taking down the instrument
@@ -215,10 +301,15 @@ class UsbBulkTransport(
             try {
                 val c = conn ?: break
                 val ep = epIn ?: break
+                if (aaReads) {
+                    if (!readAaStream(c, ep, buf)) break
+                    continue
+                }
+                val readSize = READ_BUF
                 val t0 = System.nanoTime()
                 val n =
                     try {
-                        c.bulkTransfer(ep, buf, buf.size, READ_TIMEOUT_MS)
+                        c.bulkTransfer(ep, buf, readSize, READ_TIMEOUT_MS)
                     } catch (t: Throwable) {
                         // Do not silently coerce to "idle" — a real failure must be visible.
                         log.w("read: bulkTransfer threw ${t.javaClass.simpleName}: ${t.message}")
@@ -231,13 +322,7 @@ class UsbBulkTransport(
                 if (n > 0) {
                     readFailures = 0
                     rapidMinusOne = 0
-                    bytesRead += n
-                    reads++
-                    // Saturation: the transfer filled the buffer, so there was probably more waiting.
-                    // A high ratio is the evidence that would justify a larger READ_BUF or UsbRequest
-                    // pipelining — until it fires, neither is earned.
-                    if (n == buf.size) saturatedReads++
-                    handler?.invoke(buf, n)
+                    dispatchRead(buf, n, readSize)
                 } else {
                     val elapsedMs = (System.nanoTime() - t0) / 1_000_000
                     if (elapsedMs < 10) {

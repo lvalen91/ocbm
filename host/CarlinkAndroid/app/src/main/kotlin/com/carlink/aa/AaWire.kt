@@ -224,6 +224,7 @@ object AaWire {
             .bytes()
 
     const val VIDEO_FOCUS_PROJECTED = 1L
+    const val VIDEO_FOCUS_NATIVE = 2L
 
     fun videoFocus(
         mode: Long,
@@ -291,13 +292,7 @@ object AaWire {
         return Proto().field(1, sink.channel.toLong()).field(3, mss).bytes()
     }
 
-    /**
-     * The ServiceDiscoveryResponse: video(3) + input(8) + sensor(1) + the audio sinks + mic(9) +
-     * headunit_info. The service set is accepted or rejected WHOLE by the phone, which is why this keeps
-     * the macOS host's device-accepted shape and order (AAWire.swift `serviceDiscoveryResponseFull`).
-     */
-    fun serviceDiscoveryResponse(cap: AaCapability): ByteArray {
-        val codec = if (cap.videoCodecHevc) 7L else 3L // MEDIA_CODEC_VIDEO_H265 / H264_BP
+    internal fun videoConfiguration(cap: AaCapability): Proto {
         val vc =
             Proto()
                 .field(1, cap.resolution.wire.toLong())
@@ -305,7 +300,40 @@ object AaWire {
                 .field(3, cap.marginWidth.toLong())
                 .field(4, cap.marginHeight.toLong())
                 .field(5, cap.density.toLong())
-        if (cap.videoCodecHevc) vc.field(10, codec)
+        if (cap.videoCodecHevc) vc.field(10, 7)
+        val edges = cap.contentInsets
+        if (!edges.isZero) {
+            fun edgesProto(
+                top: Int,
+                bottom: Int,
+                left: Int,
+                right: Int,
+            ) = Proto()
+                .field(1, top.toLong())
+                .field(2, bottom.toLong())
+                .field(3, left.toLong())
+                .field(4, right.toLong())
+            val ui = Proto()
+            if (cap.hasMargins) {
+                // With a UiConfig present, the phone takes the crop from this message.
+                // The negotiated tier and visible axes are even, so each split is exact.
+                val vertical = cap.marginHeight / 2
+                val horizontal = cap.marginWidth / 2
+                ui.field(1, edgesProto(vertical, vertical, horizontal, horizontal))
+            }
+            vc.field(11, ui.field(2, edgesProto(edges.top, edges.bottom, edges.left, edges.right)))
+        }
+        return vc
+    }
+
+    /**
+     * The ServiceDiscoveryResponse: video(3) + input(8) + sensor(1) + the audio sinks + mic(9) +
+     * headunit_info. The service set is accepted or rejected WHOLE by the phone, which is why this keeps
+     * the macOS host's device-accepted shape and order (AAWire.swift `serviceDiscoveryResponseFull`).
+     */
+    fun serviceDiscoveryResponse(cap: AaCapability): ByteArray {
+        val codec = if (cap.videoCodecHevc) 7L else 3L // MEDIA_CODEC_VIDEO_H265 / H264_BP
+        val vc = videoConfiguration(cap)
         val scVideo = Proto().field(1, CH_VIDEO.toLong()).field(3, Proto().field(1, codec).field(4, vc))
 
         val iss = Proto()

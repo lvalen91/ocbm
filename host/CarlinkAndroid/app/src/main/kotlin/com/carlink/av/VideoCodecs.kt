@@ -47,6 +47,7 @@ object VideoCodecs {
         var sawParamSet = false
         var sawVcl = false
         var keyframe = false
+        var firstVclType = -1
 
         fun put(
             kind: Int,
@@ -58,6 +59,35 @@ object VideoCodecs {
                 PS_SPS -> sps = nal
                 PS_PPS -> pps = nal
             }
+        }
+    }
+
+    /** Decoder-thread gate shared by CarPlay and Android Auto. CRA/BLA may be followed by
+     * RASL pictures which refer to frames preceding the random-access point (HEVC 8.1.3).
+     */
+    class RandomAccessGate {
+        var waiting = true
+            private set
+        private var skipRasl = false
+
+        fun reset() {
+            waiting = true
+            skipRasl = false
+        }
+
+        fun accepts(scan: Scan): Boolean {
+            if (!scan.sawVcl) return false
+            if (waiting) {
+                if (!scan.keyframe) return false
+                waiting = false
+                skipRasl = scan.codec == VideoCodec.HEVC
+                return true
+            }
+            if (skipRasl) {
+                if (scan.firstVclType in 8..9) return false
+                if (scan.firstVclType !in 6..7) skipRasl = false
+            }
+            return true
         }
     }
 
@@ -100,7 +130,10 @@ object VideoCodecs {
     /** Identify the codec from the header byte of a PARAMETER-SET NAL; null for anything else. */
     fun sniff(hdr: Int): VideoCodec? =
         when {
-            nalType(VideoCodec.HEVC, hdr) in HEVC_VPS..HEVC_PPS -> VideoCodec.HEVC
+            hdr and 0x80 != 0 -> null
+            // A base-layer HEVC parameter set has layer_id_high == 0. AVC P-slice
+            // header 0x41 would otherwise be mistaken for a VPS before the first config.
+            hdr and 1 == 0 && nalType(VideoCodec.HEVC, hdr) in HEVC_VPS..HEVC_PPS -> VideoCodec.HEVC
             nalType(VideoCodec.H264, hdr) in H264_SPS..H264_PPS -> VideoCodec.H264
             else -> null
         }
@@ -133,10 +166,11 @@ object VideoCodecs {
     fun scan(
         known: VideoCodec?,
         msg: ByteArray,
+        offset: Int = 0,
     ): Scan {
         val r = Scan()
         r.codec = known
-        var i = 0
+        var i = offset
         while (i < msg.size - 4) {
             val scLen = startCodeAt(msg, i)
             if (scLen == 0) {
@@ -152,8 +186,25 @@ object VideoCodecs {
             if (kind != PS_NONE) {
                 r.put(kind, msg.copyOfRange(i, nextStart(msg, off)))
             } else if (isVcl(c, type)) {
+                if (!r.sawVcl) {
+                    r.firstVclType = type
+                    if (isKeyframe(c, type) && hdr and 0x80 == 0) {
+                        // Do not reopen on a truncated header or a continuation slice.
+                        // AVC first_mb_in_slice == 0 has the one-bit Exp-Golomb code 1.
+                        // HEVC puts first_slice_segment_in_pic_flag after the 2-byte header.
+                        r.keyframe =
+                            if (c == VideoCodec.HEVC) {
+                                off + 2 < msg.size &&
+                                    hdr and 1 == 0 &&
+                                    msg[off + 1].toInt() and 0xf8 == 0 &&
+                                    msg[off + 1].toInt() and 7 != 0 &&
+                                    msg[off + 2] < 0
+                            } else {
+                                hdr and 0x60 != 0 && off + 1 < msg.size && msg[off + 1] < 0
+                            }
+                    }
+                }
                 r.sawVcl = true
-                r.keyframe = r.keyframe || isKeyframe(c, type)
             }
             i = off
         }

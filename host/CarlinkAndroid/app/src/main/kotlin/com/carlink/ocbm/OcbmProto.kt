@@ -138,9 +138,9 @@ object Ocbm {
     /**
      * box->host `[CT_BT_PHASE][BTP_*]` — Bluetooth/iAP2 handshake progress. lib.rs:102
      *
-     * The host is not in the BT loop (the box owns the radio) and `SEV_PHONE_*` refers to the box's own
-     * USB bus, so without this there is NO signal for the entire Bluetooth phase — the UI can only say
-     * "waiting" from subscribe until video appears.
+     * The host is not in the BT loop (the box owns the radio) and `SEV_PHONE_*` reports a wired phone
+     * or an already live wireless session, so without this there is NO signal for the entire Bluetooth
+     * phase — the UI can only say "waiting" from subscribe until video appears.
      *
      * Advisory and only roughly monotonic: treat an unknown value as progress and never gate on
      * ordering (lib.rs:107-109).
@@ -193,10 +193,11 @@ object Ocbm {
         when (s) {
             SEV_HOST_PRESENT -> "HOST_PRESENT"
             SEV_HOST_GONE -> "HOST_GONE"
-            // NB: PHONE_* refer to an iPhone on the BOX's own USB bus (wired path). They say nothing
-            // about Bluetooth — that is CT_BT_PHASE's job.
-            SEV_PHONE_PRESENT -> "PHONE_PRESENT (box USB bus)"
-            SEV_PHONE_ABSENT -> "PHONE_ABSENT (box USB bus)"
+            // PHONE_* mirror the box's /tmp/phone_present flag: a phone on the box's own USB bus (wired)
+            // OR a live wireless session (ocbmd phone_tick; tools/session_supervisor.sh phone_on_bus).
+            // They say nothing about the Bluetooth handshake — that is CT_BT_PHASE's job.
+            SEV_PHONE_PRESENT -> "PHONE_PRESENT (box: wired phone or live wireless session)"
+            SEV_PHONE_ABSENT -> "PHONE_ABSENT (box: no wired phone, no wireless session)"
             else -> "SEV_0x%02x".format(s)
         }
 
@@ -210,7 +211,7 @@ object Ocbm {
     const val PM_WIRED_CP: Byte = 0x01 // wired CarPlay (projection_up -> iap2d + airplayd)
     const val PM_WIRELESS_CP: Byte = 0x02 // wireless CarPlay (btd: BT + WiFi AP)
     const val PM_WIRED_AA: Byte = 0x03 // wired Android Auto (aa-bridge AOAP pump; app drives AA over CH_IP)
-    const val PM_WIRELESS_AA: Byte = 0x04 // reserved — wireless Android Auto (unbuilt)
+    const val PM_WIRELESS_AA: Byte = 0x04 // wireless Android Auto
 
     fun pmName(m: Byte): String =
         when (m) {

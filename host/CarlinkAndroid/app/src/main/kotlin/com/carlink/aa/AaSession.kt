@@ -24,6 +24,13 @@ interface AaTransport {
  * tracks and the mic so this class stays a protocol engine (macOS: AASession + VideoDecoder + AudioPlayer).
  */
 interface AaSink {
+    /** Null mode asks the host to report its current display ownership. */
+    fun onVideoFocus(
+        session: AaSession,
+        mode: Long?,
+        unsolicited: Boolean,
+    )
+
     /** Annex-B parameter sets (CODEC_CONFIG). */
     fun onVideoConfig(annexB: ByteArray)
 
@@ -82,6 +89,7 @@ class AaSession(
     private var micFrames = 0
     private var micDropped = 0
     private var videoFrames = 0
+    private var pingRequests = 0
     private var rxBytes = 0L
     private var txBytes = 0L
     private var lastStats = 0L
@@ -199,9 +207,12 @@ class AaSession(
     // ---- the session --------------------------------------------------------------------------------
 
     /** Run the whole session on the calling thread; returns when it ends. */
-    fun run() {
+    fun runSession(onReady: () -> Unit) {
         try {
-            if (handshake()) eventLoop()
+            if (handshake()) {
+                onReady()
+                eventLoop()
+            }
         } finally {
             if (tlsReady && claimByebye()) sendEnc(AaWire.CH_CONTROL, AaWire.MSG_BYEBYE_REQUEST, AaWire.byebyeRequest())
             if (micActive) {
@@ -300,8 +311,10 @@ class AaSession(
         }
         if (m.ch != AaWire.CH_CONTROL) return false
         when (m.id) {
-            AaWire.MSG_PING_REQUEST ->
+            AaWire.MSG_PING_REQUEST -> {
+                pingRequests++
                 sendMsg(AaWire.CH_CONTROL, AaWire.MSG_PING_RESPONSE, m.encrypted, false, AaWire.pingResponse(AaWire.fieldVarint(m.body, 1) ?: 0))
+            }
             AaWire.MSG_NAV_FOCUS_REQUEST -> {
                 log("<- NAV_FOCUS_REQUEST -> PROJECTED")
                 sendEnc(AaWire.CH_CONTROL, AaWire.MSG_NAV_FOCUS_NOTIFICATION, AaWire.navFocusProjected())
@@ -327,8 +340,7 @@ class AaSession(
         if (m.id == AaWire.MEDIA_SETUP) {
             sendEnc(m.ch, AaWire.MEDIA_CONFIG, AaWire.mediaConfigReady())
             if (m.ch == AaWire.CH_VIDEO) {
-                log("-> VIDEO CONFIG ready; -> VIDEO_FOCUS (unsolicited) PROJECTED")
-                sendEnc(AaWire.CH_VIDEO, AaWire.MEDIA_VIDEO_FOCUS_NOTIFICATION, AaWire.videoFocus(AaWire.VIDEO_FOCUS_PROJECTED, true))
+                sink.onVideoFocus(this, null, unsolicited = true)
             } else {
                 cap.audioSink(m.ch)?.let { log("-> AUDIO CONFIG ready ch=${m.ch} (${it.label}) ${it.rate}Hz ${it.channels}ch") }
             }
@@ -414,8 +426,9 @@ class AaSession(
     private fun handleVideo(m: Msg) {
         when (m.id) {
             AaWire.MEDIA_VIDEO_FOCUS_REQUEST -> {
-                log("<- VIDEO_FOCUS_REQUEST -> PROJECTED")
-                sendEnc(AaWire.CH_VIDEO, AaWire.MEDIA_VIDEO_FOCUS_NOTIFICATION, AaWire.videoFocus(AaWire.VIDEO_FOCUS_PROJECTED, false))
+                val mode = AaWire.fieldVarint(m.body, 2)
+                log("<- VIDEO_FOCUS_REQUEST mode=$mode reason=${AaWire.fieldVarint(m.body, 3)}")
+                sink.onVideoFocus(this, mode, unsolicited = false)
             }
             AaWire.MEDIA_START -> {
                 videoSessionId = AaWire.fieldVarint(m.body, 1) ?: 0
@@ -453,7 +466,7 @@ class AaSession(
         log(
             "AA stats video=$videoFrames audio media=${audioFrames[AaWire.CH_MEDIA_AUDIO] ?: 0} " +
                 "guidance=${audioFrames[AaWire.CH_GUIDANCE_AUDIO] ?: 0} system=${audioFrames[AaWire.CH_SYSTEM_AUDIO] ?: 0} " +
-                "mic=$micFrames | bytes rx=$rxBytes tx=$txBytes | backlog=${transport.writeBacklog}",
+                "mic=$micFrames ping=$pingRequests | bytes rx=$rxBytes tx=$txBytes | backlog=${transport.writeBacklog}",
         )
     }
 
@@ -478,6 +491,11 @@ class AaSession(
         sendEnc(AaWire.CH_INPUT, AaWire.INPUT_REPORT, AaWire.inputReportKey(System.currentTimeMillis() * 1000, key.code, down))
         log("-> key $key ${if (down) "DOWN" else "UP"}")
     }
+
+    fun notifyVideoFocus(
+        mode: Long,
+        unsolicited: Boolean,
+    ): Boolean = sendEnc(AaWire.CH_VIDEO, AaWire.MEDIA_VIDEO_FOCUS_NOTIFICATION, AaWire.videoFocus(mode, unsolicited))
 
     fun setNightMode(on: Boolean) {
         liveNight = on
@@ -529,11 +547,14 @@ class AaOcbmTransport(
     private val connId: Int,
     target: String,
     private val log: (String) -> Unit,
+    /** Called on the OCBM read thread for every non-empty CH_IP payload accepted into the buffer. */
+    private val onRx: () -> Unit = {},
 ) : AaTransport {
     private val lock = Object()
     private var buf = ByteArray(256 * 1024)
     private var head = 0
     private var tail = 0
+    private var closed = false
     private var eof = false
     private var rxTotal = 0L
 
@@ -554,6 +575,7 @@ class AaOcbmTransport(
 
     private fun onData(bytes: ByteArray) {
         synchronized(lock) {
+            if (eof) return
             if (bytes.isEmpty()) {
                 log("CH_IP conn $connId: box sent IP_CLOSE")
                 eof = true
@@ -574,6 +596,7 @@ class AaOcbmTransport(
                     System.arraycopy(bytes, 0, buf, tail, bytes.size)
                     tail += bytes.size
                     rxTotal += bytes.size
+                    onRx()
                 }
             }
             lock.notifyAll()
@@ -593,7 +616,7 @@ class AaOcbmTransport(
                 }
                 lock.wait(TimeUnit.NANOSECONDS.toMillis(left).coerceAtLeast(1))
             }
-            if (tail - head < n) return null
+            if (closed || tail - head < n) return null
             val out = buf.copyOfRange(head, head + n)
             head += n
             if (head == tail) {
@@ -611,11 +634,13 @@ class AaOcbmTransport(
     }
 
     override fun close() {
-        client.ipClose(connId)
         synchronized(lock) {
+            if (closed) return
+            closed = true
             eof = true
             lock.notifyAll()
         }
+        client.ipClose(connId)
         // onIpData is left in place: it filters on connId, and a newer session may already own the hook.
         log("CH_IP conn $connId closed (box->host total $rxTotal B)")
     }
@@ -623,7 +648,10 @@ class AaOcbmTransport(
     override val writeBacklog: Int get() = client.ipWriteBacklog
 
     private companion object {
-        /** 15 s, matching the proven Rust reference; a live AA stream is never quiet that long. */
+        /**
+         * 15 s, matching the proven Rust reference; a live AA stream is never quiet that long. This is the
+         * hard session end. The UI stops showing the last frame earlier, at [AaLinkWatchdog.STALE_AFTER_MS].
+         */
         const val READ_STALL_S = 15L
         const val MAX_UNREAD = 32 * 1024 * 1024
     }

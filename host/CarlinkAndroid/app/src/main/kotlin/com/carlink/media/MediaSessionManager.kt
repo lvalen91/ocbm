@@ -24,6 +24,7 @@ import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
 import com.carlink.BuildConfig
 import com.carlink.MainActivity
+import com.carlink.logging.logInfo
 import com.carlink.util.LogCallback
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -881,7 +882,9 @@ class MediaSessionManager(
             // /tmp/media3_session_src/androidx/media3/session/MediaSessionImpl.java
             // and MediaSessionLegacyStub.java.
             p.updatePlaybackState(Player.STATE_READY, false, 0L, C.TIME_UNSET)
-            p.updateMediaMetadata(buildPlaceholderMetadata("Not connected"))
+            p.updateMediaMetadata(buildPlaceholderMetadata("Not connected"), placeholder = true)
+            // The player coalesces metadata updates; this first push stays synchronous.
+            p.flushMediaMetadata()
 
             // Session starts in the INACTIVE gate (placeholder metadata path). The
             // Player's getState() returns a single non-empty MediaItem at STATE_READY +
@@ -975,7 +978,7 @@ class MediaSessionManager(
      * @param title song title
      * @param artist artist
      * @param album album name
-     * @param appName source app ("Spotify", "Apple Music", ...) — goes into subtitle
+     * @param appName source app ("Spotify", "Apple Music", ...) — goes into station (subtitle carries the artist)
      * @param albumArt raw JPEG/PNG bytes from the adapter (nullable)
      * @param duration total track duration in ms (0 if unknown)
      */
@@ -1101,13 +1104,11 @@ class MediaSessionManager(
 
     /**
      * Build a [MediaMetadata] and hand it to the Player. Single place for the
-     * dual-carrier art logic + URI grants.
+     * dual-carrier art logic + URI grants. Text fields: [trackMetadataBuilder].
      *
-     * Media3 note: the setter names differ from legacy — `setAlbumTitle` (not
-     * `setAlbum`), `setSubtitle` (not `setDisplaySubtitle`), `setDurationMs` (not
-     * `putLong(METADATA_KEY_DURATION)`). [setArtworkData] requires a PictureType —
-     * we use [MediaMetadata.PICTURE_TYPE_FRONT_COVER] (ID3 v2.4 tag 3, "Cover (front)")
-     * per the ID3 spec convention for album art.
+     * [setArtworkData] requires a PictureType — we use
+     * [MediaMetadata.PICTURE_TYPE_FRONT_COVER] (ID3 v2.4 tag 3, "Cover (front)") per the ID3
+     * spec convention for album art.
      */
     private fun publishMetadata(
         player: UsbAdapterPlayer,
@@ -1115,43 +1116,9 @@ class MediaSessionManager(
         artBytes: ByteArray?,
         artUri: Uri?,
     ) {
-        val title = info.title
-        val artist = info.artist
-        val album = info.album
-        val appName = info.appName
-        val duration = info.durationMs
         synchronized(sessionLock) {
             try {
-                val builder =
-                    MediaMetadata
-                        .Builder()
-                        .setTitle(title ?: "Unknown")
-                        // We set BOTH setTitle and setDisplayTitle because, per Media3
-                        // 1.10.0 source observed on 2026-05-03, the
-                        // LegacyConversions.convertToMediaMetadataCompat path appeared to
-                        // populate METADATA_KEY_TITLE only from `title` and
-                        // METADATA_KEY_DISPLAY_TITLE only from `displayTitle` — i.e. the two
-                        // fields appeared independent, not auto-cross-populated. Some
-                        // GM/AAOS observers in the firmware tested preferred DISPLAY_TITLE,
-                        // so setting both was the safe choice. Re-verify if Media3's
-                        // conversion logic changes on upgrade. (Line numbers omitted —
-                        // they drift across releases; grep the function name if needed.)
-                        .setDisplayTitle(title ?: "Unknown")
-                        .setArtist(artist ?: "Unknown")
-                        .setAlbumTitle(album ?: "")
-                        .setSubtitle(appName ?: "Carlink")
-                        // The source app, in the slot AAOS Media Center labels as the station /
-                        // source line; harmless where it is not rendered.
-                        .setStation(appName)
-                        .setGenre(info.genre)
-                        .setComposer(info.composer)
-                        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
-                        .setIsPlayable(true)
-                if (info.trackNumber > 0) builder.setTrackNumber(info.trackNumber)
-                if (info.trackCount > 0) builder.setTotalTrackCount(info.trackCount)
-                if (duration > 0) {
-                    builder.setDurationMs(duration)
-                }
+                val builder = trackMetadataBuilder(info)
                 if (artBytes != null && artBytes.isNotEmpty()) {
                     builder.setArtworkData(artBytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
                 }
@@ -1311,7 +1278,7 @@ class MediaSessionManager(
                 // promotion path before any other source can claim primary playback.
                 p.updatePlaybackState(Player.STATE_BUFFERING, true, 0L, C.TIME_UNSET)
                 val artist = if (connectingPhase) "Connecting to phone..." else "Waiting for media..."
-                p.updateMediaMetadata(buildPlaceholderMetadata(artist))
+                p.updateMediaMetadata(buildPlaceholderMetadata(artist), placeholder = true)
                 // Reset dedup so the next real playback frame isn't elided.
                 lastPushedPlaying = null
                 lastPushedPositionMs = 0L
@@ -1360,12 +1327,16 @@ class MediaSessionManager(
      * Caller is expected to gate on `state != STREAMING` — once real CarPlay/AA
      * track metadata is flowing via [publishMetadata], status text would clobber it.
      * No-op if the player isn't constructed yet.
+     *
+     * Published as placeholder metadata: the media item keeps its stable placeholder id, so a
+     * status change is a metadata update and not a media-item transition, and the player
+     * coalesces a burst of status lines into one update ([UsbAdapterPlayer.updateMediaMetadata]).
      */
     fun updatePlaceholderArtist(text: String) {
         synchronized(sessionLock) {
             val p = player ?: return
             try {
-                p.updateMediaMetadata(buildPlaceholderMetadata(text))
+                p.updateMediaMetadata(buildPlaceholderMetadata(text), placeholder = true)
             } catch (e: Exception) {
                 log("[MEDIA_SESSION] Failed to update placeholder artist: ${e.message}")
             }
@@ -1375,12 +1346,13 @@ class MediaSessionManager(
     /**
      * Mark the session INACTIVE — no phone is projecting.
      *
-     * Called on CarlinkManager's DISCONNECTED or CONNECTING state (app cold start,
-     * adapter disconnected, adapter attached but phone not plugged, phone unplugged).
-     * Session reports an empty playlist + STATE_IDLE; the platform
-     * android.media.session.MediaSession.isActive bit flips to false. AAOS
-     * CarMediaService/CarLauncher/ClusterMediaActivity treat Carlink as not a valid
-     * playback-primary source and are free to promote any other source.
+     * Called on CarlinkManager's DISCONNECTED state (adapter session stopped or lost) and when
+     * the audio mode leaves ADAPTER. CONNECTING calls [setProjectionActive] instead.
+     * The session reports ONE placeholder item ("Carlink" / "Not connected") at STATE_READY with
+     * playWhenReady=false: [UsbAdapterPlayer.getState]'s inactive branch. The playlist is never
+     * empty and the state is never STATE_IDLE, and this does not toggle the platform
+     * android.media.session.MediaSession.isActive bit (see the class KDoc). AAOS consumers see a
+     * present, paused source that is not playing and are free to promote any other source.
      *
      * The session record itself stays registered (no session.release()) so reactivation
      * on next PLUGGED event is fast — the SAME session token transitions back to
@@ -1404,7 +1376,7 @@ class MediaSessionManager(
                 // metadata into the next active phase).
                 p.setSessionActive(false)
                 p.updatePlaybackState(Player.STATE_READY, false, 0L, C.TIME_UNSET)
-                p.updateMediaMetadata(buildPlaceholderMetadata("Not connected"))
+                p.updateMediaMetadata(buildPlaceholderMetadata("Not connected"), placeholder = true)
                 // Reset dedup + art state. Revoke any still-published URI grant so
                 // consumers don't retain access to album art from an ended session.
                 lastArtUri?.let { revokeUriFromConsumers(it) }
@@ -1528,10 +1500,29 @@ class MediaSessionManager(
         }
 
         /**
-         * Get-or-create the process-wide [MediaSessionManager] singleton. Called from
-         * [CarlinkMediaBrowserService.onCreate] so the session exists before any AAOS
-         * `onGetSession` probe arrives. Subsequent callers (e.g. MainActivity) get the
-         * same instance back — `initialize()` is idempotent.
+         * Process-scoped log sink for the singleton: holds no Activity or Service, so the
+         * instance [getOrCreate] keeps for the process lifetime retains neither. Both creators
+         * (MainActivity, CarlinkMediaBrowserService) pass this one.
+         */
+        val processLogCallback: LogCallback =
+            object : LogCallback {
+                override fun log(message: String) = logInfo(message, tag = "MEDIA_SESSION")
+
+                override fun log(
+                    tag: String,
+                    message: String,
+                ) = logInfo(message, tag = tag)
+            }
+
+        /**
+         * Get-or-create the process-wide [MediaSessionManager] singleton. Whichever component
+         * starts first creates it: [CarlinkMediaBrowserService.onCreate] when AAOS binds the
+         * browser service first (boot), MainActivity on a cold launch from the launcher, where
+         * the service is first started later (CarlinkManager's CONNECTING transition). The
+         * other caller gets the same instance back — `initialize()` is idempotent.
+         *
+         * [logCallback] is used only when this call creates the instance and is then retained
+         * for the instance's life: pass [processLogCallback], never an Activity-scoped object.
          *
          * Boot-race fix (2026-05-03): previously the manager was constructed from
          * MainActivity, which is not started by AAOS at boot. AAOS auto-launched the
@@ -1572,4 +1563,48 @@ class MediaSessionManager(
             return synchronized(inst.sessionLock) { inst.mediaSession }
         }
     }
+}
+
+/**
+ * The text and numeric fields of a track's [MediaMetadata] (artwork is added by the caller).
+ *
+ * Media3 setter names differ from legacy: `setAlbumTitle` (not `setAlbum`), `setSubtitle` (not
+ * `setDisplaySubtitle`), `setDurationMs` (not `putLong(METADATA_KEY_DURATION)`).
+ *
+ * Legacy mapping, read from the media3-session 1.10.1 bytecode
+ * (`LegacyConversions.convertToMediaMetadataCompat` / `convertToMediaDescriptionCompat`); re-check on
+ * a Media3 upgrade:
+ *  - title -> METADATA_KEY_TITLE, displayTitle -> DISPLAY_TITLE: independent keys, not cross-populated.
+ *    Both are set because some GM/AAOS consumers read DISPLAY_TITLE.
+ *  - artist -> ARTIST, albumTitle -> ALBUM.
+ *  - subtitle -> DISPLAY_SUBTITLE, description -> DISPLAY_DESCRIPTION. With DISPLAY_TITLE present the
+ *    legacy description (`MediaMetadata.getDescription`, and the queue item Media3 builds) is
+ *    DISPLAY_TITLE / DISPLAY_SUBTITLE / DISPLAY_DESCRIPTION, which consumers of that triple (AVRCP,
+ *    queue views) read as title / artist / album. So subtitle carries the ARTIST and description the
+ *    ALBUM, never the app name. Same convention as the placeholder metadata (subtitle == artist).
+ *  - station: no legacy key is mapped from it, so the source app name there reaches Media3
+ *    controllers only and is never read as an artist.
+ */
+internal fun trackMetadataBuilder(info: NowPlayingInfo): MediaMetadata.Builder {
+    val title = info.title ?: "Unknown"
+    val artist = info.artist ?: "Unknown"
+    val album = info.album ?: ""
+    val builder =
+        MediaMetadata
+            .Builder()
+            .setTitle(title)
+            .setDisplayTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .setSubtitle(artist)
+            .setDescription(album)
+            .setStation(info.appName)
+            .setGenre(info.genre)
+            .setComposer(info.composer)
+            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setIsPlayable(true)
+    if (info.trackNumber > 0) builder.setTrackNumber(info.trackNumber)
+    if (info.trackCount > 0) builder.setTotalTrackCount(info.trackCount)
+    if (info.durationMs > 0) builder.setDurationMs(info.durationMs)
+    return builder
 }

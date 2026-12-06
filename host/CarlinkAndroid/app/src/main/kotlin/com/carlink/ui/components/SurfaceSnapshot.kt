@@ -1,6 +1,7 @@
 package com.carlink.ui.components
 
 import android.graphics.Bitmap
+import android.graphics.Rect
 import android.os.Handler
 import android.os.Looper
 import android.view.PixelCopy
@@ -36,10 +37,13 @@ const val SURFACE_SNAPSHOT_DOWNSCALE: Int = 8
  *
  * Failed captures recycle their bitmap immediately instead of leaving a multi-MB object for GC.
  */
-suspend fun captureSurfaceBitmap(state: VideoSurfaceState): ImageBitmap? {
+suspend fun captureSurfaceBitmap(
+    state: VideoSurfaceState,
+    sourceRect: Rect? = null,
+): ImageBitmap? {
     val surface = state.surface ?: return null
-    val w = state.width / SURFACE_SNAPSHOT_DOWNSCALE
-    val h = state.height / SURFACE_SNAPSHOT_DOWNSCALE
+    val w = (sourceRect?.width() ?: state.width) / SURFACE_SNAPSHOT_DOWNSCALE
+    val h = (sourceRect?.height() ?: state.height) / SURFACE_SNAPSHOT_DOWNSCALE
     if (w <= 0 || h <= 0 || !surface.isValid) return null
     val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
     val result =
@@ -47,6 +51,7 @@ suspend fun captureSurfaceBitmap(state: VideoSurfaceState): ImageBitmap? {
             try {
                 PixelCopy.request(
                     surface,
+                    sourceRect,
                     bitmap,
                     { code -> if (cont.isActive) cont.resume(code) },
                     Handler(Looper.getMainLooper()),

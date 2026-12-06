@@ -113,15 +113,15 @@ without a primer but would draw every adb server on a connected computer, so it 
   `car-system-stubs/` is a compile-only shim for `:projection`, not a route to a runtime grant.
 
 **Decision: `android.car.CarProjectionManager` / `ProjectionStatus` is rejected as the integration
-route for `:app`.** Third-party substitutes shipped, all hardware- or box-verified (wire-level detail:
-`host/CarlinkAndroid/OCBMANDROID.md` "3P native shell"):
+route for `:app`.** Third-party substitutes shipped (behavior and per-item verification status:
+[`host/CarlinkAndroid/docs/ui-and-controls.md`](../../host/CarlinkAndroid/docs/ui-and-controls.md) "Drive state, calls, navigation focus"):
 
 | Need | Substitute |
 |---|---|
 | `updateProjectionStatus` (AAOS media card, cluster now-playing, steering-wheel media keys) | active `MediaSession` |
 | Calls | `Notification.CallStyle` |
 | Nav focus | `CarAppFocusManager` |
-| Drive state | `CarUxRestrictionsManager` listening (the "Drive state" pattern in `OCBMANDROID.md`: read a UX-restrictions signal instead of a gated one) |
+| Drive state | `CarUxRestrictionsManager` listening (`DriveStateMonitor` in `host/CarlinkAndroid/docs/ui-and-controls.md`: read a UX-restrictions signal instead of a gated one) |
 
 **Cluster turn-by-turn video and `CH_ALT_VIDEO` on a cluster display are out of reach for a
 third-party app.** Do not re-plan either against `ClusterHomeManager`.

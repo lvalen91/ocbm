@@ -82,8 +82,10 @@ class OcbmClient(
     var onHostPresence: ((Boolean) -> Unit)? = null
 
     /**
-     * iPhone presence on the BOX's own USB bus (SEV_PHONE_*), not Bluetooth. Lets the UI say "waiting
-     * for phone" truthfully within a second or two instead of inferring it from an A/V timeout.
+     * The box's phone presence (SEV_PHONE_*): a phone on the box's own USB bus or a live wireless
+     * session (the box's /tmp/phone_present flag). Not the Bluetooth handshake, which is [onBtPhase].
+     * Lets the UI say "waiting for phone" truthfully within a second or two instead of inferring it
+     * from an A/V timeout.
      */
     var onPhonePresence: ((Boolean) -> Unit)? = null
 

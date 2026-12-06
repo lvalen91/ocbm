@@ -62,7 +62,7 @@ import com.carlink.ui.theme.AutomotiveDimens
 /**
  * Projection protocol of a known device, resolved once at the UI boundary from the device
  * record's `type` string or the live [PhoneType]. Under OCBM the box's link-key store carries no
- * type, so wireless records are "CarPlay"; the other spellings cover older history records.
+ * type. A bond stays generic until connection history or the live session identifies its protocol.
  */
 enum class DeviceProtocol(
     val label: String,
@@ -144,7 +144,12 @@ fun buildKnownDeviceItems(
         devices.map { device ->
             KnownDeviceItem.Wireless(
                 device = device,
-                protocol = DeviceProtocol.fromDeviceType(device.type),
+                protocol =
+                    if (device.btMac == activeMac && session.phoneType != null) {
+                        DeviceProtocol.fromPhoneType(session.phoneType)
+                    } else {
+                        DeviceProtocol.fromDeviceType(device.type)
+                    },
                 connected = activeMac != null && device.btMac == activeMac,
             )
         }

@@ -294,8 +294,10 @@ class MediaAudioPlayer(
             configureFailedAt = SystemClock.elapsedRealtime()
         }
         val n = framesDecoded.incrementAndGet()
-        if (n == 1L) log.i("FIRST AUDIO FRAME PLAYED")
-        if (n % LOG_EVERY_FRAMES == 0L) log.i("$n media frames played (${dec.droppedAus} AUs dropped: decoder input full)")
+        // Counted per access unit handed to the decoder, before the track plays: play() runs when the
+        // pre-fill completes (prefillWrite logs "playback started").
+        if (n == 1L) log.i("FIRST AUDIO FRAME DECODED (playback starts when the track pre-fill completes)")
+        if (n % LOG_EVERY_FRAMES == 0L) log.i("$n media frames decoded (${dec.droppedAus} AUs dropped: decoder input full)")
     }
 
     /**
@@ -343,7 +345,7 @@ class MediaAudioPlayer(
         var dec: AudioDecoder? = null
         var built: MediaTrack? = null
         runCatching {
-            dec = AudioDecoders.open(cod, rate, channels)
+            dec = AudioDecoders.open(cod, rate, channels, MediaCodecAacDecoder.MEDIA_INPUT_ATTEMPTS, running::get)
             // Adopt the primed track when the stream matches (the normal case); otherwise discard it
             // and build for what actually arrived — a primed track must never silently impose the
             // wrong rate or channel count on the stream.

@@ -108,6 +108,32 @@ class UsbAdapterPlayer(
     private var durationMs: Long = C.TIME_UNSET
     private var mediaMetadata: MediaMetadata = MediaMetadata.EMPTY
 
+    // True when [mediaMetadata] is status-only placeholder text, not a track: its media item keeps the
+    // stable [MediaItemIds.PLACEHOLDER] id (see getState). Guarded by stateLock.
+    private var metadataIsPlaceholder: Boolean = false
+
+    private class PendingMetadata(
+        val metadata: MediaMetadata,
+        val placeholder: Boolean,
+    )
+
+    // Application-looper only. Collapses a burst of metadata updates (status lines during connect, the
+    // phone's incremental title/artist/album frames) into one state invalidation.
+    private val metadataCoalescer =
+        MetadataCoalescer<PendingMetadata>(
+            METADATA_COALESCE_MS,
+            object : MetadataCoalescer.Scheduler {
+                override fun postDelayed(
+                    delayMs: Long,
+                    task: Runnable,
+                ) {
+                    mainHandler.postDelayed(task, delayMs)
+                }
+
+                override fun cancel(task: Runnable) = mainHandler.removeCallbacks(task)
+            },
+        ) { applyMetadata(it) }
+
     // Projection-state gate. Selects which MediaMetadata getState() reports — placeholder
     // ("Carlink"/"Not connected") when false, live phone metadata when true. The session
     // ALWAYS reports a non-empty playlist + STATE_READY regardless of this flag (v99-
@@ -217,26 +243,49 @@ class UsbAdapterPlayer(
      * Push a metadata update (title / artist / album / artwork). Safe to call from any
      * thread. Framework fires onMediaMetadataChanged to all bound controllers after
      * [getState] is re-read.
+     *
+     * Coalesced: updates arriving within [METADATA_COALESCE_MS] of the first one are published as ONE
+     * state change carrying the latest value, in main-looper arrival order (the last writer wins, as
+     * before). Playback-state updates are not delayed and do not flush a pending value.
+     *
+     * @param placeholder true for status-only text (no track). The media item then keeps the stable
+     *   [MediaItemIds.PLACEHOLDER] id, so a status change reaches controllers as a metadata change
+     *   without an `onMediaItemTransition`.
      */
-    fun updateMediaMetadata(metadata: MediaMetadata) {
-        postToMain {
-            if (BuildConfig.DEBUG) {
-                check(Looper.myLooper() == applicationLooper) {
-                    "UsbAdapterPlayer state mutation off the application looper"
-                }
+    fun updateMediaMetadata(
+        metadata: MediaMetadata,
+        placeholder: Boolean = false,
+    ) {
+        postToMain { metadataCoalescer.offer(PendingMetadata(metadata, placeholder)) }
+    }
+
+    /**
+     * Publish a pending [updateMediaMetadata] value now instead of at the end of its window. Safe to
+     * call from any thread; synchronous when called on the main looper.
+     */
+    fun flushMediaMetadata() {
+        postToMain { metadataCoalescer.flush() }
+    }
+
+    private fun applyMetadata(pending: PendingMetadata) {
+        if (BuildConfig.DEBUG) {
+            check(Looper.myLooper() == applicationLooper) {
+                "UsbAdapterPlayer state mutation off the application looper"
             }
-            synchronized(stateLock) {
-                this.mediaMetadata = metadata
-            }
-            invalidateState()
-            if (BuildConfig.DEBUG) {
-                Log.d(
-                    TAG,
-                    "[PLAYER] metadata title=${metadata.title} artist=${metadata.artist} " +
-                        "album=${metadata.albumTitle} artBytes=${metadata.artworkData?.size ?: 0} " +
-                        "artUri=${metadata.artworkUri} invalidated",
-                )
-            }
+        }
+        val metadata = pending.metadata
+        synchronized(stateLock) {
+            this.mediaMetadata = metadata
+            this.metadataIsPlaceholder = pending.placeholder
+        }
+        invalidateState()
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                TAG,
+                "[PLAYER] metadata title=${metadata.title} artist=${metadata.artist} " +
+                    "album=${metadata.albumTitle} artBytes=${metadata.artworkData?.size ?: 0} " +
+                    "artUri=${metadata.artworkUri} placeholder=${pending.placeholder} invalidated",
+            )
         }
     }
 
@@ -263,6 +312,9 @@ class UsbAdapterPlayer(
                     "UsbAdapterPlayer state mutation off the application looper"
                 }
             }
+            // The gate decides whether [mediaMetadata] is visible at all: apply a pending value first so
+            // the flip never exposes the metadata that preceded it.
+            metadataCoalescer.flush()
             synchronized(stateLock) {
                 this.isSessionActive = active
             }
@@ -282,7 +334,7 @@ class UsbAdapterPlayer(
     override fun getState(): State {
         val snapshot =
             synchronized(stateLock) {
-                StateSnapshot(playbackState, isPlaying, positionMs, durationMs, mediaMetadata, isSessionActive)
+                StateSnapshot(playbackState, isPlaying, positionMs, durationMs, mediaMetadata, isSessionActive, metadataIsPlaceholder)
             }
         // INACTIVE path: single placeholder MediaItem at STATE_READY + playWhenReady=false.
         // Per Media3 1.10.0 source observations on 2026-05-03 (around
@@ -328,7 +380,7 @@ class UsbAdapterPlayer(
         // still fires, so GM AAOS is unaffected, but a pure-Media3 controller would miss
         // transitions). Position-only updates do not change title/artist/album so the uid
         // stays stable across playback ticks.
-        val itemUid = itemUidFor(snapshot.metadata)
+        val itemUid = itemUidFor(snapshot.metadata, snapshot.metadataIsPlaceholder)
         val mediaItem =
             MediaItem
                 .Builder()
@@ -363,24 +415,19 @@ class UsbAdapterPlayer(
             .build()
     }
 
-    private fun itemUidFor(metadata: MediaMetadata): String {
-        // Title+artist+album identity triplet. Position-only frames keep the same triplet
-        // so the uid is stable across playback ticks; a song change flips at least one of
-        // the three. Incremental AA frames (title-only, then artist-only) will rotate the
-        // uid multiple times during the ~30 ms burst — benign because the listener debounce
-        // on the controller side collapses them.
-        //
-        // Hash uses a delimited-string concatenation (T|…|A|…|B|…) rather than XOR of
-        // per-field hashCodes: XOR is commutative/self-cancelling and would collapse the
-        // field-permutation edge case (e.g., title="X" artist="" == title="" artist="X").
-        // Delimiter prefixes T/A/B also prevent value-boundary collisions ("ab|c" vs "a|bc").
-        val title = metadata.title?.toString() ?: ""
-        val artist = metadata.artist?.toString() ?: ""
-        val album = metadata.albumTitle?.toString() ?: ""
-        if (title.isEmpty() && artist.isEmpty() && album.isEmpty()) return PLACEHOLDER_ITEM_ID
-        val hash = "T|$title|A|$artist|B|$album".hashCode().toLong() and 0xFFFFFFFFL
-        return "carlink-$hash"
-    }
+    private fun itemUidFor(
+        metadata: MediaMetadata,
+        placeholder: Boolean,
+    ): String =
+        // Title+artist+album identity triplet for a track: position-only frames keep the triplet, so the
+        // uid is stable across playback ticks, and a song change flips at least one of the three.
+        // Status-only placeholder metadata keeps one stable id whatever its text (see MediaItemIds).
+        MediaItemIds.uidFor(
+            title = metadata.title?.toString() ?: "",
+            artist = metadata.artist?.toString() ?: "",
+            album = metadata.albumTitle?.toString() ?: "",
+            placeholder = placeholder,
+        )
 
     override fun handleSetPlayWhenReady(playWhenReady: Boolean): ListenableFuture<*> {
         if (BuildConfig.DEBUG) Log.d(TAG, "[PLAYER] handleSetPlayWhenReady($playWhenReady)")
@@ -402,6 +449,7 @@ class UsbAdapterPlayer(
     // after this future resolves.
     override fun handleRelease(): ListenableFuture<*> {
         if (BuildConfig.DEBUG) Log.d(TAG, "[PLAYER] handleRelease")
+        metadataCoalescer.cancel()
         return Futures.immediateVoidFuture()
     }
 
@@ -440,13 +488,21 @@ class UsbAdapterPlayer(
         val durationMs: Long,
         val metadata: MediaMetadata,
         val isActive: Boolean,
+        val metadataIsPlaceholder: Boolean,
     )
 
     companion object {
         // Placeholder uid used when no metadata has arrived yet (pre-stream placeholder).
         // Real items derive their uid from metadata content via [itemUidFor] so the uid
         // rotates on track change and drives Player.Listener.onMediaItemTransition.
-        private const val PLACEHOLDER_ITEM_ID = "carlink-placeholder"
+        private const val PLACEHOLDER_ITEM_ID = MediaItemIds.PLACEHOLDER
+
+        /**
+         * Coalescing window for [updateMediaMetadata]. Longer than the measured bursts (five status
+         * lines in 18 ms at session start; ~30 ms for the phone's incremental track frames), short
+         * enough that a track change is not visibly late.
+         */
+        private const val METADATA_COALESCE_MS = 100L
 
         // Placeholder metadata served while the session is INACTIVE (no phone projecting).
         // Non-null title/artist is a visibility contract — some AAOS OEMs drop sessions

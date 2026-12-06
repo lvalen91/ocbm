@@ -1453,12 +1453,10 @@ Simulator · [SDK] SDK-symbol reference · [I] inferred.
   natively; it is not the CarPlay Dock button. A vehicle may
   also switch natively with no button at all: GM's CT5 sets `transitionControl=false` and calls
   `UpdateViewArea` itself. Only areas listed in `adjacentViewAreas` may be requested. [SIM]/[WWDC]/[CT5]
-- **Android Auto has NO equivalent** (verified 2026-09-05 against the DHU binary — see
-  `../androidauto/01_SESSION_AND_AV.md`, "AA HAS NO RUNTIME GEOMETRY CHANGE"). AA fixes its geometry
-  at negotiation: margins, content insets, and a `video_configs` priority list gearhead resolves once.
-  This feature is CarPlay-exclusive; the app-side design must not assume the two projections are
-  symmetric here. `AACapability` computes its geometry once and hands over an immutable value;
-  CarPlay needs a rect that changes mid-stream.
+- The OCBM AA hosts select their codec geometry at service discovery. No equivalent of the
+  CarPlay dock's runtime transition between view areas has been demonstrated. The Android host
+  can independently declare four safe content insets at setup. See the December 2026 correction
+  in [AA session and A/V](../androidauto/01_SESSION_AND_AV.md).
 - Distinct nearby feature (do NOT couple): **Focus Transfer** (`viewAreaSupportsFocusTransfer` /
   `enablesFocusTransfer`) — knob focus moving between CarPlay and native UI; not required for resize.
 - **Local Simulator coverage:** all three (2nd cluster/112, static multi-area, runtime ViewAreaUpdate)

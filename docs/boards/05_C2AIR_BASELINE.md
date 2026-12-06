@@ -379,6 +379,10 @@ added); PC16 key (added as gpio-keys-polled); stock LED GPIO/matrix nodes (line 
 | Tests (macOS host app, 2026-12-01) | wireless CarPlay and wireless Android Auto on the overlay of record (Android Auto works since 0016: TLS, first video frame ~0.3 s after, 0 drops). Wired: the C2Air has no open USB port for a phone |
 | Board names | board.env `BOARD_HOSTNAME=c2air-baseline`, `BOX_NAME_PREFIX=c2air` (Wi-Fi name), `OCBM_CHIPID_NOTE`, `FLASH_KERNEL_HELP`; usb-mode prints the board's OCBM ids |
 
+On 2026-12-01 the bench adapter twice reported `recovery: Enter on the UART` with a valid rootfs and clear bootstate.
+The revised C2Air recovery initramfs skips the UART prompt. A missing or invalid rootfs and a set bootstate marker
+still select recovery. Use `reboot-recovery` from the running rootfs for intentional entry. This change is in the boot image.
+
 The hardware facts of section 1 and the driver work of 2.5-2.9 carry over unchanged unless marked. Measurements
 tagged with an iteration (iterN) were taken on the research images (4).
 

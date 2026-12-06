@@ -563,7 +563,7 @@ class VoiceRouter(
                 // ducks under nav through the app's own energy duck (onDuck).
                 focus = if (p == Purpose.NAV) null else requestFocus(attrs)
                 tk = openTrack(attrs, r, c)
-                dec = AudioDecoders.open(cod, r, c)
+                dec = AudioDecoders.open(cod, r, c, running = running::get)
 
                 decoder = dec
                 track = tk

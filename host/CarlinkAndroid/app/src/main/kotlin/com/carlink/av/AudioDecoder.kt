@@ -77,8 +77,12 @@ class PcmPassthrough : AudioDecoder {
 class MediaCodecAacDecoder(
     private val codec: MediaCodec,
     override val name: String,
+    private val inputAttempts: Int = VOICE_INPUT_ATTEMPTS,
+    private val running: () -> Boolean = { true },
 ) : AudioDecoder {
     private val info = MediaCodec.BufferInfo()
+    private var closed = false
+    private val active get() = !closed && running()
 
     /** Output PCM reused across buffers (gm_ccpa F-C2): no allocation per decoded frame, no GC pauses. */
     private var scratch = ByteArray(4096)
@@ -86,9 +90,14 @@ class MediaCodecAacDecoder(
     @Volatile override var droppedAus = 0L
         private set
 
-    private companion object {
-        /** Long enough for a healthy decoder to free an input buffer; short enough not to stall the lane. */
-        const val INPUT_TIMEOUT_US = 5_000L
+    companion object {
+        private const val INPUT_TIMEOUT_US = 5_000L
+
+        // Preserve the short input budget on the shared voice lane. Media has a 250 ms prefill
+        // and a dedicated consumer: retry the same AU for up to 120 ms of codec waits. Time
+        // deliberately blocked writing PCM through a focus pause does not spend that budget.
+        internal const val VOICE_INPUT_ATTEMPTS = 2
+        internal const val MEDIA_INPUT_ATTEMPTS = 24
     }
 
     override fun decode(
@@ -97,15 +106,16 @@ class MediaCodecAacDecoder(
         len: Int,
         sink: (ByteArray, Int, Int) -> Unit,
     ) {
-        // Drain first: a finished output buffer is what frees an input slot, so draining before
-        // queueing keeps the input wait short. A slot still missing after the timeout drops the AU,
-        // but COUNTED (gm_ccpa ausNotQueued) so the hole is measurable instead of silent.
-        drainOutput(sink)
-        if (!queueInput(au, off, len)) {
+        repeat(inputAttempts) {
+            if (!active) return
             drainOutput(sink)
-            if (!queueInput(au, off, len)) droppedAus++
+            if (!active) return
+            if (queueInput(au, off, len)) {
+                drainOutput(sink)
+                return
+            }
         }
-        drainOutput(sink)
+        if (active) droppedAus++
     }
 
     private fun queueInput(
@@ -134,22 +144,29 @@ class MediaCodecAacDecoder(
     }
 
     private fun drainOutput(sink: (ByteArray, Int, Int) -> Unit) {
-        var outIdx = codec.dequeueOutputBuffer(info, 0)
-        while (outIdx >= 0) {
-            val ob = codec.getOutputBuffer(outIdx)
-            if (ob != null && info.size > 0) {
-                if (scratch.size < info.size) scratch = ByteArray(info.size)
-                ob.position(info.offset)
-                ob.get(scratch, 0, info.size)
-                sink(scratch, 0, info.size)
+        while (active) {
+            val index = codec.dequeueOutputBuffer(info, 0)
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED || index == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) continue
+            if (index < 0) return
+            val size = info.size
+            try {
+                val buffer = codec.getOutputBuffer(index) ?: continue
+                if (size <= 0) continue
+                if (scratch.size < size) scratch = ByteArray(size)
+                buffer.position(info.offset)
+                buffer.get(scratch, 0, size)
+            } finally {
+                codec.releaseOutputBuffer(index, false)
             }
-            codec.releaseOutputBuffer(outIdx, false)
-            outIdx = codec.dequeueOutputBuffer(info, 0)
+            // The blocking AudioTrack writer owns only our scratch copy.
+            if (active) sink(scratch, 0, size)
         }
     }
 
     /** stop-then-release: a bare release can click on some HALs; each call independently guarded. */
     override fun close() {
+        if (closed) return
+        closed = true
         runCatching { codec.stop() }
         runCatching { codec.release() }
     }
@@ -281,11 +298,13 @@ object AudioDecoders {
         codec: Int,
         rate: Int,
         channels: Int,
+        inputAttempts: Int = MediaCodecAacDecoder.VOICE_INPUT_ATTEMPTS,
+        running: () -> Boolean = { true },
     ): AudioDecoder =
         when (pathFor(codec)) {
             Path.PCM -> PcmPassthrough()
-            Path.AAC_LC -> aac(rate, channels, MediaCodecInfo.CodecProfileLevel.AACObjectLC, AacCsd.lc(rate, channels))
-            Path.AAC_ELD -> aac(rate, channels, MediaCodecInfo.CodecProfileLevel.AACObjectELD, AacCsd.eld(rate, channels))
+            Path.AAC_LC -> aac(rate, channels, MediaCodecInfo.CodecProfileLevel.AACObjectLC, AacCsd.lc(rate, channels), inputAttempts, running)
+            Path.AAC_ELD -> aac(rate, channels, MediaCodecInfo.CodecProfileLevel.AACObjectELD, AacCsd.eld(rate, channels), inputAttempts, running)
             Path.UNSUPPORTED -> throw IllegalArgumentException("codec ${codecName(codec)} is not decodable here")
         }
 
@@ -294,6 +313,8 @@ object AudioDecoders {
         channels: Int,
         profile: Int,
         csd: ByteArray,
+        inputAttempts: Int,
+        running: () -> Boolean,
     ): AudioDecoder {
         val fmt = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, channels)
         fmt.setInteger(MediaFormat.KEY_AAC_PROFILE, profile)
@@ -306,7 +327,7 @@ object AudioDecoders {
             // Bare release is correct here: stop() is invalid from the Configured/Error state.
             runCatching { c.release() }
         }.getOrThrow()
-        return MediaCodecAacDecoder(c, c.name)
+        return MediaCodecAacDecoder(c, c.name, inputAttempts, running)
     }
 }
 

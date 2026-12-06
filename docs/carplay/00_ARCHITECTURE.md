@@ -236,7 +236,7 @@ evolving SETUP, decode and UI live in the app.
 > `CarAppFocusManager` and a permission-free `CarUxRestrictionsManager` listener. Cluster
 > turn-by-turn video and `CH_ALT_VIDEO` on a cluster display are therefore out of reach for it.
 > Detail: [`../host/01_ANDROID_AND_AAOS.md`](../host/01_ANDROID_AND_AAOS.md) and
-> `host/CarlinkAndroid/OCBMANDROID.md`.
+> [`../../host/CarlinkAndroid/docs/ui-and-controls.md`](../../host/CarlinkAndroid/docs/ui-and-controls.md) "Drive state, calls, navigation focus".
 
 ### Vendored assets (CORRECTED 2026-08-10 — the previous text pointed at an archived directory and at
 C daemons that no longer exist)

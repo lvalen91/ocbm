@@ -104,7 +104,7 @@ internal fun ActionDialog(
 
 /**
  * "Adapter" popup: box status (CT_PROJ_MODE · CT_BOX_HEALTH), Disconnect Phone, Restart Wireless,
- * Reboot Adapter, Disconnect Adapter. What each sends (OCBMANDROID.md, Settings → OCBM mapping):
+ * Reboot Adapter, Disconnect Adapter. What each sends (docs/ui-and-controls.md, "Dashboard actions"):
  *  - Disconnect Phone: NOTHING today — shown disabled with its reason until the box advertises a
  *    phone-disconnect verb; enabling it is the manager's capability flag flipping, no UI edit.
  *  - Restart Wireless: `MGMT_RESTART_WIRELESS`, confirmed; does not touch a wired phone.

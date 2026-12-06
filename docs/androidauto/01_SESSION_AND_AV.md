@@ -51,7 +51,7 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   to that visible rect (`jjd` adds dispLeft/dispTop; the touchscreen width/height fields are ignored),
   and the app locks the window to the visible aspect, centre-crops the codec frame and maps touch
   bounds-relative. The vehicle profile's `androidAuto.fitPanelWithMargins` (default on) selects this;
-  `AA_MARGINS=0` overrides it to whole-tier declaration; `AA_PANEL=WxH` is the bench geometry lever. `ui_config.margins` (four-sided) exists for asymmetric placement and is not used.
+  `AA_MARGINS=0` overrides it to whole-tier declaration; `AA_PANEL=WxH` is the bench geometry lever. `ui_config.margins` (four-sided) also represents the four crop edges. The Android host supplies them when it sends content insets.
   Device result, `AA_PANEL=2400x960`: declared tier 2560×1440 (H.265) with `height_margin 416`; the
   phone answered `DisplayParams(codecWidth=2560, codecHeight=1440, fps=60, dispWidth=2560,
   dispHeight=1024, …)` — the visible rect exactly as declared — and streamed with 0 drops. Owner-confirmed: the window locks to 2.5:1, the UI fills it edge to edge, and touch is accurate
@@ -59,28 +59,23 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   physical panel size, `ui_config.margins` for asymmetric placement, a fallback configuration list)
   are in `../ops/08_FUTURE_TASKS.md`.
 
-  **AA has no runtime geometry change (verified 2026-09-05; negative result).** CarPlay can switch
-  the projected geometry mid-session: the head unit declares several `viewAreas`, the user presses a
-  button in the CarPlay Dock, and iOS animates the change while reporting the new encoded rect
-  (`../carplay/06_AV_PIPELINE.md` §2-§3: `requestViewArea` / `updateViewArea` /
-  `ScreenStreamSetViewArea`, WWDC 2019-252). **Android Auto has no counterpart.** `strings` over
-  Google's `desktop-head-unit` (v2.0, the AA analogue of the CarPlay Simulator and this project's
-  authority per `../ops/03_REFERENCE_INDEX.md` §F) returns no `viewarea`, `view_area` or
-  `reconfigure`; every `resize` hit is a macOS Cocoa symbol from the DHU's own Mac window
-  (`windowDidResize:`, `resizeLeftRightCursor`, `windowWillStartLiveResize:`), not protocol.
-  `VideoFocus` controls screen ownership, not geometry.
+  **Safe area and view-area switching (2026-12-01).** The Android host takes the same panel-relative
+  safe rectangle it sends to CarPlay. It converts each excluded edge to visible AA video pixels,
+  rounding up. At service discovery it writes `VideoConfiguration.ui_config` (11),
+  `UiConfig.content_insets` (2), then top (1), bottom (2), left (3), right (4). It also writes
+  the codec crop into `UiConfig.margins` (1) when both mechanisms are in use. The full visible
+  rectangle remains the touch coordinate space. OpenAutoLink independently sends both sets
+  of edges. [Schema](https://github.com/mossyhub/openautolink/blob/cf5b2f14b2546055f87f43468f51df136b24cb8b/app/src/main/proto/oal/control.proto#L101-L110)
+  · [Inset fields](https://github.com/mossyhub/openautolink/blob/cf5b2f14b2546055f87f43468f51df136b24cb8b/app/src/main/proto/oal/media.proto#L126-L150)
+  · [Sender](https://github.com/mossyhub/openautolink/blob/cf5b2f14b2546055f87f43468f51df136b24cb8b/app/src/main/cpp/jni_session.cpp#L2140-L2179)
 
-  All AA geometry is fixed at negotiation: `width_margin`/`height_margin` and `cropmargins` above,
-  `contentinsets`/`stablecontentinsets`, and the repeated `MediaSinkService.video_configs`, of which
-  gearhead takes the first it allows, once (`../ops/08_FUTURE_TASKS.md` T4). That list is the
-  closest analogue to CarPlay's view areas, but it is selected at setup and never revisited: no
-  request, no update, no animated transition, no moving image rect. Changing AA geometry requires a
-  new session.
+  CarPlay supports a dock-initiated change between declared view areas and reports the new
+  encoded rectangle during the session (see `../carplay/06_AV_PIPELINE.md`). The September 2026
+  DHU inspection found no equivalent AA view-area selection. The AA hosts choose a codec tier
+  at session setup. OpenAutoLink's schema also defines an update request for UI configuration.
+  Runtime application of content insets and a change of encoded geometry are separate questions.
+  The Android host currently sends insets at setup only.
 
-  Design consequence: `AACapability` computes tier, margins, visible rect and density once in
-  `init` and hands a `Sendable` value to the session thread; nothing there anticipates the geometry
-  moving. The CarPlay side would need a live rect callback for the same feature. Do not unify the
-  two paths on the assumption that they are symmetric.
   **Density (2026-09-04):** `VideoConfiguration.density` is the DPI gearhead gives the virtual
   display it renders into (`createVirtualDisplay` with the declared value, unclamped), so UI
   elements scale by density/160 in pixels while tier, margins and the visible rect stay fixed, and

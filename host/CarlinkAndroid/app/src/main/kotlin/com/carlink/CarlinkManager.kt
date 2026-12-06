@@ -8,6 +8,7 @@ import android.os.SystemClock
 import android.view.Surface
 import com.carlink.aa.AaCapability
 import com.carlink.aa.AaController
+import com.carlink.aa.AaSession
 import com.carlink.aa.AaTls
 import com.carlink.audio.MicProfile
 import com.carlink.audio.MicrophoneCaptureManager
@@ -24,6 +25,7 @@ import com.carlink.car.DriveStateMonitor
 import com.carlink.device.KnownDevice
 import com.carlink.device.KnownDeviceSnapshot
 import com.carlink.device.KnownDeviceStore
+import com.carlink.device.describeBondedDevices
 import com.carlink.device.mergeDeviceList
 import com.carlink.logging.Logger
 import com.carlink.logging.ProbeLog
@@ -54,7 +56,9 @@ import com.carlink.util.PanelGeometry
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -198,6 +202,22 @@ class CarlinkManager(
 
         /** After an overlay closes, how long to wait for frames before assuming a stuck decoder. */
         private const val OVERLAY_RECOVERY_WATCHDOG_MS = 750L
+
+        private const val STATUS_WAITING_FOR_PHONE = "Waiting for phone..."
+
+        /**
+         * Box reports a phone ([Ocbm.SEV_PHONE_PRESENT]) but no session followed for this long: the idle
+         * status line adds a hint. Text only. Above the measured wired bring-up (PHONE_PRESENT to
+         * DEVICE_CONNECTED 6.8 s in one logged clean-slate reset with a wired iPhone).
+         */
+        private const val PHONE_DETECTED_HINT_MS = 30_000L
+
+        /**
+         * The one thread [releaseOffMain] runs blocking teardown on. Process-wide and single, so the
+         * teardowns of successive managers run in order and never overlap.
+         */
+        @OptIn(ExperimentalCoroutinesApi::class)
+        private val teardownDispatcher = Dispatchers.IO.limitedParallelism(1)
     }
 
     /**
@@ -289,8 +309,9 @@ class CarlinkManager(
 
     /**
      * Observer for iPhone call state (iAP2 `callState` records reduced by [CallRoster]). Multiple can
-     * be registered; fires on the main thread. This is the hook the call-audio path uses to arbitrate
-     * focus against the media lane — see the seam note in OCBMANDROID.md.
+     * be registered; fires on the main thread. No listener is registered in `:app`: call-audio focus
+     * follows audio arrival on the CALL sink, not `callState` (docs/ui-and-controls.md, "Drive state,
+     * calls, navigation focus").
      */
     fun interface CallStateListener {
         fun onCallPresentation(presentation: CallRoster.Presentation)
@@ -489,7 +510,7 @@ class CarlinkManager(
      * can tell a REPLACEMENT host from a reattaching one: a process killed without CT_STOP leaves the
      * box believing a host is present, and a relaunch inside the heartbeat grace keeps that belief
      * alive from the new process — so projection is never re-armed and the session comes up with no
-     * A/V. Verified on hardware before the fix; see OCBMANDROID.md.
+     * A/V. Nonce semantics: docs/architecture.md, "Session bring-up".
      *
      * Stable across USB blips (a reattach is the same host), rotated ONLY by [cleanSlateReset] —
      * whose whole point is that the box must see a new host, not a reattaching one.
@@ -517,13 +538,28 @@ class CarlinkManager(
     // docs/androidauto/00_ARCHITECTURE.md: the box switches the phone to AOAP (or runs the wireless bootstrap) and
     // relays the TLS byte stream; this app terminates it, decodes A/V and sends input. Started by the box's
     // PM_WIRED_AA / PM_WIRELESS_AA mode event, stopped by any other mode (macOS AppDelegate startAAOverOCBM).
-    private val aa =
+    private val aa: AaController =
         AaController(
             context,
             log = { logInfo("[AA] $it", tag = Logger.Tags.ADAPTR) },
             micProvider = { microphoneManager },
-            onEnded = { ran -> scope.launch { onAaEnded(ran) } },
+            onEnded = { c, ran -> scope.launch { onAaEnded(c, ran) } },
+            onReady = { session ->
+                scope.launch {
+                    onAaReady(session)
+                }
+            },
         )
+    val aaVideoMode get() = aa.videoMode
+    val aaShowingNativeUi get() = aa.showingNativeUi
+
+    /** True while a ready Android Auto session has had no box data for `AaLinkWatchdog.STALE_AFTER_MS`. */
+    val aaLinkStale get() = aa.linkStale
+
+    init {
+        scope.launch { aa.linkStale.collect { onAaLinkStale(it) } }
+    }
+
     private var aaRestartJob: Job? = null
     private var aaRestartDelayMs = AA_RESTART_MIN_MS
 
@@ -535,6 +571,17 @@ class CarlinkManager(
     private var videoStallSince = 0L
     private var videoLastFrames = -1L
     private var videoStallKeyframeAsked = false
+
+    /** Receive-side video counters at one instant ([videoRxNow]). */
+    private class VideoRx(
+        val ausDecrypted: Long,
+        val ausDecryptFailed: Long,
+        val rendererBytes: Long,
+        val rendererAusDropped: Long,
+    )
+
+    // Sampled at the last watchdog tick the rendered-frame counter advanced (VIDEO_WATCH_TICK_MS resolution).
+    private var videoRxAtLastFrame = VideoRx(0L, 0L, 0L, 0L)
 
     @Volatile private var isMicrophoneCapturing = false
 
@@ -668,6 +715,18 @@ class CarlinkManager(
     /** 0 = wired, 1 = wireless, null = unknown. */
     @Volatile var currentWifi: Int? = null
         private set
+
+    /**
+     * Last [Ocbm.SEV_PHONE_PRESENT] / [Ocbm.SEV_PHONE_ABSENT] of the current client: the box sees a phone
+     * (wired on its USB bus, or a live wireless session). False with no client.
+     */
+    @Volatile private var boxPhonePresent = false
+
+    /** The status line last published by [setStatusText]. */
+    @Volatile private var lastStatusText = ""
+
+    private val phoneHintLock = Any()
+    private var phoneHintJob: Job? = null
 
     /** Clears cached media metadata to prevent stale data on reconnect. */
     private fun clearCachedMediaMetadata() {
@@ -980,6 +1039,7 @@ class CarlinkManager(
         val t = acquireTransport() ?: return
 
         transport = t
+        boxPhonePresent = false
         val c = OcbmClient(t, ocbmLog)
         // Stable for this manager's whole life, NOT per client: a reattach after a USB blip is the same
         // host and should warm-reuse the box's live session, whereas a new process must force a re-arm.
@@ -1009,7 +1069,7 @@ class CarlinkManager(
         }
         c.startHeartbeat()
 
-        setStatusText("Waiting for phone...")
+        setIdleStatus()
     }
 
     /**
@@ -1055,7 +1115,7 @@ class CarlinkManager(
                 oemIconImages = oemIconImages,
                 oemIconLabel = context.getString(R.string.app_name),
             )
-        logInfo("[CONFIG] ${g.describe()}", tag = Logger.Tags.ADAPTR)
+        logInfo("[CONFIG] ${g.describe()} wireless=${spec.wireless} wifi_ap=${spec.wifiAp} android_auto=${spec.androidAuto}", tag = Logger.Tags.ADAPTR)
         return spec
     }
 
@@ -1085,6 +1145,7 @@ class CarlinkManager(
         logDebug("[LIFECYCLE] stop()", tag = Logger.Tags.VIDEO)
         aaRestartJob?.cancel()
         aaRestartJob = null
+        clearBoxPhonePresence()
         aa.stop("manager stop")
         cancelDelayedKeyframe()
         cancelReconnect()
@@ -1197,6 +1258,10 @@ class CarlinkManager(
      * depending on the user's iPhone-side "Automatic" preference.
      */
     fun setNightMode(night: Boolean) {
+        if (isAaMode(projectionMode)) {
+            aa.setNightMode(night)
+            return
+        }
         logInfo("[NIGHT] AAOS night=$night", tag = Logger.Tags.ADAPTR)
         val c = client ?: return
         scope.launch(Dispatchers.IO) {
@@ -1217,6 +1282,10 @@ class CarlinkManager(
      * on/off. We push no `limitedUIConfig` today, so iOS applies its own defaults.
      */
     fun setLimitedUI(limited: Boolean) {
+        if (isAaMode(projectionMode)) {
+            aa.setDrivingRestricted(limited)
+            return
+        }
         logInfo("[DRIVE] limitedUI=$limited", tag = Logger.Tags.ADAPTR)
         val c = client ?: return
         scope.launch(Dispatchers.IO) {
@@ -1241,6 +1310,11 @@ class CarlinkManager(
         val json = client?.mgmtGetInfo() ?: return
         val info = runCatching { JSONObject(json) }.getOrNull() ?: return
 
+        learnBondedDevices(info)
+        updateConnectionInfo(info)
+    }
+
+    private fun learnBondedDevices(info: JSONObject) {
         val macs = info.optJSONArray("devices")
         if (macs != null) {
             val bonded =
@@ -1248,6 +1322,14 @@ class CarlinkManager(
                     .mapNotNull { i -> macs.optString(i).takeIf { it.isNotEmpty() }?.lowercase() }
                     .toSet()
             bondedMacs = bonded
+            // Join check from logs: CT_PHONE_IDENT.deviceID against the box's bonded MACs. MGMT_INFO carries
+            // bare MACs only; name and the connected flag are the app's own view.
+            logInfo(
+                "[DEVICE_MGMT] MGMT_INFO devices=${bonded.size} transport=${info.optString("transport").ifEmpty { "-" }} " +
+                    "phone_present=${info.optBoolean("phone_present", false)} identMac=${connectedPhoneMac ?: "-"}: " +
+                    describeBondedDevices(bonded, knownStore?.snapshot?.devices ?: emptyMap(), connectedPhoneMac ?: _connectedBtMac),
+                tag = Logger.Tags.ADAPTR,
+            )
 
             // Learn any bond we have never seen — a fresh install over existing bonds, or app data
             // cleared while the box kept its link keys. It shows as a bare MAC until the phone next
@@ -1264,8 +1346,10 @@ class CarlinkManager(
             }
             rebuildDeviceList()
         }
+    }
 
-        val wireless = info.optString("transport") == "wireless"
+    private fun updateConnectionInfo(info: JSONObject) {
+        val wireless = if (isAaMode(projectionMode)) projectionMode == Ocbm.PM_WIRELESS_AA else info.optString("transport") == "wireless"
         val phonePresent = info.optBoolean("phone_present", false)
         currentWifi =
             if (wireless) {
@@ -1278,7 +1362,7 @@ class CarlinkManager(
 
         // `CT_PHONE_IDENT` names the live phone outright, so prefer it. The heuristic below is
         // the fallback for a box that has not sent one yet.
-        connectedPhoneMac?.let { _connectedBtMac = it }
+        if (!isAaMode(projectionMode)) connectedPhoneMac?.let { _connectedBtMac = it }
 
         // Single-bonded-device heuristic: MGMT_INFO reports no connected MAC, so with two or more
         // BONDED phones the "Connected" card will be wrong. Asked of `bondedMacs`, never of
@@ -1404,6 +1488,19 @@ class CarlinkManager(
         )
 
     private fun sendMediaButton(index: Byte) {
+        if (isAaMode(projectionMode)) {
+            val key =
+                when (index) {
+                    Ocbm.MEDIA_BTN_PLAY -> AaCapability.Key.MEDIA_PLAY
+                    Ocbm.MEDIA_BTN_PAUSE -> AaCapability.Key.MEDIA_PAUSE
+                    Ocbm.MEDIA_BTN_NEXT -> AaCapability.Key.MEDIA_NEXT
+                    Ocbm.MEDIA_BTN_PREV -> AaCapability.Key.MEDIA_PREVIOUS
+                    Ocbm.MEDIA_BTN_PLAY_PAUSE -> AaCapability.Key.MEDIA_PLAY_PAUSE
+                    else -> return
+                }
+            aa.tapKey(key)
+            return
+        }
         val c = client ?: return
         scope.launch(Dispatchers.IO) { c.sendMediaButton(index) }
     }
@@ -1491,6 +1588,8 @@ class CarlinkManager(
     /** Main thread. */
     private fun isAaMode(m: Byte) = m == Ocbm.PM_WIRED_AA || m == Ocbm.PM_WIRELESS_AA
 
+    private fun ownsCarPlayKeys(c: OcbmClient) = client === c && !isAaMode(projectionMode)
+
     private fun isCarPlayMode(m: Byte) = m == Ocbm.PM_WIRED_CP || m == Ocbm.PM_WIRELESS_CP
 
     /**
@@ -1503,11 +1602,51 @@ class CarlinkManager(
     private fun endPhoneSession(reason: String) {
         logInfo("[SESSION] phone session ended: $reason", tag = Logger.Tags.ADAPTR)
         if (state == State.STREAMING) setState(State.DEVICE_CONNECTED)
-        if (state != State.DISCONNECTED) setStatusText("Waiting for phone...")
+        if (state != State.DISCONNECTED) setIdleStatus()
         videoStallSince = 0L
         if (aa.active) return // Android Auto owns the screen and ends through its own mode handling
         retireVideoEpoch(reason)
         if (client?.lanes != null) videoSurface?.let { openVideoEpoch(it) }
+    }
+
+    private fun onAaReady(session: AaSession) {
+        if (!aa.owns(session) || !isAaMode(projectionMode)) return
+        hadPriorSession = true
+        currentWifi = if (projectionMode == Ocbm.PM_WIRELESS_AA) 1 else 0
+        _connectedBtMac = if (currentWifi == 1) bondedMacs.singleOrNull() else null
+        currentPhoneType = PhoneType.ANDROID_AUTO
+        callback?.onPhoneTypeChanged(PhoneType.ANDROID_AUTO)
+        setState(State.DEVICE_CONNECTED)
+        setStatusText("Android Auto connected")
+        driveMonitor?.let { if (it.connected) aa.setDrivingRestricted(it.driving) }
+    }
+
+    /**
+     * Main thread. The AA link went stale / recovered ([AaController.linkStale]). The UI hides the last frame
+     * from the same flow (`CarlinkApp`); this only keeps the status line truthful. A session end clears the
+     * flow with no session live, and the session-end paths set their own text.
+     */
+    private fun onAaLinkStale(stale: Boolean) {
+        if (!aa.active) return
+        if (stale) {
+            logWarn("[AA] link stale — no box data; status line updated, last frame hidden", tag = Logger.Tags.ADAPTR)
+            setStatusText(context.getString(R.string.status_phone_not_responding))
+        } else {
+            logInfo("[AA] link data resumed", tag = Logger.Tags.ADAPTR)
+            if (currentPhoneType == PhoneType.ANDROID_AUTO && state != State.DISCONNECTED) setStatusText("Android Auto connected")
+        }
+    }
+
+    private fun clearAaPhone() {
+        if (currentPhoneType != PhoneType.ANDROID_AUTO) return
+        currentWifi = null
+        _connectedBtMac = null
+        currentPhoneType = null
+        callback?.onPhoneTypeChanged(PhoneType.UNKNOWN)
+        if (state != State.DISCONNECTED) {
+            setState(State.CONNECTING)
+            setIdleStatus()
+        }
     }
 
     /** The box's projection mode decides who owns the screen: Android Auto here, CarPlay otherwise. */
@@ -1515,13 +1654,15 @@ class CarlinkManager(
         c: OcbmClient,
         mode: Byte,
     ) {
+        transport?.aaReads = isAaMode(mode)
         aaRestartJob?.cancel()
         aaRestartJob = null
         aaRestartDelayMs = AA_RESTART_MIN_MS
         if (isAaMode(mode)) {
             startAa(c, mode)
-        } else if (aa.active) {
-            aa.stop("box mode = ${Ocbm.pmName(mode)}")
+        } else {
+            if (aa.active) aa.stop("box mode = ${Ocbm.pmName(mode)}")
+            clearAaPhone()
             videoSurface?.let { openVideoEpoch(it) } // the screen goes back to CarPlay
         }
     }
@@ -1536,15 +1677,21 @@ class CarlinkManager(
         val g = displayProfile?.geometry ?: PanelGeometry.fromConfig(config)
         val night = (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val seat = if (config.handDriveMode == 1) AaCapability.DriverSeat.RIGHT else AaCapability.DriverSeat.LEFT
-        aa.start(c, AaController.Panel(g.width, g.height, g.maxFps, g.dpi, config.boxName, night, seat), wireless = mode == Ocbm.PM_WIRELESS_AA)
+        val width = actualSurfaceWidth.takeIf { it > 0 } ?: g.width
+        val height = actualSurfaceHeight.takeIf { it > 0 } ?: g.height
+        aa.start(c, AaController.Panel(width, height, g, config.boxName, night, seat), wireless = mode == Ocbm.PM_WIRELESS_AA)
     }
 
     /**
      * A session ended on its own (stream ended, phone gone) while the box may still report AA: reopen it after
      * 2 → 4 → 8 → 10 s, reset by a session that ran long enough to have been real (macOS scheduleAARestart).
      */
-    private fun onAaEnded(ranForMs: Long) {
-        val c = client ?: return
+    private fun onAaEnded(
+        c: OcbmClient,
+        ranForMs: Long,
+    ) {
+        if (client !== c || aa.active) return
+        clearAaPhone()
         if (!isAaMode(projectionMode)) {
             videoSurface?.let { openVideoEpoch(it) }
             return
@@ -1634,9 +1781,11 @@ class CarlinkManager(
         cancelReconnect()
         cancelDelayedKeyframe()
         stopMicrophoneCapture()
+        clearBoxPhonePresence()
 
         runCatching { client?.mgmtAction(Ocbm.MGMT_REBOOT) }
 
+        aa.stop("adapter rebooting")
         retireVideoEpoch("adapter rebooting")
         releaseAudio()
         client?.stop()
@@ -1655,26 +1804,52 @@ class CarlinkManager(
     }
 
     /**
-     * Release all resources. IRREVERSIBLE — a new instance is required afterwards.
+     * Release all resources, synchronously on the calling (main) thread. IRREVERSIBLE — a new instance is
+     * required afterwards. For `onDestroy`, which needs the teardown done before it returns; a rebuild
+     * uses [releaseOffMain].
      */
     fun release() {
+        beginRelease()
+        releaseBlocking()
+        finishRelease()
+    }
+
+    /**
+     * [release] with the blocking part off the main thread, for an in-place rebuild. Call on main.
+     *
+     * Returns only after the whole teardown: CT_STOP sent, client threads joined, the USB interface
+     * released ([UsbBulkTransport.stop]) and this manager's MediaSession transport callback detached. The
+     * caller constructs the replacement manager after this returns, so the replacement can neither claim
+     * the interface nor attach its callback before the old one let go. Not cancellable once started: a
+     * cancelled caller (Activity destroyed mid-rebuild) still gets a complete teardown.
+     */
+    suspend fun releaseOffMain() {
+        beginRelease()
+        withContext(NonCancellable) {
+            withContext(teardownDispatcher) { releaseBlocking() }
+            withContext(Dispatchers.Main.immediate) { finishRelease() }
+        }
+    }
+
+    /** Non-blocking first step of a release. */
+    private fun beginRelease() {
         // Gate future starts FIRST (covers callers on foreign scopes this manager cannot cancel),
         // then cancel the scope so in-flight coroutines die at their next suspension point rather
-        // than racing the synchronous teardown below.
+        // than racing the teardown that follows.
         released = true
         scope.cancel()
+        if (live === this) live = null
+    }
 
+    /**
+     * The blocking part of a release: thread joins and USB writes (CT_STOP, transport close; bounded by
+     * [OcbmClient.stop]'s 3000 + 1000 ms joins plus the 1500 ms consumer joins). Any thread; nothing in
+     * here needs main ([stopImpl] already runs on IO for [disconnect]).
+     */
+    private fun releaseBlocking() {
         stop()
 
         releaseAudio()
-
-        driveMonitor?.stop()
-        driveMonitor = null
-        appFocusClaimer?.stop()
-        appFocusClaimer = null
-        callNotificationHost?.release()
-        callNotificationHost = null
-        if (live === this) live = null
 
         // Every mutation is written through, so this only drains a queued last delta — the history
         // itself is already on disk.
@@ -1684,14 +1859,25 @@ class CarlinkManager(
         microphoneManager?.stop()
         microphoneManager = null
         micSendExecutor.shutdownNow()
+    }
 
-        // Unconditional, because the only other callers of these two sit inside setState's
+    /** Main-thread tail of a release: car-service objects, wake lock, FGS, MediaSession callback. */
+    private fun finishRelease() {
+        driveMonitor?.stop()
+        driveMonitor = null
+        appFocusClaimer?.stop()
+        appFocusClaimer = null
+        callNotificationHost?.release()
+        callNotificationHost = null
+
+        // Unconditional, because the only other callers of these sit inside setState's
         // DISCONNECTED branch and BOTH ways in can be swallowed: setState dispatches through
-        // `scope` when off-main and scope.cancel() above kills that post, while a teardown that
-        // already reached DISCONNECTED makes the later setState a no-op (oldState == newState).
-        // Losing the race leaked a partial wake lock until its 2 h timeout plus an FGS
-        // notification outliving the manager.
+        // `scope` when off-main and beginRelease's scope.cancel() kills that post (always the case
+        // for releaseOffMain), while a teardown that already reached DISCONNECTED makes the later
+        // setState a no-op (oldState == newState). Losing the race leaked a partial wake lock until
+        // its 2 h timeout plus an FGS notification outliving the manager.
         releaseWakeLock()
+        CarlinkMediaBrowserService.clearNowPlaying()
         CarlinkMediaBrowserService.stopConnectionForeground(context)
 
         // MediaSession is service-scope owned — do NOT release it here. Detaching our callback is
@@ -1759,10 +1945,9 @@ class CarlinkManager(
         // Every epoch MUST ask for one, and it has to happen here rather than at the call sites.
         // A fresh VideoRenderer has an empty parameter-set cache, and VideoSeam emits the
         // opcode-1 VideoConfig exactly once per session — attach() re-emits nothing. So a
-        // mid-session epoch sees only frame AUs, and it cannot ask for a keyframe itself:
-        // handleMessage returns at `if (!configured)` BEFORE reaching its own !sawKeyframe
-        // request. VideoSeam.onGap cannot cover it either, because frames keep decrypting and
-        // seq keeps advancing whether or not a pipe is attached, so there is no gap to detect.
+        // mid-session epoch may see only dependent AUs. Request the keyframe immediately, even
+        // when the phone is idle and no new AU reaches the renderer to trigger a request.
+        // A pipe swap does not cause a gap in the wire sequence.
         // Under gm_ccpa this was free — attaching a renderer dropped the seam socket and the box
         // force-keyframed on re-dial. A virtual pipe is invisible to the box, so we ask.
         // Throttled at 500 ms client-side, so the paths that already request are unharmed.
@@ -1802,6 +1987,10 @@ class CarlinkManager(
     fun resetVideoDecoder() {
         logInfo("[DEVICE_OPS] Resetting the video decoder", tag = Logger.Tags.VIDEO)
         val surface = videoSurface ?: return
+        if (aa.active) {
+            aa.rebuildVideo()
+            return
+        }
         retireVideoEpoch("decoder reset requested")
         openVideoEpoch(surface)
     }
@@ -1854,6 +2043,7 @@ class CarlinkManager(
     fun pauseVideo() {
         logInfo("[LIFECYCLE] Pausing video for background", tag = Logger.Tags.VIDEO)
         cancelDelayedKeyframe()
+        if (aa.active) aa.attachSurface(null)
         retireVideoEpoch("app backgrounded")
     }
 
@@ -1879,7 +2069,7 @@ class CarlinkManager(
      * BEFORE [State.STREAMING] (that edge is the first media metadata, [markStreamingIfFirstMedia]),
      * and the overlay open/close path logs it so a frozen feed is distinguishable from a stale frame.
      */
-    fun videoFramesRendered(): Long = videoEpoch?.renderer?.framesRendered?.get() ?: 0L
+    fun videoFramesRendered(): Long = if (isAaMode(projectionMode)) aa.framesRendered else videoEpoch?.renderer?.framesRendered?.get() ?: 0L
 
     /**
      * Recover video after the settings overlay closes.
@@ -1895,6 +2085,10 @@ class CarlinkManager(
      * frame). A retired epoch (no session, or stopped) is the only "nothing to recover".
      */
     fun recoverVideoFromOverlay() {
+        if (aa.active) {
+            aa.returnToProjection()
+            return
+        }
         val e = videoEpoch ?: return
         logInfo("[LIFECYCLE] Recovering video after overlay close (state=$state)", tag = Logger.Tags.VIDEO)
         val before = e.renderer.framesRendered.get()
@@ -1979,6 +2173,39 @@ class CarlinkManager(
         }
     }
 
+    /** CT_SESSION_EVENT PHONE_PRESENT / PHONE_ABSENT -> [boxPhonePresent], the idle status line, the STREAMING exit. */
+    private fun wirePhonePresence(c: OcbmClient) {
+        c.onPhonePresence = { present ->
+            // Recorded on the read thread so startImpl's idle status line, set right after SUBSCRIBE on
+            // another thread, already sees the box's replayed PHONE_PRESENT.
+            if (client === c) boxPhonePresent = present
+            scope.launch {
+                if (client !== c || state == State.DISCONNECTED) return@launch
+                if (present) {
+                    // Replaces the idle line only: handshake, pairing and session texts stay.
+                    if (lastStatusText == STATUS_WAITING_FOR_PHONE) setIdleStatus()
+                    return@launch
+                }
+                // PHONE_* mirror the box's /tmp/phone_present: a phone on the box's USB bus OR a live
+                // wireless session (tools/session_supervisor.sh phone_on_bus). In a wireless projection
+                // mode an ABSENT edge is not this session's end; that is the CT_PROJ_MODE change (wireBoxStatus).
+                if (projectionMode == Ocbm.PM_WIRELESS_CP || projectionMode == Ocbm.PM_WIRELESS_AA) {
+                    logInfo(
+                        "[SESSION] PHONE_ABSENT ignored in ${Ocbm.pmName(projectionMode)} — the session end is signalled by CT_PROJ_MODE",
+                        tag = Logger.Tags.ADAPTR,
+                    )
+                    return@launch
+                }
+                // Drop out of STREAMING. MainScreen keys both the loading overlay and touch
+                // forwarding on STREAMING, so staying there leaves the last decoded frame frozen
+                // on screen with touch still live and this very status text invisible behind it.
+                // The OCBM session itself stays up by design; only the UI state reflects reality.
+                if (state == State.STREAMING) setState(State.DEVICE_CONNECTED)
+                setIdleStatus()
+            }
+        }
+    }
+
     /**
      * Wire [c]'s callbacks. Every one of them fires on the OCBM read thread or a client-owned
      * thread, never main — so anything touching Android state hops through [scope].
@@ -1997,7 +2224,7 @@ class CarlinkManager(
                 // Without this the stale post lands DEVICE_CONNECTED after the error path already
                 // set DISCONNECTED, and both the reconnect backoff and the USB-attach intent are
                 // gated on DISCONNECTED — so the app wedges at "Phone connected" with no session.
-                if (client !== c) return@launch
+                if (!ownsCarPlayKeys(c)) return@launch
                 setState(State.DEVICE_CONNECTED)
                 setStatusText("Phone connected")
                 currentPhoneType = PhoneType.CARPLAY
@@ -2010,24 +2237,7 @@ class CarlinkManager(
             }
         }
 
-        c.onPhonePresence = { present ->
-            scope.launch {
-                if (present || state == State.DISCONNECTED) return@launch
-                // PHONE_ABSENT is the box's USB bus. In a wireless session there is no phone on it by
-                // design (the box even reports it as the wireless session starts), so it says nothing
-                // about this session; the end of a wireless session is the CT_PROJ_MODE change above.
-                if (projectionMode == Ocbm.PM_WIRELESS_CP || projectionMode == Ocbm.PM_WIRELESS_AA) {
-                    logInfo("[SESSION] PHONE_ABSENT (USB bus) ignored — wireless session", tag = Logger.Tags.ADAPTR)
-                    return@launch
-                }
-                // Drop out of STREAMING. MainScreen keys both the loading overlay and touch
-                // forwarding on STREAMING, so staying there leaves the last decoded frame frozen
-                // on screen with touch still live and this very status text invisible behind it.
-                // The OCBM session itself stays up by design; only the UI state reflects reality.
-                if (state == State.STREAMING) setState(State.DEVICE_CONNECTED)
-                setStatusText("Waiting for phone...")
-            }
-        }
+        wirePhonePresence(c)
 
         // Advisory only — the client's own backoff re-subscribes and tearing down here would
         // fight that recovery. Surfacing it just keeps the UI honest during the gap.
@@ -2118,30 +2328,52 @@ class CarlinkManager(
         // Nothing to watch: no epoch, no video yet (a fresh epoch waits for the phone), Android Auto, or no session.
         val inSession = state == State.DEVICE_CONNECTED || state == State.STREAMING
         val watching = !aa.active && e != null && frames > 0L && inSession
-        if (!watching) {
+        if (!watching || frames != videoLastFrames) {
             videoStallSince = 0L
             videoLastFrames = frames
             videoStallKeyframeAsked = false
+            videoRxAtLastFrame = videoRxNow(e)
             return
         }
         val now = SystemClock.elapsedRealtime()
-        if (frames != videoLastFrames) {
-            videoLastFrames = frames
-            videoStallSince = 0L
-            videoStallKeyframeAsked = false
-            return
-        }
         if (videoStallSince == 0L) videoStallSince = now
         val stalled = now - videoStallSince
         if (stalled >= VIDEO_STALL_KEYFRAME_MS && !videoStallKeyframeAsked) {
             videoStallKeyframeAsked = true
-            logWarn("[VIDEO] no frames for ${stalled / 1000} s — asking the phone for a keyframe", tag = Logger.Tags.VIDEO)
+            logWarn(
+                "[VIDEO] no frames for ${stalled / 1000} s (${videoRxSinceLastFrame(e)}) — asking the phone for a keyframe",
+                tag = Logger.Tags.VIDEO,
+            )
             client?.requestKeyframe()
         }
         if (stalled >= VIDEO_STALL_END_MS) {
+            logWarn("[VIDEO] no frames for ${stalled / 1000} s (${videoRxSinceLastFrame(e)}) — ending the session view", tag = Logger.Tags.VIDEO)
             endPhoneSession("no video for ${stalled / 1000} s")
             if (state != State.DISCONNECTED) setStatusText("No video from phone")
         }
+    }
+
+    private fun videoRxNow(e: VideoEpoch?): VideoRx {
+        val seam = client?.lanes?.videoSeam
+        return VideoRx(
+            ausDecrypted = seam?.decryptOk?.get() ?: 0L,
+            ausDecryptFailed = seam?.decryptFail?.get() ?: 0L,
+            rendererBytes = e?.renderer?.bytesIn?.get() ?: 0L,
+            rendererAusDropped = e?.renderer?.ausDropped?.get() ?: 0L,
+        )
+    }
+
+    /**
+     * What arrived after the last rendered frame: all zero = the phone sent no video; non-zero = access
+     * units arrived and were not rendered. Deltas against [videoRxAtLastFrame].
+     */
+    private fun videoRxSinceLastFrame(e: VideoEpoch?): String {
+        val now = videoRxNow(e)
+        val was = videoRxAtLastFrame
+        return "since the last rendered frame: ${now.ausDecrypted - was.ausDecrypted} AUs received and decrypted, " +
+            "${now.ausDecryptFailed - was.ausDecryptFailed} failed decrypt, " +
+            "${now.rendererBytes - was.rendererBytes} B into the renderer, " +
+            "${now.rendererAusDropped - was.rendererAusDropped} AUs dropped by the renderer"
     }
 
     private fun onLanesRetired() {
@@ -2641,7 +2873,47 @@ class CarlinkManager(
         }
     }
 
+    /**
+     * The idle status line (a session is up to the box, no phone session): "Waiting for phone..." or, while
+     * the box reports a phone ([boxPhonePresent]), a distinct line that gains a hint after
+     * [PHONE_DETECTED_HINT_MS] if nothing else replaced it. Any thread.
+     */
+    private fun setIdleStatus() {
+        synchronized(phoneHintLock) {
+            phoneHintJob?.cancel()
+            phoneHintJob = null
+            if (!boxPhonePresent) {
+                setStatusText(STATUS_WAITING_FOR_PHONE)
+                return
+            }
+            val detected = context.getString(R.string.status_phone_detected)
+            setStatusText(detected)
+            phoneHintJob =
+                scope.launch {
+                    delay(PHONE_DETECTED_HINT_MS)
+                    if (boxPhonePresent && lastStatusText == detected) {
+                        logInfo(
+                            "[SESSION] box reports a phone, no session after ${PHONE_DETECTED_HINT_MS / 1000} s " +
+                                "(mode ${Ocbm.pmName(projectionMode)}) — status hint shown",
+                            tag = Logger.Tags.ADAPTR,
+                        )
+                        setStatusText(context.getString(R.string.status_phone_detected_no_session))
+                    }
+                }
+        }
+    }
+
+    /** No client: the box's phone presence is unknown again and the pending hint is void. Any thread. */
+    private fun clearBoxPhonePresence() {
+        boxPhonePresent = false
+        synchronized(phoneHintLock) {
+            phoneHintJob?.cancel()
+            phoneHintJob = null
+        }
+    }
+
     private fun setStatusText(text: String) {
+        lastStatusText = text
         callback?.onStatusTextChanged(text)
         // Mirror status to the MediaSession placeholder so cluster, cardview and CarMediaApp all
         // show the same state the app UI shows. Gated on != STREAMING: once real track metadata
@@ -2654,8 +2926,10 @@ class CarlinkManager(
     /**
      * Wire the projection state machine to the MediaSession active-flag.
      *
-     * The session is INACTIVE by default and ACTIVE only once a phone is actually keyed. This
-     * keeps Carlink out of AAOS's playback-primary slot when nothing is projecting.
+     * The session is on its placeholder (INACTIVE gate) while DISCONNECTED and ACTIVE from CONNECTING
+     * on, i.e. from the start of an adapter session and before any phone is keyed (see the CONNECTING
+     * branch for why). DISCONNECTED returns it to the placeholder, which keeps Carlink out of AAOS's
+     * playback-primary slot when no adapter session exists.
      *
      * KNOWN OS DEFICIENCY — a stale homescreen Media card after force-stop is an AAOS platform
      * bug reproduced identically on first-party apps: CarLauncher caches the pre-force-stop
@@ -2813,6 +3087,7 @@ class CarlinkManager(
         logError("Adapter error: $error", tag = Logger.Tags.ADAPTR)
 
         cancelDelayedKeyframe()
+        clearBoxPhonePresence()
         currentPhoneType = null
         currentWifi = null
         codecDeferred = true
@@ -2821,6 +3096,7 @@ class CarlinkManager(
         clearSessionUiState()
         stopMicrophoneCapture()
 
+        aa.stop("session error")
         retireVideoEpoch("session error")
         releaseAudio()
 

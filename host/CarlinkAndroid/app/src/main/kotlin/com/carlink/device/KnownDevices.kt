@@ -147,7 +147,7 @@ fun mergeDeviceList(
             DeviceInfo(
                 btMac = mac,
                 name = k?.name ?: mac,
-                type = "CarPlay",
+                type = if (k?.lastConnectedMs != null) "CarPlay" else "Phone",
                 lastConnected = k?.lastConnectedMs?.let(formatLastSeen),
                 bonded = mac in bonded,
             )
@@ -159,4 +159,26 @@ fun mergeDeviceList(
                 { it.btMac },
             ),
         )
+}
+
+/**
+ * One log line for the box's bonded list (`MGMT_INFO.devices`, bare MACs): each MAC with the app's remembered
+ * name and whether it is the phone the app currently treats as connected. For checking the known-devices join
+ * (`CT_PHONE_IDENT.deviceID` against the bonded MACs) from logs. MACs and names only; the box's link keys
+ * never leave it.
+ */
+fun describeBondedDevices(
+    bondedMacs: Collection<String>,
+    known: Map<String, KnownDevice>,
+    connectedMac: String?,
+): String {
+    if (bondedMacs.isEmpty()) return "(none)"
+    val connected = connectedMac?.lowercase()
+    return bondedMacs
+        .map { it.lowercase() }
+        .sorted()
+        .joinToString(", ") { mac ->
+            val name = known[mac]?.name?.let { "\"$it\"" } ?: "(unnamed)"
+            "$mac name=$name connected=${mac == connected}"
+        }
 }

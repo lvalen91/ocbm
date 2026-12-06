@@ -2,4 +2,8 @@
 <resources>
     <string name="app_name">Carlink</string>
     <string name="assistant_label">Carlink (Siri via CarPlay)</string>
+    <!-- Status line (CarlinkManager.setStatusText). -->
+    <string name="status_phone_detected">Phone detected on adapter</string>
+    <string name="status_phone_detected_no_session">Phone detected on adapter — no session yet. Unlock or reconnect the phone.</string>
+    <string name="status_phone_not_responding">Phone not responding...</string>
 </resources>

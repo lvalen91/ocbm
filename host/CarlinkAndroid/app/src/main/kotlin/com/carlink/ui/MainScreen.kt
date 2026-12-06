@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -20,6 +21,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -32,10 +34,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.carlink.BuildConfig
 import com.carlink.CarlinkManager
+import com.carlink.aa.AaCapability
 import com.carlink.logging.logDebug
 import com.carlink.logging.logInfo
 import com.carlink.protocol.MessageSerializer
@@ -234,8 +238,8 @@ private fun SessionEffects(
     // Forward the AAOS day/night state to CarPlay: on reaching STREAMING and on every mid-session
     // theme flip (MainActivity handles the uiMode config change without recreating).
     val darkTheme = isSystemInDarkTheme()
-    LaunchedEffect(darkTheme, ui.connectionState) {
-        if (ui.connectionState == CarlinkManager.State.STREAMING) carlinkManager.setNightMode(darkTheme)
+    LaunchedEffect(darkTheme, ui.projecting) {
+        if (ui.projecting) carlinkManager.setNightMode(darkTheme)
     }
 
     // Surface init for the adapter — uses container (content-area) dimensions. Idempotent across
@@ -291,6 +295,23 @@ private fun SessionEffects(
     }
 }
 
+/** The phone encodes the full tier with centered black margins. Size the layer so its
+ * declared visible rectangle fills the clipped panel. Touch uses the same centered origin.
+ */
+private fun projectionSize(
+    mode: AaCapability.VideoMode?,
+    width: Dp,
+    height: Dp,
+): Modifier =
+    if (mode == null) {
+        Modifier.fillMaxSize()
+    } else {
+        Modifier.requiredSize(
+            width * (mode.resolution.w.toFloat() / mode.visibleWidth),
+            height * (mode.resolution.h.toFloat() / mode.visibleHeight),
+        )
+    }
+
 /** The SurfaceView, keyed on the manager so a rebuild inflates a fresh one (and a fresh HWC plane). */
 @Composable
 private fun ProjectionSurface(
@@ -300,7 +321,8 @@ private fun ProjectionSurface(
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
-    BoxWithConstraints(modifier = modifier) {
+    val aaVideo by carlinkManager.aaVideoMode.collectAsState()
+    BoxWithConstraints(modifier = modifier.clipToBounds(), contentAlignment = Alignment.Center) {
         // Track the content area for the adapter OPEN resolution.
         val containerPx = with(density) { IntSize(maxWidth.roundToPx(), maxHeight.roundToPx()) }
         LaunchedEffect(containerPx) {
@@ -308,7 +330,7 @@ private fun ProjectionSurface(
         }
         key(carlinkManager) {
             VideoSurface(
-                modifier = Modifier.fillMaxSize(),
+                modifier = projectionSize(aaVideo, maxWidth, maxHeight),
                 onSurfaceAvailable = { surface, width, height ->
                     logInfo("[UI_SURFACE] Surface available: ${width}x$height", tag = "UI")
                     surfaceState.onSurfaceAvailable(surface, width, height)
@@ -411,8 +433,17 @@ private fun handleTouchEvent(
 
     // Clamp: MotionEvent coords legitimately go outside the view during drags that exit
     // the surface; out-of-range values (-0.01, 1.03) must not reach the wire.
-    val x = (event.getX(pointerIndex) / surfaceWidth).coerceIn(0f, 1f)
-    val y = (event.getY(pointerIndex) / surfaceHeight).coerceIn(0f, 1f)
+    // MotionEvent coordinates are local to the full SurfaceView. AA input starts at
+    // the top-left of the clipped viewport, in the same visible rectangle we declared.
+    val cropped = carlinkManager.aaVideoMode.value != null
+    val visibleW = if (cropped) containerWidth else surfaceWidth
+    val visibleH = if (cropped) containerHeight else surfaceHeight
+
+    fun xAt(i: Int) = ((event.getX(i) - (surfaceWidth - visibleW) / 2f) / visibleW).coerceIn(0f, 1f)
+
+    fun yAt(i: Int) = ((event.getY(i) - (surfaceHeight - visibleH) / 2f) / visibleH).coerceIn(0f, 1f)
+    val x = xAt(pointerIndex)
+    val y = yAt(pointerIndex)
 
     var changed = false
     when (action) {
@@ -424,8 +455,8 @@ private fun handleTouchEvent(
         MultiTouchAction.MOVE -> {
             for (i in 0 until event.pointerCount) {
                 val id = event.getPointerId(i)
-                val px = (event.getX(i) / surfaceWidth).coerceIn(0f, 1f)
-                val py = (event.getY(i) / surfaceHeight).coerceIn(0f, 1f)
+                val px = xAt(i)
+                val py = yAt(i)
                 activeTouches[id]?.let { existing ->
                     // Deadband ≈ 0.3% of the normalized surface — suppresses sub-pixel MOVE spam.
                     val dx = kotlin.math.abs(existing.x - px) * 1000

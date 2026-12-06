@@ -1,5 +1,7 @@
 package com.carlink.ocbm.seam
 
+import com.carlink.av.VideoCodec
+import com.carlink.av.VideoCodecs
 import com.carlink.logging.ProbeLog
 import java.util.concurrent.atomic.AtomicLong
 
@@ -7,10 +9,8 @@ import java.util.concurrent.atomic.AtomicLong
  * `CH_VIDEO` / `CH_ALT_VIDEO` → Annex-B, for the proven `VideoRenderer`.
  *
  * Feed raw OCBM payload bytes with [feed]; complete access units come out the other side as
- * `[u32 BE len][Annex-B]` messages on [pipe] — **exactly the framing `VideoRenderer.consume` already
- * expects** (it was written against the box's legacy on-box-decrypt seam, `forward_screen`). So this
- * class is a transcoder from the forward-encrypted v2 seam into that legacy shape, and the renderer
- * needs no change at all.
+ * `[u32 BE len][Annex-B]` messages on the local pipe. A [DISCONTINUITY] payload between
+ * messages tells the renderer to discard decoder references before the next random-access picture.
  *
  * ## Wire
  *
@@ -26,8 +26,8 @@ import java.util.concurrent.atomic.AtomicLong
  *     64 KiB OCBM frames, so a large IDR is legitimately far bigger than a frame. The macOS host
  *     originally capped at `2 * maxPayload` = 128 KB, which silently rejected every 4K keyframe and
  *     left the decoder permanently poisoned with P-frames (`OCBMAVDecrypt.swift:104-109`).
- *  2. **`seq` is the decrypt nonce, so it advances even on failure.** The box consumed that nonce.
- *     Freezing the counter on a bad frame makes the next good frame look like a second gap.
+ *  2. A failed frame consumes its expected nonce. Only authenticated frames can jump the
+ *     sequence forward, so a damaged counter cannot suppress later good access units.
  *  3. **The config may be a full ISO sample entry, not a bare record.** iOS sends HEVC config as an
  *     `hvc1`/`hev1` VisualSampleEntry wrapping `hvcC` (observed live 2026-07-12). The macOS bridge
  *     unwraps only those two, which would black-screen a wireless session that fell back to H.264 —
@@ -69,6 +69,9 @@ class VideoSeam(
     var onCodec: ((Boolean) -> Unit)? = null
 
     companion object {
+        // A single byte cannot be an Annex-B access unit. This control is local to SeamPipe.
+        const val DISCONTINUITY: Byte = -1
+
         /** Comfortably holds a 4K IDR. See note 1 in the class doc — do NOT reduce to a frame size. */
         const val MAX_MESSAGE: Int = 16 * 1024 * 1024
         private const val MIN_FRAME_MSG = 1 + 8 + SeamCrypto.HDR_LEN
@@ -117,6 +120,7 @@ class VideoSeam(
 
     /** From the codec config: how many bytes prefix each NAL in the AVCC access units. */
     private var nalLengthSize = 4
+    private var videoCodec: VideoCodec? = null
 
     fun feed(payload: ByteArray) {
         compact()
@@ -210,6 +214,7 @@ class VideoSeam(
         when (b[off].toInt() and 0xFF) {
             SeamCrypto.MARK_KEY -> {
                 if (len < 33) return
+                if (haveSeq) discontinuity()
                 key = b.copyOfRange(off + 1, off + 33)
                 haveSeq = false // a re-key is a new stream; the old counter means nothing
                 keysReceived.incrementAndGet()
@@ -246,6 +251,7 @@ class VideoSeam(
             return
         }
         nalLengthSize = parsed.nalLengthSize
+        videoCodec = if (isHvcC(rec)) VideoCodec.HEVC else VideoCodec.H264
         runCatching { onCodec?.invoke(isHvcC(rec)) }
         log.i(
             "video config: ${if (isHvcC(rec)) "hvcC" else "avcC"}, ${parsed.paramSets.size} B " +
@@ -266,7 +272,12 @@ class VideoSeam(
             unkeyed.incrementAndGet()
             return
         }
-        if (haveSeq && seq != lastSeq + 1) {
+        // The counter is unsigned on the wire. Signed subtraction gives modulo-2^64
+        // serial distance across wrap. A duplicate or late AU cannot rewind the stream.
+        val distance = seq - lastSeq
+        if (haveSeq && distance <= 0) return
+        val missing = haveSeq && distance != 1L
+        if (missing) {
             val n = gaps.incrementAndGet()
             // Throttled like the decrypt-failure log below, and for the same reason: onGap fires
             // per gap AND per decrypt failure, so a bad key would make this 60 logd writes per
@@ -274,32 +285,62 @@ class VideoSeam(
             if (n == 1L || n % 300 == 0L) {
                 log.i("video gap: seq $lastSeq -> $seq — resync + keyframe (gaps=$n)")
             }
-            onGap()
+            discontinuity()
         }
         val hdr = b.copyOfRange(hdrOff, hdrOff + SeamCrypto.HDR_LEN)
         val body = b.copyOfRange(bodyOff, bodyOff + bodyLen)
         val plain = SeamCrypto.openVideo(k, seq, hdr, body)
         if (plain != null) {
             decryptOk.incrementAndGet()
-            emit(avccToAnnexB(plain, nalLengthSize))
+            val au = avccToAnnexB(plain, nalLengthSize)
+            if (au == null) {
+                if (!missing) discontinuity()
+            } else {
+                emit(au)
+            }
         } else {
             val n = decryptFail.incrementAndGet()
             // A failed decrypt is a lost frame; the gap detector cannot fire for it because seq still
             // advances, so recover the same way.
-            onGap()
+            if (!missing) discontinuity()
             if (n == 1L || n % 300 == 0L) {
                 log.e("video decrypt FAILED (ok=${decryptOk.get()} fail=$n) — requesting keyframe")
             }
         }
-        // Advance even on failure — see note 2 in the class doc.
-        lastSeq = seq
-        haveSeq = true
+        // The sender consumed an expected nonce even when its ciphertext was damaged.
+        // A discontinuous nonce must authenticate before it can move the replay window.
+        if (plain != null || (haveSeq && distance == 1L)) {
+            lastSeq = seq
+            haveSeq = true
+        }
+    }
+
+    private fun discontinuity() {
+        val target = pipe
+        if (target != null) {
+            val queued = target.discardQueuedMessages()
+            target.write(byteArrayOf(0, 0, 0, 1, DISCONTINUITY))
+            // Preserve only configuration from discarded AUs, including in-band parameter
+            // changes. Replaying an older cached hvcC here could undo a later in-band SPS.
+            var known = videoCodec
+            for (framed in queued) {
+                if (framed.size <= 5) continue
+                val scan = VideoCodecs.scan(known, framed, offset = 4)
+                if (scan.sawParamSet) known = scan.codec
+                scan.vps?.let { emit(it, target) }
+                scan.sps?.let { emit(it, target) }
+                scan.pps?.let { emit(it, target) }
+            }
+        }
+        onGap()
     }
 
     /** Wrap in the renderer's `[u32 BE len][payload]` framing and hand it over. */
-    private fun emit(annexB: ByteArray) {
+    private fun emit(
+        annexB: ByteArray,
+        p: SeamPipe? = pipe,
+    ) {
         if (annexB.isEmpty()) return
-        val p = pipe
         if (p == null) {
             framesDroppedNoPipe.incrementAndGet()
             return
@@ -454,7 +495,7 @@ class VideoSeam(
     private fun avccToAnnexB(
         au: ByteArray,
         nls: Int,
-    ): ByteArray {
+    ): ByteArray? {
         if (nls == 4) {
             // Patch IN PLACE. `au` is the array `doFinal` just returned and this is its only
             // reference (single call site in onFrame), so the defensive copy bought nothing and
@@ -468,14 +509,14 @@ class VideoSeam(
                 // large length, wraps negative, passes the guard, and the next be32() indexes way out
                 // of bounds — an AIOOBE thrown on the USB read thread, killing every channel. The
                 // Swift original is immune only because its Int is 64-bit.
-                if (l <= 0 || l > out.size - i - 4) break
+                if (l <= 0 || l > out.size - i - 4) return null
                 out[i] = 0
                 out[i + 1] = 0
                 out[i + 2] = 0
                 out[i + 3] = 1
                 i += 4 + l
             }
-            return out
+            return out.takeIf { i == out.size }
         }
         val out = java.io.ByteArrayOutputStream(au.size + 64)
         var i = 0
@@ -483,11 +524,11 @@ class VideoSeam(
             var l = 0
             for (k in 0 until nls) l = (l shl 8) or (au[i + k].toInt() and 0xFF)
             i += nls
-            if (l <= 0 || l > au.size - i) break // remaining-space form; see the fast path
+            if (l <= 0 || l > au.size - i) return null // remaining-space form; see the fast path
             out.write(byteArrayOf(0, 0, 0, 1))
             out.write(au, i, l)
             i += l
         }
-        return out.toByteArray()
+        return if (i == au.size) out.toByteArray() else null
     }
 }

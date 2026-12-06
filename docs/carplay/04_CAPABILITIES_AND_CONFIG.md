@@ -832,7 +832,7 @@ is `true` whenever the detected safe area is a real inset (cutout / waterfall / 
 chevy12 AVD (2914x1134, GM CHEVROLET_12 cutout, pushed safe `2628x966@0,168`): with the flag off iOS
 painted the top/right inset bands 100 % black; with it on the wallpaper fills them and the interactive
 UI (near-white pixel extent `x 28..2372, y 218..1110`) stays inside the safe rectangle. See
-`host/CarlinkAndroid/OCBMANDROID.md` "Display cutout → CarPlay safe area". Box unchanged: the
+`host/CarlinkAndroid/docs/architecture.md` "Display geometry" and "Pushed configuration". Box unchanged: the
 `vehicle_config.rs` → `info.rs` path this rides is the one the macOS host already exercised.
 
 #### statusBarEdge

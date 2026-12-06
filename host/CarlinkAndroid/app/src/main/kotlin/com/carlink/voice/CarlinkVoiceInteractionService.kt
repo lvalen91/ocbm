@@ -25,7 +25,7 @@ private const val TAG = "VOICE"
  * `CMD_SIRI_DOWN`/`CMD_SIRI_UP` hold pair and dismiss immediately — Siri's own UI is the projected
  * CarPlay screen.
  *
- * Costs the user accepts by opting in (documented in OCBMANDROID.md): while this app is the
+ * Costs the user accepts by opting in (docs/ui-and-controls.md, "Voice"): while this app is the
  * assistant, the platform also routes `SpeechRecognizer` default-recognizer requests from OTHER apps
  * to [CarlinkRecognitionService], which refuses them. The manifest entry is required for the
  * assistant to be selectable at all (`VoiceInteractionServiceInfo` rejects a service without one).

@@ -143,6 +143,16 @@ class SeamPipe(
         return true
     }
 
+    /** Remove complete, unread messages on the producer thread. The consumer finishes any
+     * message already in hand, including its body if it has only read the length.
+     */
+    fun discardQueuedMessages(): List<ByteArray> {
+        val messages = ArrayList<ByteArray>()
+        q.drainTo(messages)
+        resident.addAndGet(-messages.sumOf { it.size.toLong() })
+        return messages
+    }
+
     /** Bytes currently queued — surfaced so a lane can report backpressure rather than hide it. */
     fun residentBytes(): Long = resident.get()
 

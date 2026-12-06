@@ -24,6 +24,33 @@ class VideoCodecsTest {
     ): ByteArray = byteArrayOf(hdr.toByte()) + body.map { it.toByte() }.toByteArray()
 
     @Test
+    fun `recovery rejects dependent slices and HEVC leading pictures after CRA`() {
+        val gate = VideoCodecs.RandomAccessGate()
+
+        fun hevc(
+            type: Int,
+            first: Int = 0x80,
+        ) = VideoCodecs.scan(VideoCodec.HEVC, sc4 + nal(type shl 1, 1, first))
+        assertFalse(gate.accepts(hevc(1)))
+        assertFalse(gate.accepts(hevc(19, 0x40)))
+        assertFalse(gate.accepts(hevc(22)))
+        assertTrue(gate.accepts(hevc(21)))
+        assertFalse(gate.accepts(hevc(9)))
+        assertTrue(gate.accepts(hevc(7)))
+        assertFalse(gate.accepts(hevc(8)))
+        assertTrue(gate.accepts(hevc(1)))
+        gate.reset()
+        val p = sc4 + nal(0x41, 0x80)
+        val idr = sc4 + nal(0x65, 0x80)
+        assertFalse(gate.accepts(VideoCodecs.scan(VideoCodec.H264, p + idr)))
+        assertFalse(gate.accepts(VideoCodecs.scan(VideoCodec.H264, sc4 + nal(0x65, 0x40))))
+        val sps = sc4 + nal(0x67, 0x42)
+        assertFalse(gate.accepts(VideoCodecs.scan(VideoCodec.H264, sps)))
+        assertTrue(gate.accepts(VideoCodecs.scan(VideoCodec.H264, sps + idr)))
+        assertTrue(gate.accepts(VideoCodecs.scan(VideoCodec.H264, p)))
+    }
+
+    @Test
     fun `sniff tells the codecs apart from one parameter-set header byte`() {
         assertEquals(VideoCodec.H264, VideoCodecs.sniff(0x67)) // SPS
         assertEquals(VideoCodec.H264, VideoCodecs.sniff(0x68)) // PPS

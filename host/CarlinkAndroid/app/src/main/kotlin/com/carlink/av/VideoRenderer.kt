@@ -5,6 +5,8 @@ import android.media.MediaFormat
 import android.os.SystemClock
 import android.view.Surface
 import com.carlink.logging.ProbeLog
+import com.carlink.ocbm.seam.SeamPipe
+import com.carlink.ocbm.seam.VideoSeam
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
@@ -39,12 +41,7 @@ class VideoRenderer(
     private val height: Int,
     private val surface: Surface,
     private val onKeyframeNeeded: () -> Unit = {},
-    /**
-     * Android Auto with margins: the codec frame is larger than the visible rect, the margins are split
-     * evenly and the visible rect has the panel's aspect, so SCALE_TO_FIT_WITH_CROPPING on a panel-sized
-     * surface crops exactly the margins away. CarPlay keeps the default (its frame IS the panel).
-     */
-    private val cropToFill: Boolean = false,
+    private val decoderName: String? = null,
 ) {
     private val log = ProbeLog.sub("video")
     private val running = AtomicBoolean(false)
@@ -64,7 +61,7 @@ class VideoRenderer(
     val ausDropped = AtomicLong(0)
 
     private val paramSets = VideoCodecs.ParamSets()
-    private var sawKeyframe = false
+    private val gate = VideoCodecs.RandomAccessGate()
     private var lastKeyframeReq = 0L
 
     /** The parameter sets actually baked into the live codec, to detect a mid-session change. */
@@ -86,7 +83,7 @@ class VideoRenderer(
         // new VPS with a stale SPS/PPS configures a codec that cannot decode what follows.
         paramSets.clear()
         videoCodec = null
-        sawKeyframe = false
+        gate.reset()
         configured = false
         configureFailedAt = 0L
         running.set(true)
@@ -109,7 +106,7 @@ class VideoRenderer(
         // ForceKeyFrame, but the frames already in flight are P-frames from the old GOP and this codec
         // has no reference frames — so the IRAP gate must be re-armed. Parameter sets are KEPT: a
         // mid-stream re-dial re-sends no VideoConfig, so the cache is the only way to configure.
-        sawKeyframe = false
+        gate.reset()
         val hdr = ByteArray(4)
         try {
             while (running.get()) {
@@ -118,7 +115,14 @@ class VideoRenderer(
                 // A 0-length message is NOT a desync: forward_screen is called unconditionally with
                 // whatever the conversion produced, and an empty VideoConfig is exactly what this head
                 // unit emitted before the sample-description fix.
-                if (msg.isNotEmpty()) handleMessage(msg)
+                if (ins is SeamPipe && msg.size == 1 && msg[0] == VideoSeam.DISCONTINUITY) {
+                    // stop/release drops unreleased output and reference pictures on the sole
+                    // codec thread. Parameter sets survive loss. Recreate only at random access.
+                    releaseCodec()
+                    gate.reset()
+                } else if (msg.isNotEmpty()) {
+                    handleMessage(msg)
+                }
             }
         } finally {
             releaseCodec()
@@ -136,22 +140,28 @@ class VideoRenderer(
             requestKeyframe()
             return
         }
-        absorb(c, scan)
-        if (!configured) return
-        // Skip only a PURE parameter-set message — csd already carries those. A mixed message
-        // (parameter sets + VCL slices, which IDR access units routinely are) must be fed whole:
-        // MediaCodec accepts in-band parameter sets inside an Annex-B AU, and dropping it would throw
-        // away the keyframe.
-        if (scan.sawParamSet && !scan.sawVcl) return
-
-        if (!sawKeyframe) {
-            if (!scan.keyframe) {
+        if (scan.sawParamSet || videoCodec == null) absorb(c, scan)
+        if (!scan.sawVcl) {
+            // Standalone SEI may carry per-picture metadata in a continuous stream.
+            if (!scan.sawParamSet && configured && !gate.waiting) feed(msg)
+            return
+        }
+        val recovering = gate.waiting
+        if (recovering && !scan.keyframe) {
+            requestKeyframe()
+            return
+        }
+        if (!configured) {
+            val csd = paramSets.csd(c)
+            if (csd == null) {
                 requestKeyframe()
                 return
             }
-            sawKeyframe = true
-            log.i("keyframe — decoding starts")
+            maybeConfigure(c, csd)
+            if (!configured) return
         }
+        if (!gate.accepts(scan)) return
+        if (recovering) log.i("keyframe — decoding starts")
         feed(msg)
     }
 
@@ -175,9 +185,8 @@ class VideoRenderer(
         if (configured && !csd.contentEquals(configuredCsd)) {
             log.i("parameter sets changed — reconfiguring decoder")
             releaseCodec() // sets configured = false
-            sawKeyframe = false
+            gate.reset()
         }
-        if (!configured) maybeConfigure(c, csd)
     }
 
     private fun requestKeyframe() {
@@ -215,10 +224,9 @@ class VideoRenderer(
             // Without this the input buffer is a vendor default; the NAL most likely to overflow it is
             // the IDR, and losing that costs every frame until the next one.
             fmt.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, MAX_INPUT_SIZE)
-            val mc = MediaCodec.createDecoderByType(vc.mime)
+            val mc = decoderName?.let(MediaCodec::createByCodecName) ?: MediaCodec.createDecoderByType(vc.mime)
             c = mc
             mc.configure(fmt, surface, null, 0)
-            if (cropToFill) mc.setVideoScalingMode(MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING)
             mc.start()
             codec = mc
             configuredCsd = csd
@@ -251,14 +259,14 @@ class VideoRenderer(
             val ib = c.getInputBuffer(idx)
             if (ib == null) {
                 c.queueInputBuffer(idx, 0, 0, 0, 0)
+                lostInput()
                 return
             }
             ib.clear()
             if (ib.remaining() < auBytes.size) {
                 c.queueInputBuffer(idx, 0, 0, 0, 0)
-                ausDropped.incrementAndGet()
                 log.e("AU ${auBytes.size} B exceeds input buffer ${ib.remaining()} B — dropped, requesting keyframe")
-                requestKeyframe()
+                lostInput()
                 return
             }
             ib.put(auBytes)
@@ -270,10 +278,17 @@ class VideoRenderer(
             // unit rebuilt at frame rate — the codec-pool drain the backoff exists to prevent.
             log.e("codec in error state: ${e.message} — resetting")
             releaseCodec()
-            sawKeyframe = false
+            gate.reset()
             configureFailedAt = SystemClock.elapsedRealtime()
             requestKeyframe()
         }
+    }
+
+    private fun lostInput() {
+        ausDropped.incrementAndGet()
+        releaseCodec()
+        gate.reset()
+        requestKeyframe()
     }
 
     private fun drain(c: MediaCodec) {

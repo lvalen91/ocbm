@@ -169,4 +169,29 @@ class KnownDevicesTest {
         val out = merge(mapOf("aa" to dev("aa", name = "One")), setOf("aa", "AA:"))
         assertEquals(1, out.count { it.btMac == "aa" })
     }
+
+    // ---- MGMT_INFO devices log line --------------------------------------------------------------
+
+    @Test
+    fun `the bonded list is described with name and connected flag, sorted by MAC`() {
+        val line =
+            describeBondedDevices(
+                bondedMacs = listOf("BB:00:00:00:00:02", "aa:00:00:00:00:01"),
+                known = mapOf("aa:00:00:00:00:01" to dev("aa:00:00:00:00:01", name = "Test iPhone")),
+                connectedMac = "AA:00:00:00:00:01",
+            )
+        assertEquals(
+            "aa:00:00:00:00:01 name=\"Test iPhone\" connected=true, bb:00:00:00:00:02 name=(unnamed) connected=false",
+            line,
+        )
+    }
+
+    @Test
+    fun `an empty bonded list and an unknown connected MAC are stated`() {
+        assertEquals("(none)", describeBondedDevices(emptyList(), emptyMap(), connectedMac = null))
+        assertEquals(
+            "aa name=(unnamed) connected=false",
+            describeBondedDevices(listOf("aa"), emptyMap(), connectedMac = "cc"),
+        )
+    }
 }

@@ -19,7 +19,6 @@ import com.carlink.BuildConfig
 import com.carlink.MainActivity
 import com.carlink.R
 import com.carlink.logging.logInfo
-import com.carlink.util.LogCallback
 
 private const val TAG = "CARLINK_BROWSER"
 
@@ -47,14 +46,15 @@ private const val TAG = "CARLINK_BROWSER"
  *
  * FOREGROUND SERVICE — HYBRID WITH MEDIA3 AUTO-FGS
  * Media3 [MediaLibraryService] automatically enters foreground while the Player is in
- * STATE_READY with `playWhenReady=true` (active playback). BUT carlink_native's
- * adapter lifecycle has an important phase that Media3 does NOT cover:
- *   CONNECTING — USB adapter handshake in progress, Player is STATE_BUFFERING,
- *                `playWhenReady=false`. Media3 would NOT foreground during this phase,
- *                but the USB subsystem needs elevated priority so the adapter doesn't
- *                get killed mid-handshake.
- * So we KEEP the manual foreground machinery (from the pre-migration design) for the
- * CONNECTING window. When Media3 additionally enters FGS during real playback both
+ * STATE_READY with `playWhenReady=true` (active playback). The adapter lifecycle has
+ * phases that must hold the foreground whatever Media3 decides:
+ *   CONNECTING — USB adapter handshake in progress. The Player reports STATE_BUFFERING
+ *                with `playWhenReady=true` ([MediaSessionManager.setProjectionActive]).
+ *                The USB subsystem needs elevated priority so the adapter doesn't get
+ *                killed mid-handshake.
+ *   DEVICE_CONNECTED / reconnect backoff — no playback, the link must stay up.
+ * So we KEEP the manual foreground machinery (from the pre-migration design), requested
+ * from CONNECTING on by CarlinkManager. When Media3 additionally enters FGS during real playback both
  * mechanisms call `startForeground` with compatible type masks; the second call is a
  * no-op, and either one exiting calls `stopForeground` which is also idempotent.
  *
@@ -88,7 +88,8 @@ class CarlinkMediaBrowserService : MediaLibraryService() {
     private val foregroundLock = Any()
 
     /**
-     * Initialize the [MediaSessionManager] singleton synchronously here so AAOS
+     * Get or create (whichever of this service and MainActivity starts first creates it) and
+     * initialize the [MediaSessionManager] singleton synchronously here so AAOS
      * `onGetSession` probes (which arrive within ~50 ms of `onCreate` at boot) find a
      * live session token. Owning the lifecycle in the MBS — rather than in MainActivity
      * — closes the boot-race window where AAOS auto-launches the MBS without ever
@@ -101,7 +102,7 @@ class CarlinkMediaBrowserService : MediaLibraryService() {
         instance = this
         createNotificationChannel()
         if (BuildConfig.DEBUG) Log.d(TAG, "[BROWSER_SERVICE] onCreate")
-        MediaSessionManager.getOrCreate(applicationContext, serviceLogCallback).initialize()
+        MediaSessionManager.getOrCreate(applicationContext, MediaSessionManager.processLogCallback).initialize()
     }
 
     /**
@@ -336,22 +337,6 @@ class CarlinkMediaBrowserService : MediaLibraryService() {
     // ──────────────────────────────────────────────────────────────────────
 
     companion object {
-        /**
-         * LogCallback used by the [MediaSessionManager] singleton when it's bootstrapped
-         * from the MBS at boot — i.e. before MainActivity has had a chance to install its
-         * own callback. Routes through the same top-level [logInfo] used elsewhere in the
-         * app so MediaSession events appear in both logcat and FileLogManager exports.
-         */
-        private val serviceLogCallback =
-            object : LogCallback {
-                override fun log(message: String) = logInfo(message, tag = "MEDIA_SESSION")
-
-                override fun log(
-                    tag: String,
-                    message: String,
-                ) = logInfo(message, tag = tag)
-            }
-
         private const val NOTIFICATION_CHANNEL_ID = "carlink_connection"
 
         /**
