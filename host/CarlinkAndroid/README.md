@@ -22,6 +22,8 @@ Verified details:
 | Wireless CarPlay audio | AAC-LC 48 kHz 2 channels (A and B) |
 | Wireless Android Auto | VERSION 6.1 sent / 6.2 received; TLS 1.2 `ECDHE_RSA_AES_128_GCM`; service discovery 2560x1440 H.265 (A), 1920x1080 H.264 (B); touch delivered |
 | Touch | Verified in Android Auto and CarPlay |
+| Display-mode rebuild | Old manager released off the main thread (175 ms, B, wireless CarPlay); release order kept |
+| Android Auto link watchdog | Last frame hidden 3 s after box data stops (B, Pixel 10 disconnect); no false trigger at 1 Hz phone pings. Visual check and resume path unverified |
 
 ## Tested environments
 
@@ -103,5 +105,5 @@ All four images are captured from a VM window titled `silverado_ev (CHEVROLET_12
 | Cluster / alternate video | `CH_ALT_VIDEO` is counted, not decoded |
 | Opus | Not decoded |
 | `CH_MGMT` | Concurrent calls can consume each other's ACK (no lock) |
-| Open items | Android Auto audio focus / `MEDIA_PAUSE` at audio start; USB read saturation (20.5% in one environment B session); audio underruns at first CarPlay audio start (A); Android Auto session ended by phone BYEBYE after 74 s (A). See [docs/test-results.md](docs/test-results.md) |
+| Open items | Android Auto audio focus / `MEDIA_PAUSE` at audio start; USB read saturation (20.5% and 7.7% in two environment B sessions); audio underruns at first CarPlay audio start (A); Android Auto session ended by phone BYEBYE after 74 s (A). See [docs/test-results.md](docs/test-results.md) |
 | Unverified on device | Call notification card, navigation app focus, wired microphone and HFP/mSBC paths, Siri key routes on GM units |

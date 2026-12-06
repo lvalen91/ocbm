@@ -77,7 +77,7 @@ Audio writes are non-blocking so a stalled sink cannot hold the session thread.
 | First rendered AA frame | Dashboard hides (`videoFramesRendered`) |
 | Phone sends video focus NATIVE (Exit) | Dashboard shown over the session; session stays connected; last frame kept as blurred backdrop |
 | Return to Android Auto / Back | Host sends unsolicited video focus PROJECTED |
-| No inbound bytes for 3000 ms | `AaLinkWatchdog` marks the link stale: last frame hidden, status line "Phone not responding..."; cleared when bytes resume. Any inbound byte counts, including phone pings |
+| No inbound bytes for 3000 ms | `AaLinkWatchdog` marks the link stale: last frame hidden, status line "Phone not responding..."; cleared when bytes resume. Any inbound byte counts, including phone pings. Polled every 250 ms (`POLL_MS`); armed at session ready. Hard session end stays at 15 s (`READ_STALL_S`). Verified on environment B (Pixel 10, wireless): no stale event during a low-traffic session with 1 Hz phone pings; on phone disconnect the stale event fired 3 s after the last box data and the dashboard covered the stream 79 ms later. Stale-to-resumed transition not exercised ([test-results.md](test-results.md)) |
 
 ## Observed negotiation (2026-12-06 logs)
 

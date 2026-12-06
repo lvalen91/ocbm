@@ -155,7 +155,7 @@ The SUBSCRIBE frame is limited to `MAX_PAYLOAD`.
 | Maximum side | 3840 |
 | Safe area | Panel minus the largest of cutout, waterfall and corner-arc insets; origin rounded up to even, far edges down |
 
-`MainActivity.onConfigurationChanged` compares geometry and bar insets and calls `reinitialize()` when they differ. `reinitialize()` releases the old manager off the main thread (`CarlinkManager.releaseOffMain`: CT_STOP, thread joins, USB release), then builds a new one. `configChanges` in the manifest prevents system-driven activity recreation.
+`MainActivity.onConfigurationChanged` compares geometry and bar insets and calls `reinitialize()` when they differ. `reinitialize()` releases the old manager off the main thread (`CarlinkManager.releaseOffMain`: CT_STOP, thread joins, USB release) on a single process-wide teardown dispatcher, then builds a new one after the release returns. Verified on environment B (wireless CarPlay): release ran off the main thread in 175 ms, USB closed before the new manager claimed the interface ([test-results.md](test-results.md)). `configChanges` in the manifest prevents system-driven activity recreation.
 
 ## Input
 

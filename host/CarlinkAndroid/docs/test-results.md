@@ -46,12 +46,29 @@ Wired Android Auto: not tested.
 
 Changing the display mode between `SYSTEM_UI_VISIBLE` and `FULLSCREEN_IMMERSIVE` rebuilds the session. Recovery took about 30 s in both environments; about 22 s of that is the phone re-linking.
 
+## Verification of working-tree changes (environment B)
+
+Build with the link watchdog and `releaseOffMain` installed 2026-12-06; logcat of the same day. Main thread tid 5011 (= pid).
+
+| Test | Phone | Result | Evidence |
+|---|---|---|---|
+| Manager release on display-mode rebuild (`FULLSCREEN_IMMERSIVE` -> `SYSTEM_UI_VISIBLE`) | iPhone, wireless CarPlay | Pass: release off the main thread | Before the change: CT_STOP, USB close and manager release on the main thread, 236-245 ms. After: video stop, CT_STOP and USB close on tid 5759; `[REINIT] Old CarlinkManager released (175 ms, off the main thread)` |
+| Rebuild ordering | same | Pass | `[REINIT] Begin` 02:28:19.026; surface destroyed on main 19.033; USB closed 19.200; manager released 19.203; rebuild 19.405; interface claim and `CT_HELLO_ACK` 19.485-19.489 |
+| Recovery time | same | About 30 s to `FIRST FRAME RENDERED`; app-side rebuild 0.45 s, about 22 s phone re-link | logcat |
+| USB read saturation, same session | same | 225 of 2940 reads (7.7%) | `read loop ended — 2940 reads, 17871949 B, 225 saturated` |
+| Link watchdog, live session with low traffic | Pixel 10, wireless AA | Pass: no stale event | `ping=N` rises 10 per 10 s (phone ping 1 Hz) for the whole session; media audio stopped about 4.2 min with video 0.4-1 frame/s; no `AA link stale` line |
+| Link watchdog, phone disconnect | same | Pass: last frame hidden 3 s after the last box data | Last box data about 02:38:45.97 (inferred); `AA link stale: no box data for 3000 ms — hiding the last frame` 02:38:48.973; `Active screen: Dashboard` 02:38:49.052 (+79 ms); media artist `Phone not responding...` 02:38:49.088 |
+| Hard session end after disconnect | same | Unchanged: 15 s stall | `read stall — no box data for 15s, giving up` 02:39:00.805. Before the change the last frame stayed on screen until this line |
+| `PHONE_ABSENT` log label | - | Present | `SESSION_EVENT PHONE_ABSENT (box: no wired phone, no wireless session)` |
+
+Not verified: visual confirmation of the hidden frame on the display (log only); an 84 ms Active-screen change to Projection at AA session end (seen in the log, cause not established); phone re-link after disconnect and the `AA link data resumed` transition (not exercised).
+
 ## Open items (observed, cause not established)
 
 | Item | Environment |
 |---|---|
 | Android Auto: audio focus / `MEDIA_PAUSE` at audio start unexplained | Not attributed |
-| USB read saturation: 955 of 4666 reads (20.5%) in one session; 0 of 11515 reads in an earlier session of the same log (`saturatedReads`) | B |
+| USB read saturation: 955 of 4666 reads (20.5%) in one session; 0 of 11515 reads in an earlier session of the same log; 225 of 2940 (7.7%) in a later session (`saturatedReads`) | B |
 | Audio underruns at the first CarPlay audio start | A |
 | Android Auto session ended by phone BYEBYE after 74 s | A |
 | Wired CarPlay: no session after `PHONE_PRESENT` | A |
@@ -67,4 +84,4 @@ Changing the display mode between `SYSTEM_UI_VISIBLE` and `FULLSCREEN_IMMERSIVE`
 | ktlint | Pass |
 | detekt | 17 findings, reported as pre-existing |
 
-Code changes in the working tree at the time of testing, built and unit-tested but not verified on a device in this session: Android Auto link-staleness watchdog, off-main-thread manager release (`releaseOffMain`), artist/album metadata mapping, metadata coalescing, manifest `enableOnBackInvokedCallback`, wired "phone detected" status text, diagnostics logging.
+Code changes in the working tree, built and unit-tested but not verified on a device: artist/album metadata mapping, metadata coalescing, manifest `enableOnBackInvokedCallback`, wired "phone detected" status text, diagnostics logging. Verified on environment B: Android Auto link-staleness watchdog and off-main-thread manager release (`releaseOffMain`), see the verification section above.
