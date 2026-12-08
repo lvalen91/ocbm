@@ -87,6 +87,22 @@ final class OCBMClient: @unchecked Sendable {
     /// bytes so the two cannot drift: every path that assigns one assigns the other.
     var sessionConfigStructured: VehicleConfig?
 
+    /// What the box holds: the config tail of the last SUBSCRIBE whose write succeeded.
+    struct PushedConfig: Sendable {
+        /// Exact bytes after `ctSubscribe` (`OCBM.subscribeConfig`) — the box's config file content.
+        let bytes: [UInt8]
+        /// CRC-32 of `bytes`; equals the box's RS_OPEN `cfg_crc` while that config is in force.
+        let crc: UInt32
+        /// The `VehicleConfig` `bytes` was rendered from.
+        let structured: VehicleConfig?
+    }
+    private let pushedBox = Mutex<PushedConfig?>(nil)
+    /// Nil until a SUBSCRIBE lands on the current link, and again after disconnect. Thread-safe.
+    /// `sessionConfig` can be newer than this while a Save is held back (`repushConfig`).
+    var pushedConfig: PushedConfig? { pushedBox.withLock { $0 } }
+    /// A Save arrived while a CarPlay mode owned the box and has not been sent. Confined to `queue`.
+    private var configHeldBack = false
+
     /// Raw CH_METADATA payload chunks (box-forwarded inbound /command plists) — the Metadata window's
     /// feed. Invoked on the transport read queue; the consumer (MetadataStore) is thread-safe.
     var onMetadata: (([UInt8]) -> Void)?
@@ -272,10 +288,12 @@ final class OCBMClient: @unchecked Sendable {
         // statement about the box now on the pipe. Before `transport.start()`, so it cannot race the
         // read loop's own write of this value.
         boxBundleBox.withLock { $0 = nil }
+        pushedBox.withLock { $0 = nil }
         micUplink.withLock { $0.connected = true }
         transport.start()
         queue.async { [weak self] in
             guard let self else { return }
+            self.configHeldBack = false
             self.helloAcked = false
             self.mfiTestSignerAvailable = false
             self.hostMicEldAvailable = false
@@ -323,6 +341,7 @@ final class OCBMClient: @unchecked Sendable {
             self.stopHeartbeat()
             self.connectGeneration &+= 1 // cancels any in-flight helloLoop chain
             self.helloAcked = false
+            self.configHeldBack = false
         }
         // Send STOP best-effort, but NEVER freeze the (main-thread) caller waiting for it. On a healthy
         // pipe WritePipeTO returns in ~1 ms, so the semaphore is signalled and we proceed immediately
@@ -334,6 +353,9 @@ final class OCBMClient: @unchecked Sendable {
         let sent = DispatchSemaphore(value: 0)
         let stopSent = Mutex<Bool?>(nil) // nil = wasn't subscribed (no STOP owed)
         queue.async { [weak self] in
+            self?.releaseTouchesOnQueue(reason: "disconnect")
+            self?.keyframeGate.cancelPending()
+            self?.altKeyframeGate.cancelPending()
             if let self, self.subscribed {
                 self.subscribed = false
                 // Best-effort — the box also resets CH_LOG to disabled on its own STOP/host-gone path,
@@ -358,6 +380,7 @@ final class OCBMClient: @unchecked Sendable {
             log.warning("STOP abandoned after 300ms — write still in flight; transport.stop() aborts it")
         }
         transport.stop()
+        pushedBox.withLock { $0 = nil }
     }
 
     /// Per-process, non-zero instance nonce sent in HELLO bytes 2..6 — mirrors `ocbm-host`'s
@@ -389,25 +412,38 @@ final class OCBMClient: @unchecked Sendable {
     /// `/tmp/host_present` for 2 s (`rearm_presence_silently`) so the shell supervisor sees a
     /// GONE→PRESENT edge and re-spawns airplayd — harmless when idle or on AA (aa-bridge confirms
     /// host absence over 5 s and rides it out), but on a live CarPlay session that is a session
-    /// restart. A settings Save must not bounce the screen someone is driving by; those changes keep
-    /// the old behaviour and apply on the next connection.
+    /// restart. A settings Save must not bounce the screen someone is driving by; the change is held
+    /// back and sent by `flushHeldBackConfig` when the box announces a non-CarPlay mode. Until then
+    /// `pushedConfig` stays the config the box holds.
     /// Runs on `queue` (where every other `subscribe()` caller already runs) and never blocks the
     /// caller: this is invoked from the main thread on a Settings Save, and a `queue.sync` here would
     /// freeze the UI behind an in-flight USB write.
     func repushConfig(_ data: Data, structured: VehicleConfig? = nil) {
-        let mode = projMode
         queue.async { [weak self] in
             guard let self else { return }
             self.sessionConfig = data
             self.sessionConfigStructured = structured
             guard self.subscribed else { return }  // not connected — applies at the next connect
+            // Read here, not on the caller: `handleCtrl` stores the mode before it enqueues
+            // `flushHeldBackConfig`, so a hold decided on this value is always followed by a flush.
+            let mode = self.projMode
             if mode == OCBM.pmWiredCp || mode == OCBM.pmWirelessCp {
-                self.log.info("config change held back — \(OCBM.projModeName(mode), privacy: .public) owns the box; applies on the next connection")
+                self.configHeldBack = true
+                self.log.info("config change held back — \(OCBM.projModeName(mode), privacy: .public) owns the box; sent when CarPlay mode ends")
                 return
             }
             self.log.info("config changed (\(data.count) B) — re-SUBSCRIBE to apply it to the live box")
             self.subscribe()
         }
+    }
+
+    /// On `queue`. Sends a held-back config once no CarPlay mode owns the box.
+    private func flushHeldBackConfig() {
+        guard configHeldBack, subscribed else { return }
+        let mode = projMode
+        guard mode != OCBM.pmWiredCp, mode != OCBM.pmWirelessCp else { return }
+        log.info("CarPlay mode ended — re-SUBSCRIBE with the held-back config (\(self.sessionConfig.count) B)")
+        subscribe()
     }
 
     private func subscribe() {
@@ -417,8 +453,10 @@ final class OCBMClient: @unchecked Sendable {
         if testSigner && !mfiTestSignerAvailable {
             clearMicGate()
             if subscribed {
+                releaseTouchesOnQueue(reason: "subscription withheld")
                 subscribed = false
                 send(channel: OCBM.chCtrl, payload: [OCBM.ctStop])
+                pushedBox.withLock { $0 = nil }
                 onSubscriptionState?(false)
             }
             if !reportedMfiTestSignerUnavailable {
@@ -429,13 +467,12 @@ final class OCBMClient: @unchecked Sendable {
             return
         }
         reportedMfiTestSignerUnavailable = false
-        var p: [UInt8] = [OCBM.ctSubscribe]
-        p.append(contentsOf: [UInt8](sessionConfig))
         let hostEld = hostMicEldAvailable && supportsHostMicEld && HostEldEncoder.userEnabled
-        // Always stated, never left out (owner rule 2026-11-30): true = this Mac encodes AAC-ELD,
-        // false = the box encodes the PCM uplink. The generated YAML never carries the key itself.
-        if p.count > 1 && p.last != 10 { p.append(10) }
-        p.append(contentsOf: "mic_host_eld: \(hostEld)\n".utf8)
+        // `mic_host_eld` is always stated: true = this Mac encodes AAC-ELD, false = the box encodes
+        // the PCM uplink. The generated YAML never carries the key itself.
+        let pushedStructured = sessionConfigStructured
+        let tail = OCBM.subscribeConfig(sessionConfig, hostEld: hostEld)
+        let p: [UInt8] = [OCBM.ctSubscribe] + tail
         // The read queue can get a gate before the USB write returns.
         let change = micUplink.withLock { state -> MicGateChange? in
             guard state.connected else { return nil }
@@ -453,6 +490,13 @@ final class OCBMClient: @unchecked Sendable {
         // When it fails we stay unsubscribed and the 1 Hz heartbeat tick re-sends SUBSCRIBE next second.
         subscribed = ok
         if !ok { clearMicGate() }
+        if ok {
+            // Before `onSubscriptionState`, so a consumer woken by it reads the new snapshot.
+            pushedBox.withLock {
+                $0 = PushedConfig(bytes: tail, crc: CRC32.compute(tail), structured: pushedStructured)
+            }
+            configHeldBack = false
+        }
         onSubscriptionState?(ok)
         if ok {
             log.info("SUBSCRIBE sent (\(p.count - 1) B config, host AAC-ELD mic: \(hostEld, privacy: .public)) — commanding box projection")
@@ -589,23 +633,65 @@ final class OCBMClient: @unchecked Sendable {
 
     // MARK: - HID input uplink (task #20)
 
-    /// Send a single-touch event to the box (→ ocbmd → airplayd → iPhone `hidSendReport`). `nx`/`ny` are
+    /// Send a touch event to the box (→ ocbmd → carplayd → iPhone `hidSendReport`). `nx`/`ny` are
     /// normalized 0..1 (letterbox-corrected by `CarPlayView`); the box scales them to the advertised
-    /// resolution, so the host never needs to know it. Confined to `queue` for `seq` safety, and only
-    /// sent while subscribed (no session ⇒ the box has no event channel and would drop it anyway).
+    /// resolution. `finger` is the contact id (0 or 1). Events pass through `TouchSequencer` on
+    /// `queue`: MOVEs are coalesced to one per finger per 8 ms, and ill-formed events are discarded.
     func sendTouch(phase: UInt8, nx: Float32, ny: Float32, finger: UInt8 = 0) {
         let xi = UInt16((max(0, min(1, nx)) * 65535).rounded())
         let yi = UInt16((max(0, min(1, ny)) * 65535).rounded())
-        let payload: [UInt8] = [
-            OCBM.inputTouch, phase,
-            UInt8(xi & 0xFF), UInt8(xi >> 8),
-            UInt8(yi & 0xFF), UInt8(yi >> 8),
-            finger,
-        ]
         queue.async { [weak self] in
             guard let self else { return }
-            guard self.subscribed else { self.noteInputDrop("touch"); return }
-            self.send(channel: OCBM.chInput, payload: payload)
+            // No session: a DOWN or MOVE has nowhere to go and must not mark the finger down. An UP
+            // still goes through the sequencer, which emits it only for a finger the box was told
+            // is down.
+            if !self.subscribed && phase != OCBM.touchUp { self.noteInputDrop("touch"); return }
+            let now = DispatchTime.now().uptimeNanoseconds
+            self.writeTouch(self.touchSequencer.submit(phase: phase, x: xi, y: yi, finger: finger, nowNs: now))
+            self.armTouchFlush()
+        }
+    }
+
+    /// Lift every finger the box was told is down. Called when the surface that owns the touches
+    /// goes away (phone session end, window close, system sleep); `disconnect()`, a withheld
+    /// subscription and SEV_HOST_GONE do the same internally. Any thread.
+    func releaseAllTouches(reason: String) {
+        queue.async { [weak self] in self?.releaseTouchesOnQueue(reason: reason) }
+    }
+
+    /// Confined to `queue`.
+    private var touchSequencer = TouchSequencer()
+    private var touchFlushArmed = false
+
+    /// On `queue`. Sent regardless of `subscribed`: the box may still hold the contact, and an UP
+    /// for a contact it does not track is discarded there.
+    private func releaseTouchesOnQueue(reason: String) {
+        let ups = touchSequencer.releaseAll()
+        guard !ups.isEmpty else { return }
+        log.info("touch: synthesised UP for \(ups.count, privacy: .public) active finger(s) — \(reason, privacy: .public)")
+        writeTouch(ups)
+    }
+
+    /// On `queue`. Write touch events in order. A failed UP write is retried once: a lost UP leaves
+    /// the contact down on the phone until the next DOWN/UP pair.
+    private func writeTouch(_ events: [TouchSequencer.Event]) {
+        for e in events {
+            if send(channel: OCBM.chInput, payload: e.payload) { continue }
+            guard e.phase == OCBM.touchUp else { continue }
+            let ok = send(channel: OCBM.chInput, payload: e.payload)
+            log.error("touch UP finger=\(e.finger, privacy: .public) write failed — retry \(ok ? "delivered" : "FAILED", privacy: .public)")
+        }
+    }
+
+    /// On `queue`. One timer at a time; it re-arms itself while MOVEs are still held back.
+    private func armTouchFlush() {
+        guard !touchFlushArmed, let due = touchSequencer.nextDeadlineNs else { return }
+        touchFlushArmed = true
+        queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: due)) { [weak self] in
+            guard let self else { return }
+            self.touchFlushArmed = false
+            self.writeTouch(self.touchSequencer.flushDue(nowNs: DispatchTime.now().uptimeNanoseconds))
+            self.armTouchFlush()
         }
     }
 
@@ -639,6 +725,28 @@ final class OCBMClient: @unchecked Sendable {
             self.log.info("command 0x\(String(cmd, radix: 16), privacy: .public)")
             let ok = self.send(channel: OCBM.chInput, payload: [OCBM.inputCommand, cmd])
             Self.deliver(completion, ok ? .sent : .writeFailed)
+        }
+    }
+
+    /// Send one host-authored iAP2 accessory message on CH_IAP_TX: `[msg id u16 BE][TLV body]`
+    /// (`ocbm-proto` `iap_tx_encode`; docs/carplay/05_METADATA_AND_CONTROLS.md §5.9). Dropped unless
+    /// subscribed. `completion(written)` runs on the control queue: true when the bulk write
+    /// succeeded. The box's own verdict arrives later as a CH_METADATA `iapTxResult` record.
+    func sendIap(id: UInt16, body: [UInt8], completion: (@Sendable (Bool) -> Void)? = nil) {
+        queue.async { [weak self] in
+            guard let self else { completion?(false); return }
+            guard self.subscribed else {
+                self.noteInputDrop("iap tx 0x\(String(id, radix: 16))")
+                completion?(false)
+                return
+            }
+            guard body.count <= OCBM.maxPayload - 2 else {
+                self.log.error("iap tx 0x\(String(id, radix: 16), privacy: .public) REFUSED: body \(body.count, privacy: .public) B")
+                completion?(false)
+                return
+            }
+            let ok = self.send(channel: OCBM.chIapTx, payload: [UInt8(id >> 8), UInt8(id & 0xFF)] + body)
+            completion?(ok)
         }
     }
 
@@ -766,34 +874,56 @@ final class OCBMClient: @unchecked Sendable {
         }
     }
 
-    /// Video-loss recovery (task #33): ask the box to request an iOS keyframe after the host detects a
-    /// frame gap. Throttled to ≤1/500 ms so a burst of gaps can't spam ForceKeyFrame (a single IDR
-    /// repaints the whole screen anyway). Confined to `queue`; no-op when not subscribed.
-    private var lastKeyframeReqNs: UInt64 = 0
+    /// Video-loss recovery: ask the box to request an iOS keyframe on the main lane. At most one
+    /// request per 500 ms reaches the wire; a request inside the window is deferred to its end, and
+    /// a failed write is retried (`KeyframeRequestGate`). While unsubscribed the request is dropped:
+    /// `subscribe()` requests a keyframe on both lanes when the SUBSCRIBE lands.
     func requestKeyframe() {
-        queue.async { [weak self] in
-            guard let self else { return }
-            guard self.subscribed else { self.noteInputDrop("keyframe"); return }
-            let now = DispatchTime.now().uptimeNanoseconds
-            if now &- self.lastKeyframeReqNs < 500_000_000 { return }
-            self.lastKeyframeReqNs = now
-            self.send(channel: OCBM.chInput, payload: [OCBM.inputKeyframe])
+        queue.async { [weak self] in self?.keyframeRequested(alt: false) }
+    }
+
+    /// Same for the ALT/cluster lane (`VideoStream.Alt1`), with its own gate: a bare `inputKeyframe`
+    /// only re-IDRs the main console box-side.
+    func requestAltKeyframe() {
+        queue.async { [weak self] in self?.keyframeRequested(alt: true) }
+    }
+
+    /// Confined to `queue`.
+    private var keyframeGate = KeyframeRequestGate()
+    private var altKeyframeGate = KeyframeRequestGate()
+
+    private func withKeyframeGate<T>(alt: Bool, _ body: (inout KeyframeRequestGate) -> T) -> T {
+        alt ? body(&altKeyframeGate) : body(&keyframeGate)
+    }
+
+    private func keyframeRequested(alt: Bool) {
+        guard subscribed else { noteInputDrop(alt ? "keyframe-alt" : "keyframe"); return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        switch withKeyframeGate(alt: alt, { $0.request(nowNs: now) }) {
+        case .sendNow: writeKeyframeRequest(alt: alt)
+        case .deferred(let at): armKeyframeTimer(alt: alt, atNs: at)
+        case .alreadyPending: break
         }
     }
 
-    /// Same as `requestKeyframe`, but for the ALT/cluster (nav) lane. The bare `inputKeyframe` only
-    /// re-IDRs the main console box-side (VideoStream.Main); the cluster (VideoStream.Alt1) needs its
-    /// own stream addressed or it stays frozen after a nav view switch. Its OWN throttle, so a main
-    /// gap and an alt gap firing in the same 500 ms window don't suppress each other.
-    private var lastAltKeyframeReqNs: UInt64 = 0
-    func requestAltKeyframe() {
-        queue.async { [weak self] in
+    private func writeKeyframeRequest(alt: Bool) {
+        let ok = send(channel: OCBM.chInput, payload: [alt ? OCBM.inputKeyframeAlt : OCBM.inputKeyframe])
+        let now = DispatchTime.now().uptimeNanoseconds
+        if let retryAt = withKeyframeGate(alt: alt, { $0.sent(ok: ok, nowNs: now) }) {
+            armKeyframeTimer(alt: alt, atNs: retryAt)
+        }
+    }
+
+    private func armKeyframeTimer(alt: Bool, atNs: UInt64) {
+        queue.asyncAfter(deadline: DispatchTime(uptimeNanoseconds: atNs)) { [weak self] in
             guard let self else { return }
-            guard self.subscribed else { self.noteInputDrop("keyframe-alt"); return }
-            let now = DispatchTime.now().uptimeNanoseconds
-            if now &- self.lastAltKeyframeReqNs < 500_000_000 { return }
-            self.lastAltKeyframeReqNs = now
-            self.send(channel: OCBM.chInput, payload: [OCBM.inputKeyframeAlt])
+            guard self.subscribed else {
+                self.withKeyframeGate(alt: alt) { $0.cancelPending() }
+                return
+            }
+            if self.withKeyframeGate(alt: alt, { $0.due(nowNs: DispatchTime.now().uptimeNanoseconds) }) {
+                self.writeKeyframeRequest(alt: alt)
+            }
         }
     }
 
@@ -1237,6 +1367,9 @@ final class OCBMClient: @unchecked Sendable {
             projMode = mode
             projModeSeq &+= 1
             onProjectionMode?(mode, projModeSeq)
+            if mode != OCBM.pmWiredCp && mode != OCBM.pmWirelessCp {
+                queue.async { [weak self] in self?.flushHeldBackConfig() }
+            }
         case OCBM.ctBtPhase where payload.count >= 2:
             // [ctBtPhase][BTP_*] — Bluetooth/iAP2 handshake progress; advisory (never gate on
             // ordering — docs/ocbm/00_PROTOCOL.md).
@@ -1268,6 +1401,7 @@ final class OCBMClient: @unchecked Sendable {
                 let phone = payload[1] == OCBM.sevPhonePresent
                 log.info("box session event: phone \(phone ? "PRESENT" : "ABSENT", privacy: .public)")
                 delegate?.ocbmPhonePresence(present: phone)
+                if !phone { releaseAllTouches(reason: "phone absent") }
             case OCBM.sevHostPresent, OCBM.sevHostGone:
                 let present = payload[1] == OCBM.sevHostPresent
                 log.info("box session event: \(present ? "PRESENT" : "GONE", privacy: .public)")
@@ -1286,6 +1420,7 @@ final class OCBMClient: @unchecked Sendable {
                         // the UI BEFORE re-subscribing — during the re-project window controls would be
                         // silently swallowed, and the UI must report that truthfully. The heartbeat tick
                         // also re-sends SUBSCRIBE while unsubscribed, so this is belt-and-braces.
+                        self.releaseTouchesOnQueue(reason: "host GONE")
                         self.subscribed = false
                         self.onSubscriptionState?(false)
                         guard self.helloAcked else { return }

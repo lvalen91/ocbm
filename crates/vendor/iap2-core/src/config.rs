@@ -55,6 +55,25 @@ pub struct IapConfigSection {
     /// capabilities and DOES arm it.
     #[serde(rename = "vehicleStatus", default)]
     pub vehicle_status: Option<VehicleStatusConfig>,
+    /// `iapConfig.location:` — Identify param 22 `LocationInformationComponent` capability flags.
+    /// Absent = param 22 is not declared.
+    #[serde(default)]
+    pub location: Option<LocationConfig>,
+}
+
+/// `iapConfig.location:` — which NMEA sentence types the accessory declares it can generate.
+///
+/// ```yaml
+/// iapConfig:
+///   location:
+///     sentences: [gga, rmc]
+/// ```
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct LocationConfig {
+    /// Apple's param-22 field names, lowerCamelCased, or the NMEA sentence names Apple's notes give
+    /// for subs 17/18/20 (`gga`/`gpgga`, `rmc`/`gprmc`, `pascd`). See [`location_cap_id`].
+    #[serde(default)]
+    pub sentences: Vec<String>,
 }
 
 /// `iapConfig.vehicleInfo:` — Identify param 20 `VehicleInformationComponent` content.
@@ -114,6 +133,10 @@ pub struct MetadataConfig {
     pub tier: Option<String>,
     #[serde(default)]
     pub skip: Vec<String>,
+    /// Opt-in feature rows to declare in addition to the tier (`location`, `vehicle_status`).
+    /// Unknown names are refused with a log line (`features::resolve_add`). Absent = none.
+    #[serde(default)]
+    pub add: Vec<String>,
 }
 
 /// The RESOLVED vehicle identity the Identify builder consumes: YAML names already mapped to Apple's
@@ -135,6 +158,9 @@ pub struct VehicleIdentity {
     pub color_hex: Option<String>,
     /// Param 21 capability sub-ids. `None` = do not emit param 21 at all (the historical default).
     pub status_caps: Option<Vec<u16>>,
+    /// Param 22 capability sub-ids (ascending, deduped, non-empty). `None` = no
+    /// `iapConfig.location` resolved; param 22 is then never emitted.
+    pub location_caps: Option<Vec<u16>>,
 }
 
 impl Default for VehicleIdentity {
@@ -152,6 +178,19 @@ impl VehicleIdentity {
             connectors: Vec::new(),
             color_hex: None,
             status_caps: None,
+            location_caps: None,
+        }
+    }
+
+    /// Does this identity carry the content of Identify component `param` (21 or 22)? Other ids:
+    /// `false`.
+    pub fn has_component(&self, param: u16) -> bool {
+        match param {
+            crate::spec::ident::VEHICLE_STATUS_COMPONENT => self.status_caps.is_some(),
+            crate::spec::ident::LOCATION_INFORMATION_COMPONENT => {
+                self.location_caps.as_ref().is_some_and(|c| !c.is_empty())
+            }
+            _ => false,
         }
     }
 
@@ -274,6 +313,26 @@ fn status_cap_id(name: &str) -> Option<u16> {
         "passengerseatstatus" => sub::PASSENGER_SEAT_STATUS,
         "electricchargeinfo" => sub::ELECTRIC_CHARGE_INFO,
         "maxrangeinfo" => sub::MAX_RANGE_INFO,
+        _ => return None,
+    })
+}
+
+/// `location.sentences[]` name -> param-22 presence-flag sub id. Sub ids and field names from
+/// `tools/i2mspec_dump.py --message 0x1D01 --text` (param 22); the `gga`/`rmc`/`pascd` aliases are
+/// the sentence names in that dump's notes for subs 17, 18 and 20. No alias exists for 19, 21, 22,
+/// 23: the dump names no sentence for them.
+fn location_cap_id(name: &str) -> Option<u16> {
+    use crate::message::location_info as sub;
+    Some(match name.trim().to_ascii_lowercase().as_str() {
+        "globalpositioningsystemfixdata" | "gga" | "gpgga" => sub::GLOBAL_POSITIONING_SYSTEM_FIX_DATA,
+        "recommendedminimumspecificgpstransitdata" | "rmc" | "gprmc" => {
+            sub::RECOMMENDED_MINIMUM_SPECIFIC_GPS_TRANSIT_DATA
+        }
+        "gpssatellitesinview" => sub::GPS_SATELLITES_IN_VIEW,
+        "vehiclespeeddata" | "pascd" => sub::VEHICLE_SPEED_DATA,
+        "vehiclegyrodata" => sub::VEHICLE_GYRO_DATA,
+        "vehicleaccelerometerdata" => sub::VEHICLE_ACCELEROMETER_DATA,
+        "vehicleheadingdata" => sub::VEHICLE_HEADING_DATA,
         _ => return None,
     })
 }
@@ -412,6 +471,24 @@ impl Iap2Config {
             // hide a config mistake.
             id.status_caps = Some(caps);
         }
+        if let Some(loc) = self.iap_config.location.as_ref() {
+            let mut caps: Vec<u16> = Vec::new();
+            for n in &loc.sentences {
+                match location_cap_id(n) {
+                    Some(v) if caps.contains(&v) => {
+                        eprintln!("[iap2-config] duplicate location sentence {n:?} — dropped")
+                    }
+                    Some(v) => caps.push(v),
+                    None => eprintln!("[iap2-config] unknown location sentence {n:?} — refused"),
+                }
+            }
+            caps.sort_unstable();
+            if caps.is_empty() {
+                eprintln!("[iap2-config] iapConfig.location resolved no sentence — param 22 not declared");
+            } else {
+                id.location_caps = Some(caps);
+            }
+        }
         id
     }
 
@@ -479,10 +556,20 @@ impl Iap2Config {
     /// change a declaration out from under a live link.
     pub fn arm_metadata_policy(&self) -> bool {
         match self.metadata.tier.as_deref() {
-            Some(t) if !t.trim().is_empty() => {
-                crate::features::arm_pushed_policy(t, &self.metadata.skip)
+            Some(t) if !t.trim().is_empty() => crate::features::arm_pushed_policy_with_add(
+                t,
+                &self.metadata.skip,
+                &self.metadata.add,
+            ),
+            _ => {
+                if !self.metadata.add.is_empty() {
+                    eprintln!(
+                        "[iap2-config] metadata.add {:?} REFUSED — no metadata.tier in the pushed config",
+                        self.metadata.add
+                    );
+                }
+                false
             }
-            _ => false,
         }
     }
 }
@@ -955,5 +1042,63 @@ iapConfig:
     fn blank_tier_arms_nothing() {
         let c: Iap2Config = serde_yaml::from_slice(b"metadata:\n  tier: \"   \"\n").unwrap();
         assert!(!c.arm_metadata_policy());
+    }
+
+    /// `metadata.add` is parsed beside tier/skip; absent = empty.
+    #[test]
+    fn parses_metadata_add() {
+        let c: Iap2Config = serde_yaml::from_slice(
+            b"metadata:\n  tier: proven\n  skip: []\n  add: [location, vehicle_status, bogus]\n",
+        )
+        .unwrap();
+        assert_eq!(c.metadata.add, vec!["location", "vehicle_status", "bogus"]);
+        // Unknown names are refused at resolution.
+        assert_eq!(
+            crate::features::resolve_add(&c.metadata.add),
+            vec!["location".to_string(), "vehicle_status".to_string()]
+        );
+        let none: Iap2Config = serde_yaml::from_slice(APP_EMITTED.as_bytes()).unwrap();
+        assert!(none.metadata.add.is_empty());
+        // `add` without a tier arms nothing.
+        let no_tier: Iap2Config = serde_yaml::from_slice(b"metadata:\n  add: [location]\n").unwrap();
+        assert!(!no_tier.arm_metadata_policy());
+    }
+
+    /// `iapConfig.location.sentences` -> param-22 sub ids (ascending, deduped); unknown refused;
+    /// nothing resolved = no component; absent block = baseline.
+    #[test]
+    fn location_sentences_resolve_to_param22_subs() {
+        use crate::message::location_info as sub;
+        let c: Iap2Config = serde_yaml::from_slice(
+            b"iapConfig:\n  location:\n    sentences: [rmc, GGA, gprmc, vehicleSpeedData, nope]\n",
+        )
+        .unwrap();
+        let id = c.vehicle_identity();
+        assert_eq!(
+            id.location_caps,
+            Some(vec![
+                sub::GLOBAL_POSITIONING_SYSTEM_FIX_DATA,
+                sub::RECOMMENDED_MINIMUM_SPECIFIC_GPS_TRANSIT_DATA,
+                sub::VEHICLE_SPEED_DATA
+            ])
+        );
+        assert!(id.has_component(crate::spec::ident::LOCATION_INFORMATION_COMPONENT));
+        assert!(!id.has_component(crate::spec::ident::VEHICLE_STATUS_COMPONENT));
+        let empty: Iap2Config =
+            serde_yaml::from_slice(b"iapConfig:\n  location:\n    sentences: [nope]\n").unwrap();
+        assert_eq!(empty.vehicle_identity().location_caps, None);
+        assert!(empty.vehicle_identity().is_baseline());
+        assert_eq!(Iap2Config::default().vehicle_identity().location_caps, None);
+        for (name, want) in [
+            ("globalPositioningSystemFixData", 17u16),
+            ("recommendedMinimumSpecificGPSTransitData", 18),
+            ("gpsSatellitesInView", 19),
+            ("pascd", 20),
+            ("vehicleGyroData", 21),
+            ("vehicleAccelerometerData", 22),
+            ("vehicleHeadingData", 23),
+        ] {
+            assert_eq!(location_cap_id(name), Some(want), "{name}");
+        }
     }
 }

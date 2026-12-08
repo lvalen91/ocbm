@@ -68,6 +68,16 @@ pub struct DeviceConfig {
     /// Carried here POSITIVE-ONLY (`ViewArea2::is_positive`); containment against the panel is
     /// checked — and refused loudly — in [`view_area_2`], the same gate the lever goes through.
     pub main_view_area_2: Option<ViewArea2>,
+    /// `viewAreaStatusBarEdge` for the main display's first view area (0 Auto / 1 Bottom / 2 Driver),
+    /// from the pushed `viewAreas[0].statusBarEdge`. Type-110 only; never emitted on the alt display.
+    pub main_status_bar_edge: i64,
+    /// The same for the second main view area (`viewAreas[1].statusBarEdge`).
+    pub main_status_bar_edge_2: i64,
+    /// `(widthPhysical, heightPhysical)` in mm for the main display, from the pushed
+    /// `mainDisplayPanel.physicalDimensions`. `(0, 0)` = unknown.
+    pub main_physical_mm: (i64, i64),
+    /// The same for the alt display (`altDisplayPanels[0].physicalDimensions`).
+    pub alt_physical_mm: (i64, i64),
     /// Alt/cluster-stream safe area + draw-outside flag (same semantics, applied to the type-111 display).
     pub alt_safe_area: Option<(i64, i64, i64, i64)>,
     pub alt_draw_outside_safe: bool,
@@ -150,6 +160,10 @@ impl Default for DeviceConfig {
             main_safe_area: None,
             main_draw_outside_safe: false,
             main_view_area_2: None,
+            main_status_bar_edge: 0,
+            main_status_bar_edge_2: 0,
+            main_physical_mm: (0, 0),
+            alt_physical_mm: (0, 0),
             alt_safe_area: None,
             alt_draw_outside_safe: false,
             alt_max_fps: 0, // 0 = inherit max_fps
@@ -684,7 +698,11 @@ fn view_areas(
     draw_outside: bool,
     is_main: bool,
     second: Option<ViewArea2>,
+    status_bar_edges: (i64, i64),
 ) -> Value {
+    // `viewAreaStatusBarEdge` ordinals are 0..=2; anything else in a directly constructed
+    // `DeviceConfig` is emitted as 0.
+    let edge = |n: i64| if (0..=2).contains(&n) { n } else { 0 };
     // cornerMasks (Phase 1 experiment) is a DISPLAY-level flag (set on the `disp` dict, not here — iOS's
     // validator reads it only from displays[], never from a viewArea entry). Its ONE viewArea consequence:
     // the display that declares cornerMasks must NOT carry a `safeArea` in its viewArea, or the validator
@@ -716,7 +734,10 @@ fn view_areas(
         // type-110 only — see the type-gating note above. `viewAreaStatusBarEdge: 0` = Auto
         // (`StatusBarEdge` ordinals: Auto=0, Bottom=1, Driver=2).
         area.insert("viewAreaTransitionControl".into(), Value::Boolean(false));
-        area.insert("viewAreaStatusBarEdge".into(), Value::Integer(0.into()));
+        area.insert(
+            "viewAreaStatusBarEdge".into(),
+            Value::Integer(edge(status_bar_edges.0).into()),
+        );
         // docs/carplay/04_CAPABILITIES_AND_CONFIG.md #25: was hardcoded `false` while the app carried an `enablesFocusTransfer` toggle.
         // The lever defaults `false`, so this is byte-identical unless the owner opts in — and opting
         // in is a NEW advertisement, unvalidated on hardware, not a byte-neutral plumbing change.
@@ -761,7 +782,10 @@ fn view_areas(
             a2.insert("widthPixels".into(), Value::Integer(w2.into()));
             a2.insert("heightPixels".into(), Value::Integer(h2.into()));
             a2.insert("viewAreaTransitionControl".into(), Value::Boolean(true));
-            a2.insert("viewAreaStatusBarEdge".into(), Value::Integer(0.into()));
+            a2.insert(
+                "viewAreaStatusBarEdge".into(),
+                Value::Integer(edge(status_bar_edges.1).into()),
+            );
             a2.insert(
                 "viewAreaSupportsFocusTransfer".into(),
                 Value::Boolean(crate::levers::focus_transfer()),
@@ -843,9 +867,48 @@ pub fn build_info(cfg: &DeviceConfig) -> Vec<u8> {
     build_info_with_view_area_2(cfg, second)
 }
 
+/// One log line with the `viewAreaStatusBarEdge` and physical-size values the last [`build_info`]
+/// put on the wire for `cfg` (call after it: the second-area value is reported only when two main
+/// areas were declared, the alt size only when the alt display is declared).
+pub fn display_extras_log(cfg: &DeviceConfig) -> String {
+    let edge = |n: i64| if (0..=2).contains(&n) { n } else { 0 };
+    let mut line = format!(
+        "/info display extras: main viewAreaStatusBarEdge={}",
+        edge(cfg.main_status_bar_edge)
+    );
+    if declared_view_area_count() == 2 {
+        line.push_str(&format!(" area[1]={}", edge(cfg.main_status_bar_edge_2)));
+    }
+    line.push_str(&format!(
+        " main physical={}x{} mm",
+        cfg.main_physical_mm.0, cfg.main_physical_mm.1
+    ));
+    if crate::levers::altscreen() {
+        line.push_str(&format!(
+            " alt physical={}x{} mm (alt viewAreaStatusBarEdge not emitted)",
+            cfg.alt_physical_mm.0, cfg.alt_physical_mm.1
+        ));
+    }
+    line
+}
+
 /// `build_info` with the second main view area already resolved (`None` = the shipped single-area
 /// declaration). Split out so tests can drive both shapes without touching the environment.
 fn build_info_with_view_area_2(cfg: &DeviceConfig, second: Option<ViewArea2>) -> Vec<u8> {
+    let alt = crate::levers::altscreen().then(|| {
+        (crate::levers::alt_w().unwrap_or(800), crate::levers::alt_h().unwrap_or(480))
+    });
+    build_info_parts(cfg, second, alt)
+}
+
+/// [`build_info_with_view_area_2`] with the alt-display lever already read (`Some((w, h))` = declare
+/// the type-111 display at that size), so tests can drive the alt shape without mutating the
+/// process-wide levers.
+fn build_info_parts(
+    cfg: &DeviceConfig,
+    second: Option<ViewArea2>,
+    alt: Option<(i64, i64)>,
+) -> Vec<u8> {
     let mut d = Dictionary::new();
 
     // audioFormats — the 8 wireless-CarPlay entries (C `_BuildAudioFormatsArray`).
@@ -954,10 +1017,10 @@ fn build_info_with_view_area_2(cfg: &DeviceConfig, second: Option<ViewArea2>) ->
         "heightPixels".into(),
         Value::Integer(cfg.display_height.into()),
     );
-    // Physical dims: the genuine wired MAIN display sent 0/0 (omitted/unknown); the prior 240×90 was
-    // invented (facet-08 CORRECTION-1). Match the genuine main = 0/0.
-    disp.insert("widthPhysical".into(), Value::Integer(0.into()));
-    disp.insert("heightPhysical".into(), Value::Integer(0.into()));
+    // Physical dims (mm): 0/0 = unknown, the genuine wired MAIN display's value and the default.
+    // Non-zero only from a pushed `mainDisplayPanel.physicalDimensions`.
+    disp.insert("widthPhysical".into(), Value::Integer(cfg.main_physical_mm.0.into()));
+    disp.insert("heightPhysical".into(), Value::Integer(cfg.main_physical_mm.1.into()));
     // `initialViewArea` / `adjacentViewAreas` are DISPLAY-level siblings of `viewAreas`. Default
     // (lever unset or refused): `0` / `[]` — the genuine box's shape, byte-pinned below. With the
     // lever: the initial index comes from `:initial`, and the adjacency is DERIVED from it, never a
@@ -991,6 +1054,7 @@ fn build_info_with_view_area_2(cfg: &DeviceConfig, second: Option<ViewArea2>) ->
             cfg.main_draw_outside_safe,
             true, // type-110 main screen
             second,
+            (cfg.main_status_bar_edge, cfg.main_status_bar_edge_2),
         ),
     );
     // cornerMasks at the DISPLAY (screen) level — `CARScreenInfo.wantsCornerMasks` is a screen-level
@@ -1008,9 +1072,7 @@ fn build_info_with_view_area_2(cfg: &DeviceConfig, second: Option<ViewArea2>) ->
     // ⚠️ Advertising a capability whose /info is incomplete risks RECORD→TEARDOWN (docs/carplay/06_AV_PIPELINE.md) — this is
     // the flag-gated, hardware-validated lever; if a session tears down with it on, unset the flag.
     let mut displays = vec![Value::Dictionary(disp)];
-    if crate::levers::altscreen() {
-        let aw: i64 = crate::levers::alt_w().unwrap_or(800);
-        let ah: i64 = crate::levers::alt_h().unwrap_or(480);
+    if let Some((aw, ah)) = alt {
         let mut alt = Dictionary::new();
         alt.insert("uuid".into(), Value::String(ALT_DISPLAY_UUID.into()));
         alt.insert("features".into(), Value::Integer(0.into()));
@@ -1020,13 +1082,13 @@ fn build_info_with_view_area_2(cfg: &DeviceConfig, second: Option<ViewArea2>) ->
         alt.insert("maxFPS".into(), Value::Integer(afps.into()));
         alt.insert("widthPixels".into(), Value::Integer(aw.into()));
         alt.insert("heightPixels".into(), Value::Integer(ah.into()));
-        alt.insert("widthPhysical".into(), Value::Integer(0.into()));
-        alt.insert("heightPhysical".into(), Value::Integer(0.into()));
+        alt.insert("widthPhysical".into(), Value::Integer(cfg.alt_physical_mm.0.into()));
+        alt.insert("heightPhysical".into(), Value::Integer(cfg.alt_physical_mm.1.into()));
         alt.insert("initialViewArea".into(), Value::Integer(0.into()));
         alt.insert("adjacentViewAreas".into(), Value::Array(Vec::new()));
         alt.insert(
             "viewAreas".into(),
-            view_areas(aw, ah, cfg.alt_safe_area, cfg.alt_draw_outside_safe, false, None),
+            view_areas(aw, ah, cfg.alt_safe_area, cfg.alt_draw_outside_safe, false, None, (0, 0)),
         );
         add_appearance_keys(&mut alt);
         alt.insert("type".into(), Value::Integer(111.into())); // Cluster / AltScreen
@@ -1371,16 +1433,15 @@ const AF_AAC_ELD_44K_STEREO: i64 = 1 << 24;
 const AF_AAC_ELD_48K_STEREO: i64 = 1 << 25;
 const AF_AAC_ELD_16K_MONO: i64 = 1 << 26;
 const AF_AAC_ELD_24K_MONO: i64 = 1 << 27;
-const AF_OPUS_16K_MONO: i64 = 1 << 28;
-const AF_OPUS_24K_MONO: i64 = 1 << 29;
-const AF_OPUS_48K_MONO: i64 = 1 << 30;
 const AF_AAC_ELD_44K_MONO: i64 = 1 << 31;
 const AF_AAC_ELD_48K_MONO: i64 = 1 << 32;
 const AF_AAC_ELD_32K_MONO: i64 = 1 << 43;
 
 /// Map a YAML audio-format NAME (the `in:`/`out:` tokens) to its `audioFormat` bitmask, or `None` if the
 /// name is unrecognized. `0` / `"none"` is a valid "omit" for `in:`. This table is the box's DOCUMENTED
-/// audio capability surface — every codec/rate/channel it can advertise. Multiple names may be OR'd in
+/// audio capability surface — every codec/rate/channel it can advertise. PCM and AAC (AAC-LC, AAC-ELD)
+/// only: Opus (bits 28-30) is not supported and never advertised; `opus_*` tokens are refused in
+/// [`crate::vehicle_config`]. Multiple names may be OR'd in
 /// YAML with `|` (see [`crate::vehicle_config`]).
 pub fn audio_format_bit(name: &str) -> Option<i64> {
     Some(match name.trim() {
@@ -1396,9 +1457,6 @@ pub fn audio_format_bit(name: &str) -> Option<i64> {
         "aac_eld_32k_mono" => AF_AAC_ELD_32K_MONO,
         "aac_eld_44k_mono" => AF_AAC_ELD_44K_MONO,
         "aac_eld_48k_mono" => AF_AAC_ELD_48K_MONO,
-        "opus_16k_mono" => AF_OPUS_16K_MONO,
-        "opus_24k_mono" => AF_OPUS_24K_MONO,
-        "opus_48k_mono" => AF_OPUS_48K_MONO,
         _ => return None,
     })
 }
@@ -1616,7 +1674,7 @@ mod tests {
     #[test]
     fn safe_area_rejects_a_rect_whose_extent_overflows() {
         let bogus = Some((i64::MAX, 0, 100, 100));
-        let v = view_areas(1920, 720, bogus, false, false, None);
+        let v = view_areas(1920, 720, bogus, false, false, None, (0, 0));
         let area = v.as_array().unwrap()[0].as_dictionary().unwrap();
         let safe = area["safeArea"].as_dictionary().unwrap();
         // Rejected → falls back to the full panel, not to a wrapped rect.
@@ -1855,5 +1913,159 @@ mod tests {
         assert_eq!(a1["widthPixels"].as_signed_integer().unwrap(), 1200);
         assert_eq!(a1["heightPixels"].as_signed_integer().unwrap(), 960);
         assert_eq!(a1["viewAreaTransitionControl"].as_boolean(), Some(true));
+    }
+
+    // ---- statusBarEdge / physicalDimensions ---------------------------------------------------
+    // The two goldens were written by the code as it stood BEFORE these keys existed, from
+    // `DeviceConfig::default()` and from `GOLDEN_YAML` (two main areas, alt display 800x480).
+
+    const GOLDEN_DEFAULT: &[u8] = include_bytes!("../tests/fixtures_info_default.bin");
+    const GOLDEN_PUSHED_ALT: &[u8] = include_bytes!("../tests/fixtures_info_pushed_alt.bin");
+
+    const GOLDEN_YAML: &str = r#"
+name: Golden
+displayPanelsConfig:
+  mainDisplayPanel:
+    displayPanelID: DisplayPanel.Main
+    pixelDimensions: { width: 2400, height: 960 }
+  altDisplayPanels:
+  - displayPanelID: DisplayPanel.Alt1
+    pixelDimensions: { width: 800, height: 480 }
+    displayProperties:
+    - showsInstruments
+videoStreamsConfig:
+  mainVideoStream:
+    maxFPS: 30
+    viewAreas:
+    - viewArea: { originX: 0, originY: 0, width: 2400, height: 960 }
+      safeArea: { originX: 100, originY: 0, width: 2200, height: 960 }
+      drawUIOutsideSafeArea: true
+    - viewArea: { originX: 800, originY: 0, width: 1600, height: 960 }
+      safeArea: { originX: 800, originY: 0, width: 1600, height: 960 }
+  altVideoStreams:
+  - pixelDimensions: { width: 800, height: 480 }
+    maxFPS: 30
+    viewAreas:
+    - viewArea: { originX: 0, originY: 0, width: 800, height: 480 }
+      safeArea: { originX: 50, originY: 0, width: 700, height: 480 }
+"#;
+
+    /// `/info` (alt display declared) from `GOLDEN_YAML` with the given lines inserted after main
+    /// `viewAreas[0]`, main `viewAreas[1]`, the main panel and the alt panel. Empty strings leave
+    /// the document byte-identical to `GOLDEN_YAML`.
+    fn pushed(edge0: &str, edge1: &str, main_mm: &str, alt_mm: &str) -> Vec<u8> {
+        let y = GOLDEN_YAML
+            .replace("      drawUIOutsideSafeArea: true\n", &format!("      drawUIOutsideSafeArea: true\n{edge0}"))
+            .replace(
+                "      safeArea: { originX: 800, originY: 0, width: 1600, height: 960 }\n",
+                &format!("      safeArea: {{ originX: 800, originY: 0, width: 1600, height: 960 }}\n{edge1}"),
+            )
+            .replace(
+                "    pixelDimensions: { width: 2400, height: 960 }\n",
+                &format!("    pixelDimensions: {{ width: 2400, height: 960 }}\n{main_mm}"),
+            )
+            .replace(
+                "    displayProperties:\n",
+                &format!("{alt_mm}    displayProperties:\n"),
+            );
+        let vc = crate::vehicle_config::VehicleConfig::from_yaml(y.as_bytes()).expect("parse");
+        let cfg = vc.apply(DeviceConfig::default());
+        let second = resolve_view_area_2(&cfg, None);
+        assert!(second.is_some());
+        build_info_parts(&cfg, second, Some((800, 480)))
+    }
+
+    fn displays(info: &[u8]) -> Vec<Dictionary> {
+        let d: Value = plist::from_bytes(info).unwrap();
+        d.as_dictionary().unwrap()["displays"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_dictionary().unwrap().clone())
+            .collect()
+    }
+
+    fn int(d: &Dictionary, k: &str) -> i64 {
+        d[k].as_signed_integer().unwrap()
+    }
+
+    #[test]
+    fn absent_keys_leave_info_byte_identical_to_the_pre_change_golden() {
+        assert_eq!(build_info_parts(&DeviceConfig::default(), None, None), GOLDEN_DEFAULT);
+        assert_eq!(pushed("", "", "", ""), GOLDEN_PUSHED_ALT);
+    }
+
+    #[test]
+    fn status_bar_edge_is_emitted_on_main_areas_and_never_on_alt() {
+        for (name, want) in [("auto", 0), ("bottom", 1), ("driver", 2), ("DRIVER", 2), ("Bottom", 1)] {
+            let info = pushed(
+                &format!("      statusBarEdge: {name}\n"),
+                "      statusBarEdge: bottom\n",
+                "",
+                "",
+            );
+            let d = displays(&info);
+            let main = d[0]["viewAreas"].as_array().unwrap();
+            assert_eq!(int(main[0].as_dictionary().unwrap(), "viewAreaStatusBarEdge"), want, "{name}");
+            assert_eq!(int(main[1].as_dictionary().unwrap(), "viewAreaStatusBarEdge"), 1);
+            assert_eq!(int(&d[1], "type"), 111);
+            for a in d[1]["viewAreas"].as_array().unwrap() {
+                assert!(!a.as_dictionary().unwrap().contains_key("viewAreaStatusBarEdge"));
+            }
+        }
+        // The builder itself never writes the key for a non-main display, whatever it is handed.
+        let v = view_areas(800, 480, None, false, false, None, (2, 2));
+        assert!(!v.as_array().unwrap()[0].as_dictionary().unwrap().contains_key("viewAreaStatusBarEdge"));
+        // An out-of-range ordinal in a directly constructed config is emitted as 0.
+        let v = view_areas(800, 480, None, false, true, None, (7, 0));
+        assert_eq!(int(v.as_array().unwrap()[0].as_dictionary().unwrap(), "viewAreaStatusBarEdge"), 0);
+    }
+
+    #[test]
+    fn refused_status_bar_edge_is_byte_identical_to_absent() {
+        for bad in ["top", "3", "[driver]", "\"\"", "{ edge: driver }"] {
+            let info = pushed(&format!("      statusBarEdge: {bad}\n"), "", "", "");
+            assert_eq!(info, GOLDEN_PUSHED_ALT, "{bad}");
+        }
+    }
+
+    #[test]
+    fn physical_dimensions_are_emitted_on_main_and_alt() {
+        let info = pushed(
+            "",
+            "",
+            "    physicalDimensions: { width: 300, height: 120 }\n",
+            "    physicalDimensions: { width: 304, height: 76 }\n",
+        );
+        let d = displays(&info);
+        assert_eq!((int(&d[0], "widthPhysical"), int(&d[0], "heightPhysical")), (300, 120));
+        assert_eq!((int(&d[1], "widthPhysical"), int(&d[1], "heightPhysical")), (304, 76));
+        // The bounds themselves are accepted.
+        let info = pushed("", "", "    physicalDimensions: { width: 1, height: 2000 }\n", "");
+        let d = displays(&info);
+        assert_eq!((int(&d[0], "widthPhysical"), int(&d[0], "heightPhysical")), (1, 2000));
+        assert_eq!((int(&d[1], "widthPhysical"), int(&d[1], "heightPhysical")), (0, 0));
+    }
+
+    #[test]
+    fn refused_physical_dimensions_are_byte_identical_to_absent() {
+        for bad in [
+            "{ width: 300 }",
+            "{ height: 120 }",
+            "{ width: 0, height: 120 }",
+            "{ width: 300, height: 0 }",
+            "{ width: -300, height: 120 }",
+            "{ width: 2001, height: 120 }",
+            "{ width: 300, height: 2001 }",
+            "{ width: 300.5, height: 120 }",
+            "{ width: wide, height: 120 }",
+            "300",
+            "[300, 120]",
+        ] {
+            let main = pushed("", "", &format!("    physicalDimensions: {bad}\n"), "");
+            assert_eq!(main, GOLDEN_PUSHED_ALT, "main {bad}");
+            let alt = pushed("", "", "", &format!("    physicalDimensions: {bad}\n"));
+            assert_eq!(alt, GOLDEN_PUSHED_ALT, "alt {bad}");
+        }
     }
 }

@@ -376,6 +376,54 @@ enum YamlEmit {
             .replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
     }
+
+    /// `statusBarEdge:` line of one main-stream `viewAreas[]` entry, or "" for `auto` and for any
+    /// value outside the box's vocabulary (`vehicle_config.rs` `parse_status_bar_edge`:
+    /// auto | bottom | driver). Leading newline, no trailing one: it is appended to an entry whose
+    /// last line (`drawUIOutsideSafeArea:`) carries no newline. Key at the entry's 6-space level.
+    static func statusBarEdgeLine(_ edge: String) -> String {
+        let e = edge.lowercased()
+        guard e == "bottom" || e == "driver" else { return "" }
+        return "\n      statusBarEdge: \(e)"
+    }
+
+    /// Bounds of one `physicalDimensions` side in mm (`vehicle_config.rs` `PHYSICAL_MM_RANGE`).
+    static let physicalMmRange = 1...2000
+
+    /// `physicalDimensions: {width, height}` block of a display panel, or "" unless BOTH sides are
+    /// inside `physicalMmRange` (the box refuses a one-sided or out-of-range value). Leading
+    /// newline, no trailing one. `indent` = column of the `physicalDimensions:` key.
+    static func physicalDimensions(widthMm: Int, heightMm: Int, indent: Int) -> String {
+        guard physicalMmRange.contains(widthMm), physicalMmRange.contains(heightMm) else { return "" }
+        let pad = String(repeating: " ", count: indent)
+        return "\n\(pad)physicalDimensions:\n\(pad)  width: \(widthMm)\n\(pad)  height: \(heightMm)"
+    }
+
+    /// NMEA sentence names the "Provide GPS to the phone" setting can declare, in emission order.
+    /// Both are accepted by the box (`iap2-core` `config.rs` `location_cap_id`: `gga` -> param-22
+    /// sub 17, `rmc` -> sub 18) and are the two the host generates (`NMEA.swift`).
+    static let locationSentenceNames = ["gga", "rmc"]
+
+    /// The sentences to declare: `selected` filtered to `locationSentenceNames` in that order, or
+    /// [] when the setting is off.
+    static func locationSentences(enabled: Bool, selected: Set<String>) -> [String] {
+        guard enabled else { return [] }
+        let want = Set(selected.map { $0.lowercased() })
+        return locationSentenceNames.filter { want.contains($0) }
+    }
+
+    /// `  location:` block of `iapConfig:` (Identify param 22), or "" when nothing is declared.
+    static func locationBlock(_ sentences: [String]) -> String {
+        guard !sentences.isEmpty else { return "" }
+        return "  location:\n    sentences: [\(sentences.joined(separator: ", "))]\n"
+    }
+
+    /// `  add: [...]` line of `metadata:` (opt-in feature rows), or "" when `rows` is empty. The box
+    /// accepts `add` only in a push that also carries `tier`; the caller emits it after the tier line.
+    static func metadataAddLine(_ rows: [String]) -> String {
+        guard !rows.isEmpty else { return "" }
+        return "  add: [\(rows.joined(separator: ", "))]\n"
+    }
 }
 
 /// The one-shot `vc.profileKeysV1` UserDefaults migration, lifted out of `SettingsWindow.swift`.

@@ -40,7 +40,7 @@ use iap2_core::{
     spec,
     state::{self, Action, State},
 };
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 // Only the local chip path retries with a backoff; without `local-mfi` nothing here sleeps.
 #[cfg(feature = "local-mfi")]
@@ -155,9 +155,79 @@ struct Session {
     /// Album-artwork File Transfer assembler for link session 2 (docs/20 §1.2). Ported from the wired
     /// `iap2d` path, which is the proven implementation.
     art: iap2_core::metadata::Artwork,
+    /// The vehicle identity this session's Identify (and its `0x1D03` retry) is built from:
+    /// [`pushed_identity`] as read when the session was created.
+    identity: iap2_core::config::VehicleIdentity,
+    /// Largest link packet the peer accepts (its SYN-ACK `MaxRcvPacketLength`); our own advertised
+    /// tunnel value until a SYN-ACK with a readable parameter block arrives.
+    peer_max_packet: usize,
 }
 
 static SESSION: Mutex<Option<Session>> = Mutex::new(None);
+
+/// `MaxPacketSize` of [`link::SYN_PARAMS_ZERO_ACK_TUNNEL`] / [`link::SYN_PARAMS_TUNNEL_RETRANSMIT`].
+const TUNNEL_MAX_PACKET: usize = 0xFFFF;
+
+/// The app-pushed vehicle identity (`iapConfig`), set by the embedder from the pushed config
+/// before a session starts. `None` = nothing pushed: the tunnel Identify uses
+/// `VehicleIdentity::baseline()`.
+static PUSHED_IDENTITY: Mutex<Option<iap2_core::config::VehicleIdentity>> = Mutex::new(None);
+
+/// Install the identity the tunnel Identify is built from (Identify params 20/21/22). Read once
+/// per tunnel session, when the session is created.
+pub fn set_pushed_identity(identity: iap2_core::config::VehicleIdentity) {
+    *crate::plock(&PUSHED_IDENTITY) = Some(identity);
+}
+
+fn pushed_identity() -> iap2_core::config::VehicleIdentity {
+    crate::plock(&PUSHED_IDENTITY).clone().unwrap_or_default()
+}
+
+/// The tunnel `0x1D01` body: the AirPlayTunnel arm built from `identity`, minus `exclude`.
+fn tunnel_ident_body(
+    bt_mac: [u8; 6],
+    identity: &iap2_core::config::VehicleIdentity,
+    exclude: &[u16],
+) -> Vec<u8> {
+    message::build_ident_info_excluding_with(
+        "CarLink",
+        message::TransportComponent::AirPlayTunnel { bt_mac },
+        false,
+        exclude,
+        identity,
+    )
+}
+
+/// The `CH_IAP_TX` gate of the current tunnel link: built from each Identify body sent, fed every
+/// device message id. Separate from [`SESSION`] because the metadata dispatcher runs both under
+/// that lock and outside it. Lock order where both are held: `SESSION`, then `TX_GATE`.
+static TX_GATE: Mutex<Option<iap2_core::iap_tx::TxGate>> = Mutex::new(None);
+
+/// Record a device-sourced message id received on the tunnel (feed Start/Stop tracking).
+pub(crate) fn note_device_message(msg_id: u16) {
+    if let Some(g) = crate::plock(&TX_GATE).as_mut() {
+        g.on_device_message(msg_id);
+    }
+}
+
+/// Frame one host-authored accessory message (`CH_IAP_TX`: `id`, TLV `body`) with the tunnel
+/// link and send it. Refused unless the tunnel is Identified and `iap_tx::TxGate::check` accepts
+/// it (id declared in this link's param 6, frame within the peer's maximum packet length, feed
+/// Start active). Returns the link frame length on success.
+pub fn send_accessory_message(id: u16, body: &[u8]) -> Result<usize, iap2_core::iap_tx::Refusal> {
+    use iap2_core::iap_tx::Refusal;
+    let mut guard = crate::plock(&SESSION);
+    let Some(sess) = guard.as_mut().filter(|s| s.state >= State::Identified) else {
+        return Err(Refusal::NoLink);
+    };
+    crate::plock(&TX_GATE).as_ref().ok_or(Refusal::NoLink)?.check(id, body.len())?;
+    let frame = sess.link.build_msg(1, id, body);
+    if crate::events::send_iap_message(&frame) {
+        Ok(frame.len())
+    } else {
+        Err(Refusal::SendFailed)
+    }
+}
 
 /// Start (or nudge) the tunnel's iAP2 link.
 ///
@@ -236,6 +306,8 @@ pub fn start() {
         syn_fallback: false,
         link_up: false,
         art: Default::default(),
+        identity: pushed_identity(),
+        peer_max_packet: TUNNEL_MAX_PACKET,
     });
 }
 
@@ -295,8 +367,90 @@ pub fn tick() {
 
 /// Reset on session teardown so a future reconnect starts fresh (called from `events::clear()`).
 pub fn reset() {
-    *crate::plock(&SESSION) = None;
-    HANDSHAKE_REBUILDS.store(0, Ordering::Relaxed); // re-arm the budget retry cap for the next session
+    reset_in(&CELLS);
+    *crate::plock(&TX_GATE) = None;
+}
+
+/// The process-wide tunnel state besides [`SESSION`]'s contents, grouped so the reset rules below
+/// are unit-testable against private instances.
+struct Cells<'a> {
+    session: &'a Mutex<Option<Session>>,
+    /// Bumped by every reset. A DataStream reader captures it when it registers its sink; a
+    /// different value at reader exit means a session-level reset already ran (teardown, or a new
+    /// session), and the reader must not touch tunnel state that is no longer its own.
+    epoch: &'a AtomicU32,
+    /// Set when the tunnel was reset because its DataStream went down mid-session: the next
+    /// DataStream registration starts a fresh handshake ([`datastream_up`]).
+    rehandshake: &'a AtomicBool,
+    rebuilds: &'a AtomicU32,
+}
+
+static EPOCH: AtomicU32 = AtomicU32::new(0);
+static REHANDSHAKE: AtomicBool = AtomicBool::new(false);
+static CELLS: Cells<'static> = Cells {
+    session: &SESSION,
+    epoch: &EPOCH,
+    rehandshake: &REHANDSHAKE,
+    rebuilds: &HANDSHAKE_REBUILDS,
+};
+
+fn reset_in(c: &Cells) {
+    let mut guard = crate::plock(c.session);
+    *guard = None;
+    c.epoch.fetch_add(1, Ordering::AcqRel);
+    c.rehandshake.store(false, Ordering::Release);
+    c.rebuilds.store(0, Ordering::Relaxed); // re-arm the budget retry cap for the next session
+}
+
+/// The current reset epoch (see [`Cells::epoch`]).
+pub fn epoch() -> u32 {
+    EPOCH.load(Ordering::Acquire)
+}
+
+/// The type-130 DataStream that carried this tunnel ended while its session is still up (peer EOF,
+/// read error, decrypt failure, stream teardown, TX failure). `registered_epoch` is [`epoch`] as
+/// read when that connection registered its sink. Discards the tunnel's iAP2 session — it cannot
+/// continue on another connection's key schedule — and arms a fresh handshake for the next
+/// DataStream registration. No-op (returns `false`) when a reset has run since registration.
+pub fn datastream_down(registered_epoch: u32) -> bool {
+    let down = datastream_down_in(&CELLS, registered_epoch);
+    if down {
+        *crate::plock(&TX_GATE) = None;
+    }
+    down
+}
+
+fn datastream_down_in(c: &Cells, registered_epoch: u32) -> bool {
+    let mut guard = crate::plock(c.session);
+    if c.epoch.load(Ordering::Acquire) != registered_epoch {
+        return false;
+    }
+    let state = guard.as_ref().map(|s| s.state);
+    *guard = None;
+    c.epoch.fetch_add(1, Ordering::AcqRel);
+    c.rebuilds.store(0, Ordering::Relaxed);
+    c.rehandshake.store(true, Ordering::Release);
+    log(&format!(
+        "DataStream down mid-session (tunnel state was {state:?}) — tunnel reset; the next DataStream registration re-handshakes"
+    ));
+    true
+}
+
+/// A type-130 DataStream sink was just registered. Starts a fresh DETECT+SYN handshake ONLY when
+/// [`datastream_down`] reset the tunnel earlier in this session; on a session's first DataStream
+/// this is a no-op and the handshake `record()` started continues untouched.
+pub fn datastream_up() {
+    if !take_rehandshake_in(&CELLS) {
+        return;
+    }
+    if crate::events::session_started() && crate::events::wireless_metadata() {
+        log("DataStream re-established after a mid-session drop — starting a fresh iAP2 handshake");
+        start();
+    }
+}
+
+fn take_rehandshake_in(c: &Cells) -> bool {
+    c.rehandshake.swap(false, Ordering::AcqRel)
 }
 
 /// Build and send ONE metadata subscribe on the established tunnel link, taking the SESSION lock for
@@ -389,6 +543,7 @@ pub fn handle_inbound(data: &[u8]) -> bool {
     if aborted {
         log("tunnel session aborted (second IdentificationRejected) — clearing; next start() rebuilds fresh");
         *guard = None;
+        *crate::plock(&TX_GATE) = None;
     }
     true
 }
@@ -516,6 +671,7 @@ fn handle_one(sess: &mut Session, data: &[u8]) -> bool {
             link::is_zero_ack(&rx.payload)
         ));
         sess.link_up = true; // docs/carplay/05_METADATA_AND_CONTROLS.md: never re-DETECT after this point
+        sess.peer_max_packet = iap2_core::iap_tx::peer_max_packet(&rx.payload, TUNNEL_MAX_PACKET);
         crate::events::send_iap_message(&sess.link.build_ack());
         return false;
     }
@@ -545,7 +701,7 @@ fn handle_one(sess: &mut Session, data: &[u8]) -> bool {
         ));
     }
     let (next, action) = state::on_message(sess.state, msg_id, &rx.payload);
-    match execute(action, &mut sess.link) {
+    match execute(action, &mut sess.link, &sess.identity, sess.peer_max_packet) {
         ExecOutcome::Commit => {
             sess.state = next;
             if next >= State::Identified {
@@ -757,7 +913,12 @@ fn mfi_retry<T>(
 /// `events::send_iap_message`. Mirrors `bt_driver.rs::execute`'s `ExecResult` shape (Commit/NoCommit/
 /// Abort) exactly, rather than collapsing it to a bool — `Abort` now actually clears the session (see
 /// `handle_inbound`), so it needs to be distinguishable from a merely-failed send.
-fn execute(action: Action, link: &mut Link) -> ExecOutcome {
+fn execute(
+    action: Action,
+    link: &mut Link,
+    identity: &iap2_core::config::VehicleIdentity,
+    peer_max_packet: usize,
+) -> ExecOutcome {
     match action {
         Action::SendCert => match mfi_cert() {
             Some(cert) => {
@@ -794,13 +955,8 @@ fn execute(action: Action, link: &mut Link) -> ExecOutcome {
             None => ExecOutcome::NoCommit,
         },
         Action::SendIdentify => {
-            let ib = message::build_ident_info(
-                "CarLink",
-                message::TransportComponent::AirPlayTunnel {
-                    bt_mac: accessory_bt_mac(),
-                },
-                false,
-            );
+            let ib = tunnel_ident_body(accessory_bt_mac(), identity, &[]);
+            *crate::plock(&TX_GATE) = Some(iap2_core::iap_tx::TxGate::new(&ib, peer_max_packet));
             let sent = crate::events::send_iap_message(&link.build_msg(
                 1,
                 spec::MSG_IDENTIFICATION_INFORMATION,
@@ -817,14 +973,8 @@ fn execute(action: Action, link: &mut Link) -> ExecOutcome {
             }
         }
         Action::RetryIdentify(excluded) => {
-            let ib = message::build_ident_info_excluding(
-                "CarLink",
-                message::TransportComponent::AirPlayTunnel {
-                    bt_mac: accessory_bt_mac(),
-                },
-                false,
-                &excluded,
-            );
+            let ib = tunnel_ident_body(accessory_bt_mac(), identity, &excluded);
+            *crate::plock(&TX_GATE) = Some(iap2_core::iap_tx::TxGate::new(&ib, peer_max_packet));
             let sent = crate::events::send_iap_message(&link.build_msg(
                 1,
                 spec::MSG_IDENTIFICATION_INFORMATION,
@@ -958,5 +1108,121 @@ mod remote_signer_tests {
         assert!(mfi_sign(&digest).is_none());
         assert_eq!(certs.load(Ordering::Relaxed), 2, "still remote -- no local fallback on error");
         assert_eq!(signs.load(Ordering::Relaxed), 2);
+    }
+}
+
+#[cfg(test)]
+mod datastream_reset_tests {
+    use super::*;
+
+    fn identified() -> Option<Session> {
+        let mut link = Link::new();
+        let syn = link.build_syn(&link::SYN_PARAMS_ZERO_ACK_TUNNEL);
+        Some(Session {
+            link,
+            state: State::Identified,
+            syn,
+            started: Instant::now(),
+            syn_fallback: false,
+            link_up: true,
+            art: Default::default(),
+            identity: Default::default(),
+            peer_max_packet: TUNNEL_MAX_PACKET,
+        })
+    }
+
+    /// Private cells: the process-wide ones are reset by every session test running in parallel.
+    macro_rules! cells {
+        ($c:ident) => {
+            let session = Mutex::new(identified());
+            let (epoch, rehandshake, rebuilds) =
+                (AtomicU32::new(5), AtomicBool::new(false), AtomicU32::new(2));
+            let $c = Cells {
+                session: &session,
+                epoch: &epoch,
+                rehandshake: &rehandshake,
+                rebuilds: &rebuilds,
+            };
+        };
+    }
+
+    #[test]
+    fn datastream_down_resets_an_identified_tunnel_and_arms_one_rehandshake() {
+        cells!(c);
+        assert!(datastream_down_in(&c, 5));
+        assert!(c.session.lock().unwrap().is_none(), "Identified state must not survive the stream");
+        assert_eq!(c.rebuilds.load(Ordering::Relaxed), 0);
+        assert_eq!(c.epoch.load(Ordering::Acquire), 6);
+        // Exactly one re-handshake is armed for the next registration.
+        assert!(take_rehandshake_in(&c));
+        assert!(!take_rehandshake_in(&c));
+    }
+
+    #[test]
+    fn datastream_down_after_a_session_reset_touches_nothing() {
+        cells!(c);
+        reset_in(&c); // teardown / next session's RECORD: epoch 5 -> 6
+        *c.session.lock().unwrap() = identified(); // the NEXT session's tunnel
+        assert!(!datastream_down_in(&c, 5), "a stale reader must not reset the next session's tunnel");
+        assert!(c.session.lock().unwrap().is_some());
+        assert!(!take_rehandshake_in(&c));
+    }
+
+    #[test]
+    fn session_reset_disarms_a_pending_rehandshake() {
+        cells!(c);
+        assert!(datastream_down_in(&c, 5));
+        reset_in(&c);
+        assert!(!take_rehandshake_in(&c), "a new session starts its handshake at RECORD only");
+    }
+}
+
+#[cfg(test)]
+mod pushed_identity_tests {
+    use super::*;
+    use iap2_core::config::{Iap2Config, VehicleIdentity};
+
+    const MAC: [u8; 6] = [0x11, 0x22, 0x33, 0x44, 0x55, 0x66];
+
+    /// With no pushed `iapConfig` (the default config) the tunnel Identify is byte-identical to the
+    /// baseline-identity builder it used before, including the `0x1D03` retry form.
+    #[test]
+    fn default_config_tunnel_identify_is_byte_identical_to_the_baseline() {
+        let transport = message::TransportComponent::AirPlayTunnel { bt_mac: MAC };
+        let before = message::build_ident_info("CarLink", transport, false);
+        assert_eq!(tunnel_ident_body(MAC, &VehicleIdentity::default(), &[]), before);
+        assert_eq!(tunnel_ident_body(MAC, &Iap2Config::default().vehicle_identity(), &[]), before);
+        // A pushed config with a metadata section and no iapConfig resolves to the same identity.
+        let cfg = Iap2Config::from_slice(b"metadata:\n  tier: proven\n  skip: []\n");
+        assert_eq!(tunnel_ident_body(MAC, &cfg.vehicle_identity(), &[]), before);
+        assert_eq!(
+            tunnel_ident_body(MAC, &VehicleIdentity::default(), &[30]),
+            message::build_ident_info_excluding("CarLink", transport, false, &[30])
+        );
+    }
+
+    /// A pushed `iapConfig` reaches the tunnel Identify exactly as it reaches the wired one.
+    #[test]
+    fn pushed_identity_reaches_the_tunnel_identify() {
+        let cfg = Iap2Config::from_slice(
+            b"iapConfig:\n  vehicleInfo:\n    engineTypes: [electric]\n  vehicleStatus:\n    capabilities: [range]\n",
+        );
+        let id = cfg.vehicle_identity();
+        assert!(!id.is_baseline());
+        let transport = message::TransportComponent::AirPlayTunnel { bt_mac: MAC };
+        let got = tunnel_ident_body(MAC, &id, &[]);
+        assert_eq!(got, message::build_ident_info_with("CarLink", transport, false, &id));
+        assert_ne!(got, message::build_ident_info("CarLink", transport, false));
+        // param 21 group header [len][00 15] is present.
+        assert!(got.windows(2).any(|w| w == [0x00, 0x15]));
+    }
+
+    /// No tunnel session: a host-authored message is refused, not sent.
+    #[test]
+    fn accessory_message_without_an_identified_link_is_refused() {
+        assert_eq!(
+            send_accessory_message(0xFFFB, &[0, 5, 0, 0, 0x41]),
+            Err(iap2_core::iap_tx::Refusal::NoLink)
+        );
     }
 }

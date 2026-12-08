@@ -27,8 +27,11 @@ xcrun swiftc \
     "$SHARED/OCBM/SessionFailureTracker.swift" \
     "$SHARED/OCBM/StreamMetrics.swift" \
     "$SHARED/OCBM/OCBMClient.swift" \
+    "$SHARED/OCBM/InputSequencing.swift" \
     "$SHARED/Video/AVCCFastPath.swift" \
     "$SHARED/Audio/AudioPlayer.swift" \
+    "$SHARED/Audio/AudioBacklog.swift" \
+    "$SHARED/Audio/HostEldEncoder.swift" \
     Sources/Core/*.swift \
     Sources/Media/*.swift \
     Sources/Session/*.swift \

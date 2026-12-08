@@ -20,7 +20,7 @@ const val HEADER_SIZE: Int = 16
  *
  * Decryption recipe:
  * - Algorithm: AES-128-CBC
- * - Key: "W2EC1X1NbZ58TXtn" (16 bytes, ASCII)
+ * - Key: "<VENDOR_DIAG_AES_KEY>" (16 bytes, ASCII)
  * - IV:  first 16 bytes of the Base64-decoded payload
  * - Ciphertext: remaining bytes after the IV
  * - Output: JSON blob (example structure below)

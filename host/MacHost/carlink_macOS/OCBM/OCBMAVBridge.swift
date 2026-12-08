@@ -23,6 +23,8 @@ final class VideoLane {
     private let log = Logger(subsystem: "com.carlink.ocbm", category: "av-lane")
 
     private var configValid = false
+    /// Last config record accepted; the phone repeats it with every keyframe.
+    private var configLatch = AVCCFastPath.VideoConfigLatch()
     private var nalLengthSize = 4
 
     /// Fired when the codec is (re)determined from the config parse — the authoritative HEVC-vs-H.264
@@ -36,6 +38,9 @@ final class VideoLane {
 
     func receiveConfig(_ config: Data) {
         let raw = [UInt8](config)
+        // A byte-identical repeat of a config that parsed changes nothing: the decoder keeps its
+        // format description (and with it the decompression session).
+        if configLatch.isRepeat(raw), configValid { return }
         // Wired iOS sends H.264 as a bare avcC record; the HEVC config (and, per the box's own parser,
         // wireless H.264) arrives as a full ISO VisualSampleEntry that has to be unwrapped first.
         let b = AVCCFastPath.extractConfigRecord(fromSampleEntry: raw) ?? raw
@@ -51,13 +56,20 @@ final class VideoLane {
             onCodec?(.hevc)
         } else {
             configValid = false
+            configLatch.invalidate()
             let head = b.prefix(96).map { String(format: "%02x", $0) }.joined()
             log.error("[\(self.label, privacy: .public)] video config (\(b.count)B) neither avcC nor hvcC — dropping frames; head=\(head, privacy: .public)")
+            // The config record is re-sent with every keyframe: a forced keyframe is the retry.
+            decoder.requestKeyFrame(reason: "video config unparseable")
         }
     }
 
     func receiveFrame(_ avcc: Data, keyframe: Bool) {
-        guard configValid else { return } // FourCC guard: never feed frames under an unknown config
+        guard configValid else {
+            // FourCC guard: never feed frames under an unknown config.
+            decoder.requestKeyFrame(reason: "frame without a valid video config")
+            return
+        }
         // V1 fast path: iOS sends 4-byte NAL length prefixes, so the plaintext AVCC IS the CMBlockBuffer
         // payload — forward it zero-copy. Only when the box refined nalLengthSize to 1/2/3 do we rewrite
         // the prefixes to 4 bytes (no Annex-B intermediate). The decoder handles parameter sets.
@@ -65,8 +77,10 @@ final class VideoLane {
             decoder.decodeAndDisplay(avcc: avcc, keyframe: keyframe)
         } else if let fixed = AVCCFastPath.rewriteToFourByteLengths(avcc, lenSize: nalLengthSize) {
             decoder.decodeAndDisplay(avcc: fixed, keyframe: keyframe)
+        } else {
+            // Malformed AU under the current length size: dropped, so the chain needs a keyframe.
+            decoder.requestKeyFrame(reason: "NAL length rewrite failed — frame dropped")
         }
-        // else: malformed AU under the current length size → drop (a keyframe will re-sync).
     }
 
     // MARK: - Codec-config parsers
@@ -182,9 +196,15 @@ final class OCBMAVBridge: OCBMAVDelegate {
                           preroll: fmt.plainLE ? AudioPlayer.telephonyPrerollSeconds : 0)
             if fmt.plainLE { noteTelephonyFrame(au.count, format: fmt) }
         } else if let dec = compressedDecoders[scid], let pcm = dec.decode(au) {
-            // Decoded output is host-endian at the stream's rate/channels.
+            // Decoded output is host-endian at the stream's rate/channels. Compressed voice-class
+            // audio arrives over Wi-Fi with inter-arrival jitter of the order of one packet, so it
+            // gets a jitter cushion (`AudioPreroll`); PCM voice stays arrival-paced.
+            let frames = Double(pcm.count) / Double(2 * max(1, dec.channels))
+            let preroll = fmt.isVoice
+                ? AudioPreroll.voiceSeconds(compressed: true, packetSeconds: frames / max(1, dec.sampleRate))
+                : 0
             audio.feedPCM(pcm, rate: Int(dec.sampleRate), channels: Int(dec.channels),
-                          voice: fmt.isVoice, bigEndian: false)
+                          voice: fmt.isVoice, bigEndian: false, preroll: preroll)
         }
     }
 

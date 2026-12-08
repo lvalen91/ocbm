@@ -121,12 +121,14 @@ the measured state (2026-10-19); re-verify before relying on it.
 | Declaration content | Decided by | Evidence |
 |---|---|---|
 | Identify params 6/7 + subscribes — **tier word and `skip` names** | **App-pushed** `metadata: {tier, skip}`, armed first-arm-wins per process. macOS app pushes tier and `skip`; the Android app pushes `tier` only, no `skip` (`VehicleConfigYaml.render`, `metadata:` block). `rx-only`/unparseable refused → falls to bench levers → compiled `proven`. | `iap2-core/src/features.rs` `arm_pushed_policy`, `iap2-core/src/config.rs` `arm_metadata_policy`; callers `box/iap2d/src/main.rs` (startup arm and SendIdentify arm), `box/carplayd/src/main.rs` `load_device_config`; emitters `host/MacHost/carlink_macOS/App/SettingsWindow.swift` `metadataYAML`, `host/CarlinkAndroid/app/src/main/kotlin/com/carlink/ocbm/VehicleConfigYaml.kt` `render` (`metadata:` block, tier only) |
+| Identify params 6/7 — **opt-in rows** (`location`, `vehicle_status`) | **App-pushed `metadata.add`** (names only; requires `tier` in the same push, else refused). Absent = no change on any arm. Declaration conditions, host emitters, hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `features.rs` `resolve_add`, `active_for`, `arm_pushed_policy_with_add`; `config.rs` `arm_metadata_policy`; `message.rs` `effective_add`, `build_ident_info_full`; docs/carplay/05_METADATA_AND_CONTROLS.md §2.1, §5.9 |
 | Identify params 6/7 — **which message ids exist, tier membership, subscribe shapes/field selectors** | **Compiled in the box** (`features::table`). The app can only choose a tier and drop features by name. | `features.rs` `table` and the per-tier entries it builds |
 | Wired params 6/7 floor (e.g. call-control cluster 0x415A-0x4161, 0x4E0A/B/E, plus the Start/Stop and update ids) | **Compiled, unconditional** on the wired arm: the WHOLE `SENT_MSG_IDS`/`RCV_MSG_IDS` lists (not only these ids) are unioned with the table; `skip` cannot remove a floor id. The AirPlayTunnel arm uses table ids only (no floor). | `iap2-core/src/message.rs` `SENT_MSG_IDS`/`RCV_MSG_IDS` (floor), unioned in the wired arm of the Identify builder; the AirPlayTunnel arm is the sibling branch |
 | BT-time (`Wireless`) params 6/7 | **Compiled, byte-pinned**; never consults the pushed tier. | `message.rs` Wireless arm of the Identify builder (hardcoded id list) |
 | Identify param 30 (RouteGuidanceDisplayComponent) sub-params | **Compiled** | `message.rs` param 30 (RouteGuidanceDisplayComponent) block |
-| Identify param 20 vehicle identity (engine types, connectors, colour) | **App-pushed `iapConfig.vehicleInfo`, WIRED arm only.** The AirPlayTunnel and BT-time Identifies still pass the baseline (Gasoline) identity. | wired: `box/iap2d/src/main.rs` (`build_ident_info_with` calls); tunnel `crates/vendor/receiver/src/iap_tunnel.rs` (Identify build); BT `crates/vendor/wireless/src/bt_driver.rs` (`build_ident_info` / `build_ident_info_excluding` calls) |
-| Identify param 21 (VehicleStatus) | **Not emitted by the shipping app**: the macOS app control is compile-time disabled (`SettingsWindow.swift` `vehicleStatusUnlocked = false`, ANDed into the YAML emitter as `emitStatus`) and `features.rs` declares none of 0xA100-0xA102 (C-4 open). The box itself has no guard: any YAML carrying `iapConfig.vehicleStatus:` (hand-edited via `CARPLAY_CFG_FILE`, or another host) makes the wired Identify emit param 21 (`message.rs`, the `status_caps` branch of the Identify builder). | `message.rs` "DO NOT ENABLE `vehicleStatus:` ON HARDWARE YET" warning |
+| Identify param 20 vehicle identity (engine types, connectors, colour) | **App-pushed `iapConfig.vehicleInfo`, WIRED and AirPlayTunnel arms.** Tunnel: carplayd calls `iap_tunnel::set_pushed_identity` at config load; read once per tunnel session, used for the Identify and its `0x1D03` retry; no pushed `iapConfig` → baseline bytes (test `default_config_tunnel_identify_is_byte_identical_to_the_baseline`). gm_ccpa (in-process receiver) does not call `set_pushed_identity` → baseline. The BT-time Identify ignores the pushed identity. | wired: `box/iap2d/src/main.rs` (`build_ident_info_with` calls); tunnel `crates/vendor/receiver/src/iap_tunnel.rs` `set_pushed_identity`, `tunnel_ident_body`, caller `box/carplayd/src/main.rs`; BT `crates/vendor/wireless/src/bt_driver.rs` (`build_ident_info` / `build_ident_info_excluding` calls) |
+| Identify param 21 (VehicleStatus) | **Not emitted by the shipping app**: the macOS app control is compile-time disabled (`SettingsWindow.swift` `vehicleStatusUnlocked = false`, ANDed into the YAML emitter as `emitStatus`). The box itself has no guard: any YAML carrying `iapConfig.vehicleStatus:` (hand-edited via `CARPLAY_CFG_FILE`, or another host) arms param 21 (`message.rs`, the `status_caps` branch of the Identify builder). Emission rule and hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `message.rs` "SESSION-CRITICAL, OPT-IN identify components (params 21 & 22)" comment block |
+| Identify param 22 (LocationInformation) | **App-pushed `iapConfig.location.sentences`**. Accepted names (case-insensitive) → capability sub: `globalPositioningSystemFixData`/`gga`/`gpgga` 17, `recommendedMinimumSpecificGPSTransitData`/`rmc`/`gprmc` 18, `gpsSatellitesInView` 19, `vehicleSpeedData`/`pascd` 20, `vehicleGyroData` 21, `vehicleAccelerometerData` 22, `vehicleHeadingData` 23. Unknown names refused with a log line; deduped, ascending; nothing resolved → param 22 not declared. Emission conditions, host emitters, hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `config.rs` `LocationConfig`, `location_cap_id`; `message.rs` param 22 block; sub ids `tools/i2mspec_dump.py --message 0x1D01 --text` |
 | Accessory name | **Box-compiled.** `accessoryName` is parse-only; `accessory_name_bounded()` (63-byte cap) exists but has no non-test caller. iap2d Identify uses `message::accessory_name("CarLink")`. | `crates/vendor/receiver/src/vehicle_config.rs` (`accessoryName` field, `accessory_name_bounded`); `box/iap2d/src/main.rs` (`message::accessory_name` call) |
 | `/info` display geometry, FPS, safe/view areas, audio formats, OEM icon, limitedUI elements, steering side, HEVC/cornerMasks/viewAreas/logTransfer/mainBuffered/appearance/focusTransfer toggles, HID uid 3/4/5 + multi-touch descriptor | **App-pushed** and applied per control connection | `vehicle_config.rs` `VehicleConfig::apply`, `box/carplayd/src/main.rs` `load_device_config` |
 | `/info` `displays[].features` word | **Box-compiled constant** (`0x1A` if D-pad else `0x0A`); `touchpadSupport`/`steeringWheelSupport`/`mediaButtonsSupport`/`touchScreenMode` parse but nothing reads them | `crates/vendor/receiver/src/info.rs` (displays features word); `vehicle_config.rs` (hidConfig parse) |
@@ -232,8 +234,8 @@ generally".
 | **A** | Radio lifecycle re-gating: WiFi/BT power on only on app command, off on app command or app loss (`CT_RADIO` 0x16 + `/tmp/radio_off`, `hciconfig hci0 down` in both teardown branches, supervisor startup reconciliation) | Landed + DEPLOYED 2026-08-10 (hand-copied ocbmd + supervisor only: incomplete install — predates Rule #1; not a supported configuration, see §3). Cold-boot + supervisor-respawn tests PASS on hardware; the app/phone checklist (plan_A §5 tests 2–8, 10) and the app-side `CT_RADIO` caller are pending. |
 | **B5** | Audio formats: per-transport `audio.wired` / `audio.wireless` arms; the app's "auto" mode pushes both explicitly, the box presents the matching one | Landed 2026-08-10 (gate unanimous). Box transport-gated default demoted to the no-config / parse-failure floor. |
 | **B4** | mainBufferedAudio: `accessoryConfig.enablesMainBufferedAudio` becomes the primary arm via `levers::mainbuffered`, read by BOTH the `/info` `mainBufferedInfo` emission and the SETUP `"mainBuffered"` echo; app default flipped OFF with a one-shot UserDefaults migration; `CARPLAY_MAINBUFFERED` / `/tmp/mainbuffered_test` demoted to the no-config / parse-failure bench fallback (strictly YAML-wins, no OR-force-arm) | Landed 2026-08-10. Wireless arm remains UNCAPTURED (docs/carplay/04_CAPABILITIES_AND_CONFIG.md) — enabling it there is a deliberate experiment that can silence media. A transport-specific gate, if needed, belongs in an app-side `wired:`/`wireless:` arm for the key (B5's shape), NOT a box-side veto of a value the app pushed (directive 2). |
-| **B3** | Metadata tier: `CARPLAY_METADATA` / `/tmp/carplay_metadata` → an app-pushed `metadata: {tier, skip}` section, armed once per process (first-arm-wins) on both the wired (iap2d) and tunnel (carplayd) arms via `iap2-core::config` | Landed 2026-08-10 (re-verified in code 2026-10-19: `features::arm_pushed_policy`, `Iap2Config::arm_metadata_policy`, iap2d startup and SendIdentify arms, carplayd `load_device_config`; the Android host pushes the tier too, `VehicleConfigYaml.render`). Hardware validation of the PUSHED path: validated on the AirPlayTunnel arm 2026-08-10 (`docs/ops/captures/2026-08-10_TUNNEL_IDENT_REJECT_tier_all_voiceover_cursor.txt`: pushed `tier: extended` logged "ARMED from pushed config" and its 342 B Identify drew `0x1D02` ACCEPTED; pushed `tier: all` drew the recorded refusal); UNVERIFIED on the wired arm. Scope limit: only the tier word and skip names are app-driven; table content, the wired `SENT_MSG_IDS`/`RCV_MSG_IDS` floor and param 30 stay compiled (§2a). App ships `proven` = the compiled floor, so the wire is unchanged until the tier is deliberately raised. Precedence pushed > env > file > compiled; `rx-only` refused on the pushed path. Raising the tier on hardware still carries the unrecoverable `0x1D03` risk — wired arm first, `idevicesyslog -p accessoryd` on every Identify-shape change. |
-| **C** | Hardcoded configurable values → pushed config: Identify param 20/21 vehicle identity (the EV-telematics foundation), the advertised `/info` accessory name, display-features + HID descriptor derivation, and hold-IDLE-until-config in place of the compiled resolution default (and, with it, the retirement of the compiled metadata-tier `proven` floor B3 left standing) | **C-0 + C-1 + C-2 landed 2026-08-10; C-3 landed 2026-09-01 (code landing, WIRED arm only, not device-verified); C-6 PARTIAL; C-4, C-5, C-7, C-8, C-9 open.** ⚠️ C-4 MUST precede C-5. Per-item status, the C-6 blocker and the C-2 follow-ups: "Workstream C — detail" below. |
+| **B3** | Metadata tier: `CARPLAY_METADATA` / `/tmp/carplay_metadata` → an app-pushed `metadata: {tier, skip}` section, armed once per process (first-arm-wins) on both the wired (iap2d) and tunnel (carplayd) arms via `iap2-core::config` | Landed. Pushed path accepted on the AirPlayTunnel arm (`tier: extended`: 342 B Identify → `0x1D02`; `tier: all` refused; `docs/ops/captures/2026-08-10_TUNNEL_IDENT_REJECT_tier_all_voiceover_cursor.txt`); not verified on the wired arm. Mechanism, `add`, precedence, scope, `0x1D03` risk: docs/carplay/05_METADATA_AND_CONTROLS.md §5.2; compiled vs pushed split: §2a. |
+| **C** | Hardcoded configurable values → pushed config: Identify param 20/21 vehicle identity (the EV-telematics foundation), the advertised `/info` accessory name, display-features + HID descriptor derivation, and hold-IDLE-until-config in place of the compiled resolution default (and, with it, the retirement of the compiled metadata-tier `proven` floor B3 left standing) | **C-0 + C-1 + C-2 landed 2026-08-10; C-3 landed 2026-09-01 (code landing, wired arm; the tunnel arm takes the pushed identity via `iap_tunnel::set_pushed_identity`; not device-verified); C-6 PARTIAL; C-4 open (box half in code); C-5, C-7, C-8, C-9 open.** C-4 / C-5 ordering: box rule, not established on hardware (below). Per-item status, the C-6 blocker and the C-2 follow-ups: "Workstream C — detail" below. |
 | **D** | Schema/serde expansion: full `hidConfig` parse, `lunaConfig`/`carpConfig`/`altDisplayPanels`, folding the hand-maintained wired `SENT_MSG_IDS`/`RCV_MSG_IDS` floor into the generated table, wireless credentials from pushed config | Partially started (2026-10-19): `hidConfig` parses 8 of Apple's 21 keys and only 4 are acted on (`vehicle_config.rs`, `HidConfig`); `altDisplayPanels` has a struct but no consumer outside tests; `lunaConfig`/`carpConfig` have no field at all (serde-ignored). The wired `SENT_MSG_IDS`/`RCV_MSG_IDS` floor is NOT folded into the table (`message.rs` `SENT_MSG_IDS`/`RCV_MSG_IDS`, unioned in the wired arm). Wireless credentials from pushed config: UNVERIFIED (not traced). |
 | **docs/carplay/04_CAPABILITIES_AND_CONFIG.md refresh** | The YAML-framework doc is THREE schema versions behind: it covers none of B5's `audio.wired`/`audio.wireless` arms, B3's `metadata:` section, or C-2's `accessoryName:` + `iapConfig:` + four new `hidConfig` keys, and needs a decision on whether it stays a schema of record now that the app's emitter is authoritative | Open (re-checked 2026-10-19: the glossary below still has no entries for `accessoryName`, `audio:`, `limitedUIConfig`, `oemIconConfig`, `appDrivenSetup`, `iapConfig`, `metadata:`, `view_area_anim_ms`; the "what is applied" list was refreshed this date). Kept out of B3: it carries its own judgement calls and would have put an ungated rewrite into a gated change. Drifts further with each B/C/D workstream. |
 | **E** | Cleanups: the `clear_levers` gap that defeated the sanctioned app-less bench override, plus stale code comments | Landed 2026-08-10 (gate unanimous). `clear_levers` now clears cornerMasks AND logTransfer to their env presence — both sanctioned app-less overrides had never worked (docs/carplay/04_CAPABILITIES_AND_CONFIG.md had already noted the cornerMasks one "never actually worked"). `CARPLAY_HEVC` still clears to `false` (docs/carplay/04_CAPABILITIES_AND_CONFIG.md records its env form as vestigial). Five stale comments corrected. NOT yet deployed. |
@@ -247,16 +249,16 @@ generally".
 | C-0 | Landed 2026-08-10 (research) | Apple's spec archive marks param-20 sub 2 `EngineType` and sub 11 `SupportedChargingConnectors` `[0+]`, so a hybrid emits repeated sub-2 TLVs; the planned "first entry wins" degrade path was dropped. The per-connector power subs (12-20) are count-1, so duplicates must be deduped. |
 | C-1 | Landed 2026-08-10 (plumbing, ZERO wire change) | `iapConfig:` parsing + resolved `VehicleIdentity` in `iap2-core::config`, `build_ident_info_with` threading, param-20 emission from config, param-21 gated on a pushed `vehicleStatus:` block. The wireless (BT-time) arm substitutes the baseline INSIDE the builder, so docs/wireless/00_WIRELESS_CARPLAY.md's byte-pin is structural, not conventional. Nothing read the identity until C-3. |
 | C-2 | Landed 2026-08-10 | App half: a Vehicle Identity panel emitting `accessoryName:` + `iapConfig:`. Receiver-side schema: `accessoryName` plus four `hidConfig` keys — three of which the app was ALREADY emitting and serde was silently discarding. These are parse-only: `apply()` never reads them and `info.rs` still emits the constant features word. Framing stays box-owned: param-21 capability flags are sorted onto the wire by the box, not by the app's UI grouping order. |
-| C-3 | Landed 2026-09-01 — CODE landing, not a device proof | `box/iap2d/src/main.rs` passes the app-pushed identity (`vehicle_identity_from(&cfg)` / `vehicle_identity()`) into `build_ident_info_with` / `build_ident_info_excluding_with`, so the wired Identify carries param 20 from config. WIRED arm only: the tunnel (`iap_tunnel.rs`) and BT (`bt_driver.rs`) Identify builds still use the baseline identity. No iPhone acceptance of that param-20 content has been observed and logged, so it is not device-verified. |
-| C-4 | Open | Flips `vehicleStatusUnlocked` in the same commit that adds the message ids. MUST precede C-5 (below). |
-| C-5 | Open | After C-4. |
+| C-3 | Landed 2026-09-01 — CODE landing, not a device proof | `box/iap2d/src/main.rs` passes the app-pushed identity (`vehicle_identity_from(&cfg)` / `vehicle_identity()`) into `build_ident_info_with` / `build_ident_info_excluding_with`, so the wired Identify carries param 20 from config. The tunnel Identify (`iap_tunnel.rs` `set_pushed_identity` / `tunnel_ident_body`, called from `box/carplayd/src/main.rs`) also takes the pushed identity; the BT Identify (`bt_driver.rs`) uses the baseline identity. No iPhone acceptance of that param-20 content has been observed and logged on either arm, so it is not device-verified. |
+| C-4 | Open (box half in code) | Box: `features.rs` opt-in row `vehicle_status` (docs/carplay/05_METADATA_AND_CONTROLS.md §2.1, §5.9). App: `vehicleStatusUnlocked = false`; no host emits `vehicle_status`. Not verified on hardware. Ordered before C-5 (box rule, below). |
+| C-5 | Open | Ordered after C-4 (box rule, below). |
 | C-6 | PARTIAL | The 63-UTF-8-byte bounding helper `VehicleConfig::accessory_name_bounded()` exists (`crates/vendor/receiver/src/vehicle_config.rs`, with a derivation and tests), but nothing outside tests calls it. `accessoryName` is not applied anywhere; iap2d passes the literal `"CarLink"` to `message::accessory_name` in `box/iap2d/src/main.rs`. BLOCKER below. |
 | C-7, C-8, C-9 | Open | C-9 = hold-IDLE-until-config. |
 
-**⚠️ C-4 MUST precede C-5.** `features.rs` declares no `0xA100/0xA101/0xA102`, so emitting param 21
-first would declare a component none of whose messages appear in params 6/7 — the
-`OptionalMsgNotValidWithoutRequiredMsgs` shape (docs/carplay/05_METADATA_AND_CONTROLS.md §5.6 rule 2),
-and `0x1D03` is unrecoverable. plan_C's "C-4 and C-5 are order-swappable" is retracted.
+**C-4 / C-5 ordering (box rule, not established on hardware).** A pushed `iapConfig.vehicleStatus`
+without `metadata.add: [vehicle_status]` emits param 21 with none of `0xA100/0xA101/0xA102` in params 6/7
+(docs/carplay/05_METADATA_AND_CONTROLS.md §5.9). Whether iOS rejects that shape: unknown (the i2mspec
+text states no dependency). A `0x1D03` is unrecoverable within a session.
 
 **Param-21 control ships DISABLED.** The app's param-21 control is behind a compile-time
 `vehicleStatusUnlocked = false`, which gates the EMITTER, not just the UI. A warning shown at
@@ -382,7 +384,8 @@ construction.
   no box-side default for a configurable value.
 - **Applied (verified in `apply()` / `load_device_config` 2026-10-19):**
   main + alt `maxFPS` (30/60 only; `vehicle_config.rs:834-842,889-894`); first-entry safe areas with
-  `drawUIOutsideSafeArea`; `audio:` (wired/wireless arms, flat `formats`/`preset`); `limitedUIConfig`
+  `drawUIOutsideSafeArea`; `audio:` (wired/wireless arms, flat `formats`/`preset`; token set:
+  docs/carplay/06_AV_PIPELINE.md "Codec vocabulary"); `limitedUIConfig`
   elements; `oemIconConfig` (base64 PNG set + label + visible); top-level `rightHandDrive` → `/info`
   boolean (`:927`); `view_area_anim_ms` (clamped 0..=10000); and, via `levers::*`/`events::*` in
   `box/carplayd/src/main.rs:742-857`: `enablesHEVC`, `enablesViewAreas` (or any real inset),
@@ -391,8 +394,8 @@ construction.
   dims), and the `hidConfig` booleans `dPadSupport`, `knobSupport`, `telephonyButtonsSupport`,
   `touchScreenSupportsMultiTouch`.
 - **Applied by the iAP2 reader (`crates/vendor/iap2-core/src/config.rs`, not `vehicle_config.rs`):**
-  `metadata: {tier, skip}` (both iap2d and carplayd) and `iapConfig.vehicleInfo` (param 20, WIRED Identify
-  only). `iapConfig.vehicleStatus` parses and arms param 21 in the builder; the shipping app does not emit it, and the box has no guard (§2a).
+  `metadata: {tier, skip, add}` and `iapConfig.{vehicleInfo, vehicleStatus, location}` (Identify params
+  20/21/22); per-key arms and conditions: §2a table.
 - **Parsed but NOT consumed (verified 2026-10-19):** `accessoryName` (bounded accessor unused),
   `hidConfig.{touchpadSupport, steeringWheelSupport, mediaButtonsSupport, touchScreenMode}` (the
   `displays[].features` word stays the constant at `info.rs:942`), and `altDisplayPanels[]`.
@@ -511,7 +514,7 @@ User-facing tooltip/info-popover copy for the CarPlay config UI fields that come
 > field" = one entry per *Apple-schema* field). App-added config keys have **no entry here yet**:
 > `accessoryName`, the whole `audio:` section (documented in
 > [`../carplay/06_AV_PIPELINE.md`](../carplay/06_AV_PIPELINE.md)), `limitedUIConfig`, `oemIconConfig`,
-> `appDrivenSetup`, `iapConfig`, and the `metadata: {tier, skip}` block (CLAUDE.md /
+> `appDrivenSetup`, `iapConfig`, and the `metadata: {tier, skip, add}` block (CLAUDE.md /
 > docs/carplay/05_METADATA_AND_CONTROLS.md).
 
 Evidence tags: **[E]** grounded in a cited Apple symbol / template value / binary string; **[I]** careful
@@ -724,14 +727,25 @@ Physical size of the display in millimeters (optional).
 Real-world width/height in mm, used so iOS knows the pixel density / physical scale. `0/0` or unset = unknown, and CarPlay falls back to defaults. Cosmetic-scale hint, not a resolution.
 [E] `DisplayPanelConfig.physicalDimensions: ConfigSize?`; `/info` `widthPhysical/heightPhysical` (carplay/03 §4).
 
-**Android client, 2026-09-18 — `dpi`/`diagonalInches` detected, NOT emitted.** The
-Android client's `DisplayProfile` (`host/CarlinkAndroid/app/src/main/kotlin/com/carlink/util/
-WindowMetricsCompat.kt`) reads and logs both at launch, but `VehicleConfigYaml`/`VehicleConfigSpec`
-has no slot to put them on the wire: `crates/vendor/receiver`'s `vehicle_config.rs` has no field for
-either, `/info`'s `widthPhysical` is hardcoded to `0` box-side regardless of what a client sends (see
-`physicalDimensions` above), and the macOS host's own field help for `diagonalInches` already says it
-is "not sent to either phone" (`dpi` is an Android Auto field, not a CarPlay one). Neither value goes
-on the CarPlay wire until `vehicle_config.rs` has a slot for it — a client decision, not a protocol gap.
+Box (`vehicle_config.rs` `parse_physical_dimensions`, `info.rs`):
+
+| Pushed key | `/info` |
+|---|---|
+| `displayPanelsConfig.mainDisplayPanel.physicalDimensions: {width, height}` | type-110 `displays[]` `widthPhysical` / `heightPhysical` |
+| `displayPanelsConfig.altDisplayPanels[0].physicalDimensions: {width, height}` | type-111 `displays[]` `widthPhysical` / `heightPhysical` |
+
+- Integers in mm; both sides required, each `1..=2000`.
+- Absent → `0/0` (unknown); `/info` bytes identical to a config without the key.
+- Refused (one side missing, zero, negative, > 2000, non-integer, not a mapping) → `0/0` kept, one
+  `[vehicle_config] *** <panel> physicalDimensions REFUSED — <reason>; keeping 0/0 (unknown) ***` log line; the
+  rest of the document still applies.
+- Device results: `06_AV_PIPELINE.md` §2 `/info` display extras device table.
+
+**Android client — `dpi`/`diagonalInches` detected, NOT emitted.** The Android client's
+`DisplayProfile` (`host/CarlinkAndroid/app/src/main/kotlin/com/carlink/util/WindowMetricsCompat.kt`)
+reads and logs both at launch; `VehicleConfigYaml`/`VehicleConfigSpec` does not put them on the wire.
+The CarPlay slot for a physical size is `physicalDimensions` (mm) above; `diagonalInches` is "not sent
+to either phone" per the macOS host's field help, and `dpi` is an Android Auto field, not a CarPlay one.
 
 #### displayProperties
 Special roles for this panel.
@@ -837,8 +851,19 @@ UI (near-white pixel extent `x 28..2372, y 218..1110`) stays inside the safe rec
 
 #### statusBarEdge
 Which screen edge the CarPlay status bar hugs.
-Places the status/clock strip along a chosen edge (top/leading/…) for this layout. Cosmetic layout hint per view area.
+Per-view-area status-bar placement: `StatusBarEdge` Auto / Bottom / Driver (ordinals in `06_AV_PIPELINE.md` "Static multiple view areas per stream").
 [E] `ViewAreaConfig.statusBarEdge: StatusBarEdge?`; `/info` `viewAreaStatusBarEdge` (carplay/03 §4).
+
+Box (`vehicle_config.rs` `parse_status_bar_edge`, `info.rs` `view_areas`):
+- Key `videoStreamsConfig.mainVideoStream.viewAreas[n].statusBarEdge` (optional): `auto` | `bottom` |
+  `driver`, case-insensitive → `viewAreaStatusBarEdge` `0` / `1` / `2` on the type-110 display's
+  view area 0, and view area 1 when a second main area is declared.
+- Never emitted on the type-111 alt display; the alt stream's `viewAreas[].statusBarEdge` is not read.
+- Absent → `0`; `/info` bytes identical to a config without the key.
+- Refused (unknown string, non-string) → `0` kept, one
+  `[vehicle_config] *** mainVideoStream.viewAreas[n] statusBarEdge <value> REFUSED — expected auto|bottom|driver; keeping 0 (auto) ***`
+  log line; the rest of the document still applies.
+- Device results: `06_AV_PIPELINE.md` §2 `/info` display extras device table.
 
 #### transitionControl
 Let the accessory animate view-area transitions: on = enabled.
@@ -1185,7 +1210,7 @@ every other `accessoryConfig` key on ingest; no box implementation sits behind t
 | 2 | logTransfer | `enablesLogTransfer` (parsed) | `/info logTransferInfo` + SETUP `"logTransfer"` | **Advertise tier done, device-proven 2026-08-07.** The chunk transfer itself is unimplemented; the RCS client-type allowlist would have to admit it. |
 | 3 | uiContext | not parsed | `/info uiContextURLs`, `uiContextLastOnDisplayURLs`, `uiContextNowOnDisplayURLs`; `changeUIContext` command | **Unbuilt.** |
 | 4 | vehicleDataProtocol (VDC route-sharing) | not parsed | RCS DataStream, VDC client types | **Unbuilt.** Blocked on the RCS allowlist-of-one and a VDC handler that does not exist. |
-| 4b | iAP2 VehicleStatus / EV telematics | Identify params 6/7 + param 20 (not this key) | iAP2 `0xA100`/`0xA101`/`0xA102`, `0xFFFA`/`0xFFFB` | **Unbuilt (messages); param 20 identity is built for the WIRED arm only.** The wired Identify takes engine types/connectors/colour from the pushed `iapConfig.vehicleInfo` since C-3 (`box/iap2d/src/main.rs:375,398`). The tunnel and BT-time Identifies use the baseline: `message.rs` hardcodes EngineType=Gasoline and omits SupportedChargingConnectors. Param 21 / 0xA100-0xA102 remain undeclared in `features.rs`. Blocked on the `ChargingParameter`/`ConsumptionParameter` schema and Maps' `model_id` registry gate. |
+| 4b | iAP2 VehicleStatus / EV telematics | Identify params 6/7 + param 20 (not this key) | iAP2 `0xA100`/`0xA101`/`0xA102`, `0xFFFA`/`0xFFFB` | **Declaration + relay in code; not verified on hardware (except `location` declaration, AirPlayTunnel arm).** Param 20 / opt-in rows: §2a; accessory feeds and `CH_IAP_TX`: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. Blocked on the `ChargingParameter`/`ConsumptionParameter` schema and Maps' `model_id` registry gate. |
 | 5 | mainBufferedAudio | `enablesMainBufferedAudio` (parsed) | `/info mainBufferedInfo` (presence-only) + SETUP `"mainBuffered"` | **Phase A only** — advertise + echo, wired-device-proven. Phase B unbuilt: SETUP phase 2 omits MainBuffered/AuxIn/AuxOut, so no buffered stream can arrive. Blocked on the stream-type number and the `mainBufferedInfo` shape, neither captured. Default OFF: advertising without serving is the hazard. |
 | 6 | enhancedSiri | not parsed | `/info enhancedSiriInfo: {}` (Simulator evidence) | **Unimplemented.** The C2Air AuxIn experiment was rolled back. The standard microphone path uses MainAudio. |
 | 7 | videoPlayback | not parsed | feature token `"videoPlayback"`, `lunaConfig.videoPresetSizes[]` | **Unbuilt and non-code-blocked:** requires Apple to grant `com.apple.developer.carplay-video`. |

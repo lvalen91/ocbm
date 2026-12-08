@@ -28,8 +28,8 @@ import Foundation
 @MainActor
 final class ControlServer {
 
-    private var listenFD: Int32 = -1
     private let port: UInt16
+    private var server: LineSocketServer?
 
     /// Returns nil unless `CARLINK_CTRL_PORT` names a usable port.
     init?() {
@@ -39,67 +39,23 @@ final class ControlServer {
     }
 
     func start() {
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { NSLog("[ctrl] socket() failed"); return }
-        var yes: Int32 = 1
-        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
-
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = port.bigEndian
-        addr.sin_addr.s_addr = UInt32(0x7F00_0001).bigEndian   // 127.0.0.1 ONLY
-        let bound = withUnsafePointer(to: &addr) { p in
-            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+        // Called on a per-client socket thread (`LineSocketServer`), one command line at a time.
+        let server = LineSocketServer(port: port) { line in
+            // `shot` is the one verb that does real work (a PNG encode of up to a 4K frame) and
+            // touches no main-actor state — FrameTap is its own lock — so it runs on the socket
+            // thread rather than freezing the UI for the encode. Everything else is a main-actor
+            // intent and runs on the main queue.
+            let lower = line.lowercased()
+            if lower == "shot" || lower.hasPrefix("shot ") {
+                return Self.shot(line)
             }
+            return DispatchQueue.main.sync { MainActor.assumeIsolated { Self.dispatch(line) } }
         }
-        guard bound == 0, listen(fd, 4) == 0 else {
-            NSLog("[ctrl] bind/listen on \(port) failed (errno \(errno))"); close(fd); return
+        guard let bound = server.start() else {
+            NSLog("[ctrl] bind/listen on \(port) failed (errno \(errno))"); return
         }
-        listenFD = fd
-        NSLog("[ctrl] control server on 127.0.0.1:\(port) — 'help' for commands")
-
-        DispatchQueue.global(qos: .utility).async { [weak self] in
-            while true {
-                let c = accept(fd, nil, nil)
-                if c < 0 { return }
-                // A client that drops mid-write (nc killed, curl Ctrl-C) makes the next write(2) raise
-                // SIGPIPE, whose default disposition terminates the whole app — not just this bench
-                // diagnostics connection. SO_NOSIGPIPE makes that write fail with EPIPE instead.
-                var one: Int32 = 1
-                setsockopt(c, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
-                self?.serve(c)
-            }
-        }
-    }
-
-    /// One client, one command per line, until it closes. Serial by design — these are human-paced
-    /// diagnostics, not a throughput path.
-    private nonisolated func serve(_ fd: Int32) {
-        var buf = [UInt8](repeating: 0, count: 1024)
-        var pending = ""
-        while true {
-            let n = read(fd, &buf, buf.count)
-            if n <= 0 { close(fd); return }
-            pending += String(decoding: buf[0..<n], as: UTF8.self)
-            while let nl = pending.firstIndex(of: "\n") {
-                let line = String(pending[pending.startIndex..<nl]).trimmingCharacters(in: .whitespacesAndNewlines)
-                pending = String(pending[pending.index(after: nl)...])
-                if line.isEmpty { continue }
-                // `shot` is the one verb that does real work (a PNG encode of up to a 4K frame) and
-                // touches no main-actor state — FrameTap is its own lock — so it runs HERE, on the
-                // socket thread, rather than freezing the UI for the encode. Everything else is a
-                // main-actor intent and stays on the main queue.
-                let reply: String
-                let lower = line.lowercased()
-                if lower == "shot" || lower.hasPrefix("shot ") {
-                    reply = Self.shot(line)
-                } else {
-                    reply = DispatchQueue.main.sync { MainActor.assumeIsolated { Self.dispatch(line) } }
-                }
-                _ = (reply + "\n").withCString { write(fd, $0, strlen($0)) }
-            }
-        }
+        self.server = server
+        NSLog("[ctrl] control server on 127.0.0.1:\(bound) — 'help' for commands")
     }
 
     // MARK: - Snapshot helpers for the read surfaces
@@ -127,7 +83,14 @@ final class ControlServer {
             "limitedUIOn": b.limitedUIOn,
             "lastSent": b.lastSent,
             "settingsDirty": m.dirty,
+            "limitedUIDeclared": b.limitedUIDeclared,
+            "lastRequestUI": MetadataStore.shared.lastRequestUI.map { $0.text as Any } ?? NSNull(),
         ]
+        // Box `sessionState` records (docs/carplay/05_METADATA_AND_CONTROLS.md §4.2): `sessionNumber`
+        // (carplayd's phone-session counter), `lastSessionState` (last event of that session),
+        // `eventChannelUp` / `dataStreamUp` (null = no record yet), `sessionNotice` (a channel down
+        // while the session is up).
+        out.merge(SessionStateTracker.shared.state.snapshot) { _, new in new }
         // Session-failure state (2026-09-05): a bench loop polls this instead of grepping the box
         // log for `full TEARDOWN reason=`. `phase` is idle/connecting/recorded/streaming;
         // `failure.consecutive` is the number of teardowns since the last attempt that streamed
@@ -316,6 +279,14 @@ final class ControlServer {
             "touchscreen": cap.declaresTouchscreen,
             // The honesty channel — empty means the profile went out as authored.
             "negotiationNotes": cap.negotiationNotes,
+            // Sensor service: `wouldDeclare` = the location-fed types the CURRENT profile adds
+            // (1 LOCATION, 3 SPEED); `declared` / `started` (type -> period ms) / `locationSent` /
+            // `lastSentFixAgeMs` = the live or last session; `lastFixAgeMs` / `source` /
+            // `simulated` = the host location source now.
+            "sensors": AASensorStatus.shared.json(provideLocation: cap.provideLocation,
+                                                  wouldDeclare: [AAWire.sensorTypeDrivingStatus, AAWire.sensorTypeNightMode]
+                                                      + cap.locationSensorTypes,
+                                                  reading: LocationFeedService.shared.reading()),
         ]
     }
 
@@ -454,6 +425,7 @@ final class ControlServer {
         case "dpi":            guard let v = int(value) else { return "ERR dpi <int>" }; m.dpi = v
         case "hevc":           m.enablesHEVC = bool(value)
         case "androidauto":    m.androidAutoEnabled = bool(value)
+        case "aaprovidelocation": m.aaProvideLocation = bool(value)
         case "wireless":       m.wirelessEnabled = bool(value)
         case "wifiap":         m.wifiAccessPoint = bool(value)
         case "mfitestsigner":  m.mfiTestSignerEnabled = bool(value)
@@ -463,9 +435,23 @@ final class ControlServer {
         case "driverposition":
             guard let v = DriverPosition(rawValue: value.lowercased()) else { return "ERR driverposition <left|right|center>" }
             m.driverPosition = v.rawValue; m.rightHandDrive = (v == .right)
+        case "statusbaredge":
+            guard let v = StatusBarEdge(rawValue: value.lowercased()) else { return "ERR statusbaredge <auto|bottom|driver>" }
+            m.statusBarEdge = v.rawValue
+        case "physicalmm":
+            // Main panel `physicalDimensions`: `<w>x<h>` in mm (each 1…2000), or `off` to unset.
+            if value.lowercased() == "off" {
+                m.mainPhysicalWidthMm = 0; m.mainPhysicalHeightMm = 0
+            } else {
+                let parts = value.lowercased().split(separator: "x", omittingEmptySubsequences: false)
+                guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]),
+                      PhysicalSize.emittable(widthMm: w, heightMm: h) != nil
+                else { return "ERR physicalmm <w>x<h> (mm, each 1-2000) | off" }
+                m.mainPhysicalWidthMm = w; m.mainPhysicalHeightMm = h
+            }
         default:
-            return "ERR unknown key '\(key)' — allowlist: width height fps dpi hevc androidauto "
-                 + "wireless wifiap mfitestsigner theme driverposition"
+            return "ERR unknown key '\(key)' — allowlist: width height fps dpi hevc androidauto aaprovidelocation "
+                 + "wireless wifiap mfitestsigner theme driverposition statusbaredge physicalmm"
         }
         // The value IS stored as given (a caller composing a portrait panel needs `set width 480`
         // to survive until its `set height 800` arrives — clamping per write would be order-
@@ -483,6 +469,10 @@ final class ControlServer {
         case "fps":    out["stored"] = m.maxFPS
         case "dpi":    out["stored"] = m.dpi
         case "mfitestsigner": out["stored"] = m.mfiTestSignerEnabled
+        case "statusbaredge": out["stored"] = m.statusBarEdge
+        case "physicalmm":
+            out["stored"] = PhysicalSize.emittable(widthMm: m.mainPhysicalWidthMm, heightMm: m.mainPhysicalHeightMm)
+                .map { "\($0.widthMm)x\($0.heightMm)" } ?? "off"
         default: break
         }
         return jsonLine(out)
@@ -501,7 +491,9 @@ final class ControlServer {
                  + "answer|end|assistant> | knob <select|home|back|cw|ccw|up|down|left|right> | "
                  + "tap <x 0-10000> <y 0-10000> | night <on|off> | limitedui <on|off> | siri | "
                  + "dark <on|off> | night <on|off> | limitedui <on|off> | siri | status\n"
-                 + "READ (one-line JSON): get session | get box | get av | get profile | get aa | get viewarea | get presets\n"
+                 + "READ (one-line JSON): get session | get box | get av | get profile | get aa | get viewarea | get presets | get gps\n"
+                 + "GPS (one-line JSON; SIMULATED, needs the saved 'Provide GPS to the phone' setting): "
+                 + "gps source corelocation|file <path>|fixed <lat>,<lon>[,<speed_mps>,<heading>]|none | gps on|off\n"
                  + "WRITE: preset <id> | set <key> <value> | save | help\n"
                  + "VIEW AREA (one-line JSON): viewarea arm <WxH@X,Y> | viewarea off | viewarea request <index>\n"
                  + "FRAME (one-line JSON): shot [path] — PNG of the current decoded main-lane frame "
@@ -604,7 +596,40 @@ final class ControlServer {
             case "viewarea": return jsonLine(viewAreaSnapshot())
             case "presets":  return jsonLine(["presets": VehicleProfilePreset.builtIn.map {
                                  ["id": $0.id, "title": $0.title] }])
-            default: return "ERR get <session|box|av|profile|aa|viewarea|presets>"
+            // Host location feed (iAP2 LocationInformation): `setting` = the saved "Provide GPS to
+            // the phone" setting, `subscribed` = a device 0xFFFA Start is in force, `selectors` =
+            // its presence params, `intervals` = the per-sentence interval applied (ms), `sent` =
+            // sentences written to CH_IAP_TX, `ok` / `fail` = box iapTxResult verdicts.
+            case "gps":      return jsonLine(LocationFeedService.shared.json())
+            default: return "ERR get <session|box|av|profile|aa|viewarea|presets|gps>"
+            }
+
+        // ---- GPS (plan G6 / L10) — the same controller the Vehicle Data window drives ----------
+        case "gps":
+            let usage = "ERR gps source corelocation|file <path>|fixed <lat>,<lon>[,<speed_mps>,<heading>]|none | gps on|off"
+            switch (t.dropFirst().first ?? "").lowercased() {
+            case "on", "off":
+                let on = t[1].lowercased() == "on"
+                VehicleDataController.shared.setFeedEnabled(on)
+                var out = LocationFeedService.shared.json()
+                out["ok"] = true
+                if on && !(out["setting"] as? Bool ?? false) {
+                    out["note"] = "feed enabled; nothing is sent until 'Provide GPS to the phone' is saved on"
+                }
+                return jsonLine(out)
+            case "source":
+                // The remainder of the LINE, not token 3: a file path may contain spaces.
+                guard let r = line.range(of: "source", options: .caseInsensitive) else { return usage }
+                let spec = line[r.upperBound...].trimmingCharacters(in: .whitespaces)
+                guard !spec.isEmpty else { return usage }
+                if let why = VehicleDataController.shared.selectSource(spec) {
+                    return jsonLine(["ok": false, "reason": why])
+                }
+                var out = LocationFeedService.shared.json()
+                out["ok"] = true
+                return jsonLine(out)
+            default:
+                return usage
             }
 
         // ---- WRITE SURFACES -------------------------------------------------------------------

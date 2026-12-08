@@ -40,6 +40,14 @@ final class ControlsBridge: ObservableObject {
     weak var aaSession: AASession?
     /// True while Android Auto is the active projection (driven by the box's CT_PROJ_MODE).
     @Published var isAndroidAuto = false
+    /// True while "Return to Android Auto" has something to do: the phone holds NATIVE video focus
+    /// (D11) or the phone ended the session itself and the app is holding off re-entry (F-31).
+    @Published var aaReturnAvailable = false
+    /// User action: return to Android Auto. Set by AppDelegate.
+    var returnToAndroidAuto: (() -> Void)?
+    /// End a live Android Auto session intentionally (ByeBye), e.g. before a box reboot or after
+    /// Save with Android Auto off. Set by AppDelegate; no-op without a session.
+    var endAndroidAuto: ((AAEndCause) -> Void)?
 
     /// Injects a touch through the SAME path a real tap takes, in the view's 0..10000 normalized
     /// space. Set by AppDelegate. Exists so a tap can be scripted (ControlServer `tap x y`) without a
@@ -194,15 +202,65 @@ final class ControlsBridge: ObservableObject {
             // reconnect while OCBM stays subscribed never re-pushes at all. `sessionActive` cycles with the
             // phone session on every transport, so it is the correct trigger. No-op unless the user ever
             // set appearance (see `syncAppearance`).
-            if sessionActive && !oldValue { syncAppearance() }
+            //
+            // Since the box reports `sessionState` (2026-12): when an `eventChannelUp` record has been
+            // seen on this link, `replayForEventChannelUp()` does the re-push at the moment the
+            // channel exists, and this streaming edge no longer sends (it would duplicate). A box
+            // that sends no such record keeps the streaming-edge behaviour.
+            if sessionActive && !oldValue && !eventChannelSignalled { syncAppearance() }
+            refreshLimitedUIDeclared()
         }
     }
+
+    /// An `eventChannelUp` record arrived on the current OCBM link.
+    private var eventChannelSignalled = false
 
     /// Truthful SUBSCRIBE state, fed by `client.onSubscriptionState` (AppDelegate hops it to main). This
     /// — NOT sessionActive/first-frame — is what proves a control can reach the wire: during the
     /// SUBSCRIBE→first-frame window the box IS accepting input, so gating "did it send" on streaming would
     /// wrongly report those as dropped. `subscribed && !sessionActive` is the "establishing" window.
-    @Published var subscribed = false
+    @Published var subscribed = false {
+        didSet {
+            guard subscribed != oldValue else { return }
+            refreshLimitedUIDeclared()
+            // F-16: the persisted cluster nav-appearance flags reach the box only through a
+            // SUBSCRIBED client; `AltVideoWindowController.attach` runs before the client exists.
+            if subscribed { syncPersistedNavAppearance() }
+        }
+    }
+
+    /// Channel-loss notice of the live phone session and/or the phone's last `requestUI`
+    /// (coordinator-composed); nil = none. Shown in the video window's control box, which stays
+    /// visible while streaming (the status overlay does not).
+    @Published var sessionNotice: String?
+
+    /// Whether the config the box holds declares any limitedUI element (`LimitedUIGate`). False ⇒
+    /// `setLimitedUI(true)` would restrict nothing; the CarPlay toggle is disabled and says why.
+    @Published private(set) var limitedUIDeclared = false
+
+    /// Re-read `limitedUIDeclared` from the pushed config (fallback: the committed config). Call
+    /// after a SUBSCRIBE, a Save, or a client change.
+    func refreshLimitedUIDeclared() {
+        let declared: Bool
+        if let pushed = client?.pushedConfig {
+            declared = LimitedUIGate.elementsDeclared(inConfigBytes: pushed.bytes)
+        } else {
+            declared = LimitedUIGate.elementsDeclared(inYAML: String(decoding: VehicleConfigModel.shared.data(), as: UTF8.self))
+        }
+        if declared != limitedUIDeclared { limitedUIDeclared = declared }
+    }
+
+    /// Why the Limited UI toggle cannot be switched ON; nil when it can. Android Auto maps it to
+    /// `driving_status` and needs no declaration.
+    var limitedUIUnavailableReason: String? {
+        (isAndroidAuto || limitedUIDeclared) ? nil : LimitedUIGate.unavailableHelp
+    }
+
+    /// The user's choices in this app run, kept across PHONE sessions on one OCBM link so they can
+    /// be re-sent when the next session's event channel comes up. Cleared with the link
+    /// (`sessionEnded`). The committed `clusterContent` / `limitedUIOn` say what the phone holds.
+    private var wantedClusterContent: ClusterContent = .none
+    private var wantedLimitedUI: Bool?
 
     /// The last control sent + the literal CarPlay wire mapping it produced, for the live readout.
     @Published var lastSent: String = "—"
@@ -359,13 +417,8 @@ final class ControlsBridge: ObservableObject {
         // AA serves its cluster from NAVIGATION METADATA, not a video stream we can point at content
         // (docs/androidauto/01_SESSION_AND_AV.md) — so there is nothing to select until we render a cluster ourselves.
         if refuseIfUnavailable(.cluster, "cluster content \(c)") { return }
-        let cmd: UInt8
-        switch c {
-        case .none: cmd = OCBM.cmdNavStop
-        case .instructionCard: cmd = OCBM.cmdNavCard
-        case .map: cmd = OCBM.cmdNavStart
-        case .navigationApp: cmd = OCBM.cmdNavApp
-        }
+        wantedClusterContent = c
+        let cmd = Self.clusterCommand(c)
         let wire = "/command \(c == .none ? "stopUI" : "requestUI") {url: \(c.url)}"
         guard let client else { report(.droppedNotSubscribed, wire); return }
         // Commit clusterContent ONLY when the command actually reached the box (.sent). Setting it up
@@ -379,6 +432,15 @@ final class ControlsBridge: ObservableObject {
                 self.clusterContent = c
                 if c == .none { AltVideoWindowController.shared.sessionEnded() }
             }
+        }
+    }
+
+    private static func clusterCommand(_ c: ClusterContent) -> UInt8 {
+        switch c {
+        case .none: return OCBM.cmdNavStop
+        case .instructionCard: return OCBM.cmdNavCard
+        case .map: return OCBM.cmdNavStart
+        case .navigationApp: return OCBM.cmdNavApp
         }
     }
 
@@ -407,6 +469,18 @@ final class ControlsBridge: ObservableObject {
         client?.sendNavAppearance(navAppearanceFlags)
     }
 
+    /// The flags as persisted, or nil when the user never changed them (box default in force).
+    private var persistedNavAppearanceFlags: UInt8? {
+        (UserDefaults.standard.object(forKey: Self.navFlagsKey) as? Int).map { UInt8(truncatingIfNeeded: $0) }
+    }
+
+    /// Push the persisted flags, if any, to the current client (F-16). Dropped by the client while
+    /// unsubscribed; called again on the `subscribed` edge and at `eventChannelUp`.
+    func syncPersistedNavAppearance() {
+        guard !isAndroidAuto, let flags = persistedNavAppearanceFlags else { return }
+        client?.sendNavAppearance(flags)
+    }
+
     /// limitedUI — restrict the CarPlay UI as if the vehicle shifted into Drive (true) / release (false).
     func setLimitedUI(_ on: Bool) {
         // AA's nearest equivalent is driving_status — ONE bit where CarPlay has a whole catalogue of
@@ -426,6 +500,13 @@ final class ControlsBridge: ObservableObject {
             return
         }
         let wire = "/command setLimitedUI {limitedUI: \(on)}"
+        // F-18: with no element list in the pushed config the box advertises none in /info and the
+        // command restricts nothing. Refuse ON (OFF stays allowed) and say why.
+        if on, !limitedUIDeclared {
+            lastSent = "⚠︎ Not sent — \(wire) [no limitedUI elements declared in the pushed configuration]"
+            return
+        }
+        wantedLimitedUI = on
         guard let client else { report(.droppedNotSubscribed, wire); return }
         // Commit limitedUIOn only on .sent — don't flip the toggle for a command that didn't reach the phone.
         client.sendCommand(on ? OCBM.cmdLimitedUIOn : OCBM.cmdLimitedUIOff) { [weak self] outcome in
@@ -576,12 +657,62 @@ final class ControlsBridge: ObservableObject {
     func sessionEnded() {
         sessionActive = false
         subscribed = false
+        eventChannelSignalled = false
+        sessionNotice = nil
+        wantedClusterContent = .none
+        wantedLimitedUI = nil
         // Restore-to-off is CORRECT, not a missing feature: on teardown the phone's own cluster/limitedUI
         // state resets too, so replaying our last sticky toggles on the next connect would re-assert state
         // the phone no longer holds (and would need a live session to send anyway). Deliberately no replay.
         clusterContent = .none
         limitedUIOn = false
         lastSent = "—"
+    }
+
+    // MARK: - Phone-session boundaries (box `sessionState` records)
+
+    /// The PHONE session ended or changed while the OCBM link stays up (F-19): what the previous
+    /// phone held no longer holds. State only, no sends. The user's wanted choices are kept for
+    /// `replayForEventChannelUp()`. `subscribed` is the link's state and is not touched.
+    func phoneSessionReset() {
+        if clusterContent != .none { AltVideoWindowController.shared.sessionEnded() }
+        clusterContent = .none
+        limitedUIOn = false
+    }
+
+    /// `eventChannelUp`: commands can reach the iPhone from now (F-15/F-16/F-17). Re-send the
+    /// user's stored choices: appearance + night mode (only if ever set), limited UI (only if the
+    /// user switched it on and elements are declared), nav-appearance flags (only if persisted) and
+    /// the cluster content selection. CarPlay only.
+    func replayForEventChannelUp() {
+        eventChannelSignalled = true
+        guard !isAndroidAuto, let client else { return }
+        refreshLimitedUIDeclared()
+        let state = SessionReplay.State(
+            appearanceTouched: appearanceTouched,
+            mainUIDark: mainUIDark, mainMapDark: mainMapDark, altUIDark: altUIDark, altMapDark: altMapDark,
+            nightMode: nightModeOn,
+            limitedUIWanted: wantedLimitedUI,
+            limitedUIDeclared: limitedUIDeclared,
+            clusterCommand: wantedClusterContent == .none ? nil : Self.clusterCommand(wantedClusterContent),
+            navAppearanceFlags: persistedNavAppearanceFlags)
+        let commands = SessionReplay.commands(for: state)
+        NSLog("[controls] eventChannelUp — replaying \(commands.count) stored command(s)")
+        for c in commands {
+            switch c {
+            case let .appearance(stream, dark, isMap):
+                client.sendAppearance(stream: stream, dark: dark, isMap: isMap)
+            case let .nightMode(on):
+                client.sendNightMode(on)
+            case let .navAppearance(flags):
+                client.sendNavAppearance(flags)
+            case .limitedUI:
+                // Through the normal senders so the committed state follows the send outcome.
+                setLimitedUI(true)
+            case .cluster:
+                setClusterContent(wantedClusterContent)
+            }
+        }
     }
 }
 
@@ -742,6 +873,11 @@ struct MediaControlView: View {
     @ObservedObject var bridge: ControlsBridge
     var body: some View {
         VStack(spacing: 18) {
+            if bridge.aaReturnAvailable {
+                ControlSection("Android Auto", note: "The phone left Android Auto; it is not re-entered automatically.") {
+                    Button("Return to Android Auto") { bridge.returnToAndroidAuto?() }
+                }
+            }
             ControlSection("Transport", note: "HID media buttons (uid 2). Single-press taps.") {
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {

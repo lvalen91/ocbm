@@ -453,6 +453,12 @@ struct AACapability: Sendable {
     /// is expressed by declaring keycodes and NOT declaring a touchscreen (see AAWire).
     let declaresTouchscreen: Bool
 
+    /// Profile option `androidAuto.provideLocation`: declare the LOCATION and SPEED sensors and feed
+    /// them from the host location source (AALocationSensor.swift). Off by default.
+    let provideLocation: Bool
+    /// Sensor types declared after driving status (13) and night mode (10).
+    var locationSensorTypes: [UInt64] { provideLocation ? AASensorFeed.types : [] }
+
     /// Visible (margin-cropped) size inside the codec tier, or 0×0 when the tier is declared whole
     /// (exact tier, or margins disabled). This is the size gearhead lays the UI out in and the space
     /// touch is sent in (`jjd` adds dispLeft/dispTop to incoming pointers; the InputSourceService
@@ -470,6 +476,9 @@ struct AACapability: Sendable {
     /// renderer. Defect 5 (2026-09-04): it was a CarPlay-only toggle that AA ignored. Now false
     /// clamps the tier to ≤1080p (the H.264-only set) and records a note.
     let hevcAllowed: Bool
+    /// Margin-crop anchor option (`androidAuto.marginAnchor`; `AA_MARGIN_ANCHOR=center|top|auto`
+    /// overrides on the bench). Read by the app's crop, not sent to the phone.
+    let marginAnchor: AAMarginAnchor
     /// Video codec to declare: H.265 for the tiers gearhead only encodes with H.265 (when the
     /// profile allows HEVC), or at ≤1080p when the profile PREFERS it (`androidAuto.preferHEVC`;
     /// H.264 is the device-proven path there). `AA_HEVC=1` forces HEVC on any tier for the bench
@@ -547,9 +556,11 @@ struct AACapability: Sendable {
     init(mainWidth: Int, mainHeight: Int, maxFPS: Int, dpi: Int = 160, name: String,
          nightMode: Bool, driverSeat: DriverSeat = .left,
          hevcAllowed: Bool = true, preferHEVC: Bool = false, fitPanelWithMargins: Bool = true,
+         marginAnchor: AAMarginAnchor = .auto,
          drivingMask: DrivingRestrictions = .drivingDefault,
          voiceRateHz: Int = 48000, telephonySink: Bool = false,
          metadata: MetadataServices = .all, touchscreen: Bool = true,
+         provideLocation: Bool = false,
          notes: [String] = [],
          warn: (String) -> Void = { NSLog("[AA] \($0)") }) {
         let env = ProcessInfo.processInfo.environment
@@ -719,6 +730,12 @@ struct AACapability: Sendable {
                  + "(the profile would declare H.264 at this tier)")
         }
         self.hevcAllowed = hevcAllowed
+        if let s = env["AA_MARGIN_ANCHOR"], let a = AAMarginAnchor(rawValue: s) {
+            self.marginAnchor = a
+            if a != marginAnchor { note("AA_MARGIN_ANCHOR override -> margin crop anchor \(a.rawValue)") }
+        } else {
+            self.marginAnchor = marginAnchor
+        }
         self.videoCodecHEVC = hevc
 
         // ── Frame rate ──────────────────────────────────────────────────────────────────────────
@@ -840,6 +857,13 @@ struct AACapability: Sendable {
             note("AA_NO_TOUCH override -> no touchscreen declared (controller-only head unit)")
         }
         self.declaresTouchscreen = touch
+
+        // ── Location / speed sensors (profile option `androidAuto.provideLocation`) ─────────────
+        self.provideLocation = provideLocation
+        if provideLocation {
+            note("provideLocation on -> declaring SENSOR_LOCATION (1) and SENSOR_SPEED (3), fed from the "
+                 + "host location source (Window > Vehicle Data); not verified on a phone")
+        }
 
         self.negotiationNotes = notes
     }

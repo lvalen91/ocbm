@@ -185,18 +185,25 @@ pub fn register(sock: TcpStream, keys: ControlKeys) -> u64 {
 }
 
 /// Drop the sink only if it is still the one registered by `generation`.
-pub fn clear_if(generation: u64) {
+///
+/// Returns `true` when a DIFFERENT connection's sink is live (this one was superseded by a
+/// re-SETUP), `false` when this connection's sink was cleared or no sink is installed.
+pub fn clear_if(generation: u64) -> bool {
     let mut guard = crate::plock(&SINK);
     match guard.as_ref() {
         Some(s) if s.generation == generation => {
             *guard = None;
             eprintln!("[datastream] outbound sink cleared (gen {generation})");
+            false
         }
-        Some(s) => eprintln!(
-            "[datastream] stale connection (gen {generation}) closed; keeping live sink (gen {})",
-            s.generation
-        ),
-        None => {}
+        Some(s) => {
+            eprintln!(
+                "[datastream] stale connection (gen {generation}) closed; keeping live sink (gen {})",
+                s.generation
+            );
+            true
+        }
+        None => false,
     }
 }
 

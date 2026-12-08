@@ -335,6 +335,95 @@ enum AVCCFastPath {
         var wasEmpty: Bool
     }
 
+    /// Queue allowance during `FrameFIFO` warm-up: 30 frames = 1 s at 30 fps, 0.5 s at 60 fps.
+    static let warmupQueueDepth = 30
+
+    /// Decides which access units reach the renderer around a (re)sync point. A decoder that has no
+    /// reference picture cannot decode a P frame, so every P frame offered before the sync keyframe
+    /// is discarded here. Such a discard is not a reference-chain hole: the chain starts at the
+    /// keyframe.
+    struct StreamSyncGate: Equatable {
+        enum Verdict: Equatable {
+            case admit
+            /// P frame ahead of the sync keyframe.
+            case discardPreSync
+        }
+
+        /// True until a keyframe is offered after construction or `resync()`.
+        private(set) var awaitingKeyframe = true
+        /// P frames discarded while awaiting a keyframe, since construction.
+        private(set) var preSyncDiscards: UInt64 = 0
+
+        mutating func offer(keyframe: Bool) -> Verdict {
+            if keyframe { awaitingKeyframe = false; return .admit }
+            guard awaitingKeyframe else { return .admit }
+            preSyncDiscards &+= 1
+            return .discardPreSync
+        }
+
+        /// The reference chain is gone (flush, renderer error, dropped frame, new format).
+        mutating func resync() { awaitingKeyframe = true }
+    }
+
+    /// Decides when a lane's need for a keyframe becomes a request to the owner.
+    ///
+    /// One request stands until a keyframe arrives: every drop, discard and decode failure in
+    /// between is repaired by that same keyframe, so further requests would only make the phone
+    /// send more IDRs. Decode failures are reported asynchronously, after the frames that caused
+    /// them, so failures reported shortly after a keyframe arrived are attributed to frames ahead
+    /// of it and do not raise a request. Time is passed in (monotonic nanoseconds).
+    struct KeyframeNeedTracker: Equatable {
+        enum Origin: Equatable {
+            /// The renderer reported decode failures.
+            case decodeFailure
+            /// A frame was lost or discarded, or the lane was flushed.
+            case frameLost
+        }
+
+        /// A request with no keyframe after this long is repeated on the next need.
+        static let reRequestNs: UInt64 = 1_000_000_000
+        /// Decode failures reported within this time of a keyframe's arrival raise no request.
+        static let failureGraceNs: UInt64 = 250_000_000
+
+        private var outstandingSinceNs: UInt64?
+        private var lastKeyframeNs: UInt64?
+
+        /// True when the owner must be asked for a keyframe now.
+        mutating func need(_ origin: Origin, nowNs: UInt64) -> Bool {
+            if origin == .decodeFailure, let k = lastKeyframeNs, nowNs &- k < Self.failureGraceNs { return false }
+            if let t = outstandingSinceNs, nowNs &- t < Self.reRequestNs { return false }
+            outstandingSinceNs = nowNs
+            return true
+        }
+
+        /// A keyframe access unit arrived on the lane.
+        mutating func keyframeArrived(nowNs: UInt64) {
+            outstandingSinceNs = nil
+            lastKeyframeNs = nowNs
+        }
+    }
+
+    /// Remembers the last codec-config record a lane accepted. The phone repeats the record with
+    /// every keyframe; a byte-identical repeat carries nothing new.
+    struct VideoConfigLatch: Equatable {
+        private var last: [UInt8]?
+        /// True when `raw` equals the last accepted record. Otherwise `raw` becomes the last record.
+        mutating func isRepeat(_ raw: [UInt8]) -> Bool {
+            if last == raw { return true }
+            last = raw
+            return false
+        }
+        /// The last record turned out unusable: the next one is treated as new.
+        mutating func invalidate() { last = nil }
+    }
+
+    /// Whether `VideoDecoder.configure` must build a new format description. A new description
+    /// object restarts the decompression session, so it is built only when the codec or a parameter
+    /// set changed, or when no format exists.
+    static func formatRebuildNeeded(codecChanged: Bool, parameterSetsChanged: Bool, hasFormat: Bool) -> Bool {
+        codecChanged || parameterSetsChanged || !hasFormat
+    }
+
     struct FrameFIFO<Element> {
 
         typealias Outcome = FrameAdmissionOutcome
@@ -362,20 +451,42 @@ enum AVCCFastPath {
         var count: Int { slots.count }
         var isEmpty: Bool { slots.isEmpty }
 
+        /// Warm-up: while set, the queue holds up to `warmupQueueDepth` frames before the drop policy
+        /// engages. The consumer's first hand-off after a (re)sync creates the decompression session
+        /// and blocks for tens of ms (measured 5–160 ms for HEVC 2000x720) while the producer keeps
+        /// delivering; at the steady depth that sheds a P frame directly behind the sync IDR.
+        private(set) var warmup = false
+
+        /// Enter warm-up. Call in the same critical section as the push of the sync keyframe.
+        mutating func beginWarmup() { warmup = true }
+
+        /// The consumer finished one hand-off. Warm-up ends at the first hand-off that leaves the
+        /// queue empty (the consumer has caught up), so the backlog built during warm-up is presented,
+        /// not shed. Returns true when frames remain queued.
+        mutating func consumerFinishedOne() -> Bool {
+            if slots.isEmpty { warmup = false }
+            return !slots.isEmpty
+        }
+
         /// Offer a frame. Never blocks and never fails to make progress: either the frame is queued,
         /// or exactly one frame (queued or incoming) is shed.
         mutating func push(_ value: Element, keyframe: Bool) -> Admission {
             let wasEmpty = slots.isEmpty
             let protected = keyframe || lastAdmittedKeyframe
 
-            if slots.count < depth {
+            let limit = warmup ? max(depth, AVCCFastPath.warmupQueueDepth) : depth
+            if slots.count < limit {
                 slots.append(Slot(value: value, keyframe: keyframe, protected: protected))
                 lastAdmittedKeyframe = keyframe
                 return Admission(outcome: .queued, requestKeyframe: false,
                                  droppedWasKeyframe: nil, wasEmpty: wasEmpty)
             }
 
-            // Full. Rule 1: shed the oldest unprotected frame.
+            // Full. A consumer that did not catch up within the warm-up allowance is stalled, not
+            // warming up: return to the steady depth.
+            warmup = false
+
+            // Rule 1: shed the oldest unprotected frame.
             if let victim = slots.firstIndex(where: { !$0.protected }) {
                 // A hole only needs a fresh IDR if no keyframe FOLLOWS it — an IDR already behind the
                 // victim (or the incoming frame itself) repairs the chain within `depth` frames, so
@@ -414,6 +525,7 @@ enum AVCCFastPath {
         mutating func removeAll() {
             slots.removeAll(keepingCapacity: true)
             lastAdmittedKeyframe = false
+            warmup = false
         }
 
         /// Keyframe flags of the queued frames, oldest → newest. Test/diagnostic accessor.

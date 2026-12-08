@@ -82,6 +82,10 @@ final class VehicleConfigModel {
     // `view_area_anim_ms: <n>` is emitted ONLY when n != 3000 (absent = 3000 on the box). Default
     // here so the fixture stays byte-identical; the non-default branch is a one-line append.
     var viewAreaAnimMs = 3000
+    // `statusBarEdge:` is emitted ONLY when != "auto", `physicalDimensions:` ONLY when both sides of a
+    // panel are 1...2000 mm. Defaults here, so the fixture stays byte-identical.
+    var statusBarEdge = "auto"
+    var mainPhysicalWidthMm = 0, mainPhysicalHeightMm = 0, altPhysicalWidthMm = 0, altPhysicalHeightMm = 0
     var altSafeLeft = 0, altSafeTop = 0, altSafeRight = 0, altSafeBottom = 0
     var altDrawOutsideSafe = false
     var altVideoEnabled = true          // <-- the CLUSTER-ON branch; flip for the OFF document
@@ -133,6 +137,11 @@ final class VehicleConfigModel {
         AudioFormatRow(streamType: 101, audioType: "alert", input: "none", output: "none"),
     ]
     var iapConfigYAML = ""
+    // "Provide GPS to the phone" is OFF, so `metadataYAML` emits no `add:` line and the fixture stays
+    // byte-identical. The ON branch (`metadata.add: [location]` + `iapConfig.location.sentences`) is
+    // exercised by the Swift harness (tests/L10Tests.swift, `YamlEmit` helpers), not here.
+    var provideGPS = false
+    var gpsSentences: Set<String> = ["gga", "rmc"]
 }
 '''
 vc_src = open(os.path.join(root, 'host/MacHost/carlink_macOS/App/VehicleConfig.swift')).read().split('\n')

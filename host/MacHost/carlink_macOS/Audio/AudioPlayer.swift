@@ -66,6 +66,8 @@ final class AudioPlayer: @unchecked Sendable {
         /// quiet-period deadline and whether the restore watcher is alive.
         var isVoiceDucking = false
         var voiceDeadlineNs: UInt64 = 0
+        /// Media gain: phone duck/volume commands, with the voice-activity duck as fallback.
+        var gain = MediaGainModel()
         /// L1: was a bare unsynchronized `var`, written from the main actor (AppDelegate at session
         /// setup) and read from `engineQueue` (`feedPCM`, `scheduleBounded`). Moved into the Mutex
         /// alongside the rest of the bookkeeping state instead of an injected `let`, so the existing
@@ -74,12 +76,10 @@ final class AudioPlayer: @unchecked Sendable {
         var anomalyLog: AVAnomalyLog?
     }
 
-    /// Nav/voice ducking level: media plays at this gain while voice audio is AUDIBLE. The SDK's
-    /// `duckAudio` is "Delegating ducking of audio TO %f" — a target gain — and stock CarPlay ducks
-    /// music to ~20% during nav prompts (the legacy app used 0.2 too), so 0.2 is the default here
-    /// until task #19 wires the parameterized command through. (First cut used 0.8 — "duck by 20%" —
-    /// which is a ~2 dB dip, empirically imperceptible: reported as "does not duck", 2026-07-12.)
-    private static let voiceDuckLevel: Float = 0.2
+    /// Level of the local voice-activity duck. Applies only until the phone sends a `duckAudio` or
+    /// `unduckAudio` in the session; from then on the commanded level drives the media gain
+    /// (`MediaGainModel`).
+    private static let voiceDuckLevel: Float = MediaGainModel.heuristicDuckLevel
     /// Peak-amplitude gate for the voice-activity duck: iOS keeps voice-class streams alive with
     /// CONTINUOUS SILENCE, so packet flow alone would duck media permanently (the 2026-07-12 bug —
     /// constant 0.8 from session start, no audible change on a real prompt). Only a buffer whose
@@ -116,46 +116,32 @@ final class AudioPlayer: @unchecked Sendable {
     /// no drop). This sets media latency + post-pause overhang ≈ this value; 400 ms covers the observed
     /// ≤250 ms burst deficit with margin and is imperceptible for music (no lip-sync to the real-time UI
     /// video, which stays immediate-drop). Voice is NEVER pre-rolled.
-    private static let mediaPrerollSeconds = 0.4
+    private static let mediaPrerollSeconds = AudioPreroll.mediaSeconds
     /// TELEPHONY pre-roll (AA HFP calls over the plain seam, 2026-09-04): the box forwards each 20 ms SCO
     /// frame as it lands, so arrival-paced scheduling ran the 8 kHz voice node dry once every ~3 s
     /// (measured: one-packet "playback underrun" at that cadence on the first live call). Three frames
     /// of cushion absorbs the SCO/USB jitter and is still well under the HFP round-trip budget. Voice
     /// audio from CarPlay keeps its zero-cushion, arrival-paced delivery (that class was clean).
-    static let telephonyPrerollSeconds = 0.06
+    static let telephonyPrerollSeconds = AudioPreroll.telephonySeconds
     private struct BacklogState {
-        /// Seconds of scheduled-but-not-yet-consumed audio, per player node.
-        var queuedSeconds: [ObjectIdentifier: Double] = [:]
+        /// Queued seconds, empty-since stamps, primed flags and restart generations, per player node.
+        /// A `.dataConsumed` handler carries the token of its node at schedule time; a stale token
+        /// means the buffer was flushed by a restart of THAT node (or of the engine), not played.
+        var ledger = AudioBacklogLedger<ObjectIdentifier>()
         /// Drops accumulated since the last drop log (throttled to ~1 line/s).
         var dropCount = 0
         var lastDropLogNs: UInt64 = 0
-        /// A5 underrun signal: uptime-ns stamp when a node's queue last drained to 0 (set in the
-        /// .dataConsumed completion). A packet arriving to a node that sat empty 2 ms..300 ms counts
-        /// as an underrun (below 2 ms is normal back-to-back scheduling; above 300 ms the stream is
-        /// legitimately idle/stopped, not starved).
-        var emptySinceNs: [ObjectIdentifier: UInt64] = [:]
         /// Underruns accumulated since the last underrun log (same ~1 line/s throttle as drops).
         var underrunCount = 0
         var lastUnderrunLogNs: UInt64 = 0
-        /// MEDIA pre-roll (see `mediaPrerollSeconds`): `mediaPrimed` marks a media node past the pre-roll
-        /// threshold (schedule directly). It is the ONLY cross-thread pre-roll field — the completion
-        /// handler clears it when the node drains (re-prime the deep buffer on the next stream); enqueue
-        /// inserts it on crossing. The staging buffers themselves live in engineQueue-only plain properties
-        /// (`mediaStaging`/`mediaStagedSeconds`) so the non-Sendable AVAudioPCMBuffers never cross this mutex.
-        var mediaPrimed: Set<ObjectIdentifier> = []
-        /// L2: bumped by `stop()`/`handleConfigurationChange()`. A `.dataConsumed` handler captures the
-        /// generation at schedule time; if it differs when the handler fires, every buffer flushed by
-        /// that stop/restart is stale and must not re-arm `emptySinceNs` — otherwise a start() + first
-        /// packet within 300 ms logs a false "playback underrun" against a node that never actually ran.
-        var generation: UInt64 = 0
     }
     private let backlog = Mutex(BacklogState())
 
     /// MEDIA pre-roll staging — buffers held per media node until `mediaPrerollSeconds` is accumulated,
     /// then released in order. Touched ONLY on engineQueue (feedPCM/enqueue + stop/config-change, all
     /// serialized there), so these are plain properties, NOT mutex-guarded — keeping the non-Sendable
-    /// AVAudioPCMBuffers off the mutex boundary (region isolation). The cross-thread `mediaPrimed` flag
-    /// lives in BacklogState. Voice nodes never appear here.
+    /// AVAudioPCMBuffers off the mutex boundary (region isolation). The cross-thread primed flag
+    /// lives in the ledger (BacklogState). Voice nodes never appear here.
     private var mediaStaging: [ObjectIdentifier: [AVAudioPCMBuffer]] = [:]
     private var mediaStagedSeconds: [ObjectIdentifier: Double] = [:]
     /// Wall-clock (uptime-ns) when the current priming batch started staging, per media node. Drives the
@@ -216,18 +202,18 @@ final class AudioPlayer: @unchecked Sendable {
             // here — a node left >150 ms "deep" would otherwise be permanently silenced (every new
             // packet dropped against a phantom backlog). Late decrements clamp at 0 in
             // scheduleBounded's handler instead of going negative.
-            backlog.withLock {
-                $0.queuedSeconds.removeAll()
-                $0.emptySinceNs.removeAll()
-                $0.mediaPrimed.removeAll()
-                $0.generation &+= 1   // L2: invalidate in-flight .dataConsumed handlers from before this restart
-            }
+            backlog.withLock { $0.ledger.resetAll() }   // invalidates in-flight .dataConsumed handlers
             mediaStaging.removeAll(); mediaStagedSeconds.removeAll(); mediaStageStartNs.removeAll()  // engineQueue-only
             for t in mediaAgeOutTimers.values { t.cancel() }; mediaAgeOutTimers.removeAll()  // L3
             // audit A3: a stop/restart landing mid-duck must not leave media at voiceDuckLevel until the
             // 1.5 s watcher expires — reset the duck state + mixer here so a fresh session starts at unity.
-            state.withLock { $0.isVoiceDucking = false; $0.voiceDeadlineNs = 0 }
-            mediaMixer.outputVolume = 1.0
+            let gain = state.withLock { s -> Float in
+                s.isVoiceDucking = false; s.voiceDeadlineNs = 0
+                s.gain.setHeuristicDucked(false)
+                return s.gain.gain
+            }
+            gainRampID &+= 1
+            mediaMixer.outputVolume = gain
             do {
                 try engine.start()
                 try mediaPlayer.playAudio()
@@ -338,12 +324,8 @@ final class AudioPlayer: @unchecked Sendable {
         stalledDrops[id] = n
         guard n >= Self.stalledDropsBeforeRestart else { return }
         stalledDrops[id] = 0
-        backlog.withLock {
-            $0.queuedSeconds[id] = 0
-            $0.emptySinceNs.removeValue(forKey: id)
-            $0.mediaPrimed.remove(id)
-            $0.generation &+= 1
-        }
+        // Only this node's generation moves: buffers in flight on other nodes keep their decrement.
+        backlog.withLock { $0.ledger.restart(id) }
         node.stop()
         do {
             if !engine.isRunning { try engine.start() }
@@ -387,19 +369,103 @@ final class AudioPlayer: @unchecked Sendable {
             // stop() flushed every scheduled buffer; their .dataConsumed handlers may or may not
             // have run yet, so clear the backlog counters here — any late decrement clamps at 0
             // in scheduleBounded's handler instead of going negative.
-            backlog.withLock {
-                $0.queuedSeconds.removeAll()
-                $0.emptySinceNs.removeAll()
-                $0.mediaPrimed.removeAll()
-                $0.generation &+= 1   // L2: invalidate in-flight .dataConsumed handlers from before stop()
-            }
+            backlog.withLock { $0.ledger.resetAll() }   // invalidates in-flight .dataConsumed handlers
             mediaStaging.removeAll(); mediaStagedSeconds.removeAll(); mediaStageStartNs.removeAll()  // engineQueue-only
             for t in mediaAgeOutTimers.values { t.cancel() }; mediaAgeOutTimers.removeAll()  // L3
             // audit A3: a stop/restart landing mid-duck must not leave media at voiceDuckLevel until the
             // 1.5 s watcher expires — reset the duck state + mixer here so a fresh session starts at unity.
-            state.withLock { $0.isVoiceDucking = false; $0.voiceDeadlineNs = 0 }
+            state.withLock { $0.isVoiceDucking = false; $0.voiceDeadlineNs = 0; $0.gain.reset() }
+            gainRampID &+= 1
             mediaMixer.outputVolume = 1.0
         }
+    }
+
+    // MARK: - Phone audio commands
+
+    /// Identifies the gain ramp in progress; a newer ramp or a direct write supersedes it.
+    /// engineQueue-only.
+    private var gainRampID: UInt64 = 0
+    private static let maxRampMs = 2000.0
+    private static let rampStepMs = 20.0
+
+    /// Act on a phone `duckAudio` / `unduckAudio` / `flushAudio` / `setVolume`. Any thread.
+    func handlePhoneCommand(_ command: PhoneAudioCommand) {
+        engineQueue.async { [self] in
+            guard state.withLock({ $0.isStarted }) else { return }
+            switch command {
+            case .flush:
+                flushMediaNodes()
+            case .duck(let level, let durationMs):
+                let gain = state.withLock { s -> Float in s.gain.apply(command); return s.gain.gain }
+                Self.logger.info("phone duckAudio — media gain \(gain, format: .fixed(precision: 2)) (level \(level, format: .fixed(precision: 2))) over \(Int(durationMs)) ms")
+                rampMediaGain(to: gain, durationMs: durationMs)
+            case .unduck(let durationMs):
+                let gain = state.withLock { s -> Float in s.gain.apply(command); return s.gain.gain }
+                Self.logger.info("phone unduckAudio — media gain \(gain, format: .fixed(precision: 2)) over \(Int(durationMs)) ms")
+                rampMediaGain(to: gain, durationMs: durationMs)
+            case .setVolume(let level):
+                let gain = state.withLock { s -> Float in s.gain.apply(command); return s.gain.gain }
+                Self.logger.info("phone setVolume — media volume \(level, format: .fixed(precision: 2)), gain \(gain, format: .fixed(precision: 2))")
+                rampMediaGain(to: gain, durationMs: 0)
+            }
+        }
+    }
+
+    /// Phone session ended with the link still up: drop the phone's duck/volume state. Any thread.
+    func resetPhoneAudioState() {
+        engineQueue.async { [self] in
+            state.withLock { $0.gain.reset(); $0.isVoiceDucking = false; $0.voiceDeadlineNs = 0 }
+            gainRampID &+= 1
+            mediaMixer.outputVolume = 1.0
+        }
+    }
+
+    /// Linear ramp of the media mixer in `rampStepMs` steps. engineQueue.
+    private func rampMediaGain(to target: Float, durationMs: Double) {
+        gainRampID &+= 1
+        let id = gainRampID
+        let start = mediaMixer.outputVolume
+        let duration = min(Self.maxRampMs, max(0, durationMs))
+        let steps = Int(duration / Self.rampStepMs)
+        guard steps > 1, start != target else { mediaMixer.outputVolume = target; return }
+        for i in 1...steps {
+            let fraction = Double(i) / Double(steps)
+            engineQueue.asyncAfter(deadline: .now() + duration / 1000 * fraction) { [weak self] in
+                guard let self, self.gainRampID == id else { return }
+                self.mediaMixer.outputVolume = i == steps ? target : start + (target - start) * Float(fraction)
+            }
+        }
+    }
+
+    /// Discard everything queued on the media nodes (scheduled and staged) and keep them playing.
+    /// Voice nodes are untouched. Each node is restarted on its own ledger generation, so the
+    /// completions of the flushed buffers are ignored and no other node's accounting moves.
+    /// engineQueue.
+    private func flushMediaNodes() {
+        var nodes: [AVAudioPlayerNode] = [mediaPlayer]
+        for (key, node) in prewarmed where !key.voice { nodes.append(node) }
+        var discarded = 0.0
+        for node in nodes {
+            let id = ObjectIdentifier(node)
+            discarded += backlog.withLock { b -> Double in
+                let q = b.ledger.queuedSeconds(id)
+                b.ledger.restart(id)
+                return q
+            }
+            discarded += mediaStagedSeconds[id] ?? 0
+            mediaStaging[id] = nil
+            mediaStagedSeconds[id] = nil
+            mediaStageStartNs[id] = nil
+            mediaAgeOutTimers.removeValue(forKey: id)?.cancel()
+            stalledDrops[id] = 0
+            node.stop()
+            if engine.isRunning {
+                do { try node.playAudio() } catch {
+                    Self.logger.error("media node restart after flush failed: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+        }
+        Self.logger.info("phone flushAudio — discarded \(Int(discarded * 1000)) ms of queued media")
     }
 
     // MARK: - Feed Audio
@@ -544,7 +610,7 @@ final class AudioPlayer: @unchecked Sendable {
         let preroll = kind == .mediaAudio ? Self.mediaPrerollSeconds : preroll
         guard preroll > 0 else { scheduleBounded(buffer, on: node, kind: kind); return }
         let id = ObjectIdentifier(node)
-        if backlog.withLock({ $0.mediaPrimed.contains(id) }) {     // steady state → schedule directly
+        if backlog.withLock({ $0.ledger.isPrimed(id) }) {          // steady state → schedule directly
             scheduleBounded(buffer, on: node, kind: kind)
             return
         }
@@ -567,7 +633,8 @@ final class AudioPlayer: @unchecked Sendable {
         // the case where packets stop arriving mid-batch (this arrival-time check alone never fires then).
         let heldNs = now &- (mediaStageStartNs[id] ?? now)
         let ageOut = heldNs >= UInt64(preroll * 1_000_000_000)
-        guard stagedSec >= preroll || ageOut else { return } // still priming → held
+        // 1 µs of slack: the sum of N packet durations can fall one ulp short of N × duration.
+        guard stagedSec + 1e-6 >= preroll || ageOut else { return } // still priming → held
         releaseMediaBatch(id: id, node: node, kind: kind)
     }
 
@@ -575,7 +642,7 @@ final class AudioPlayer: @unchecked Sendable {
     /// primed. Shared by the packet-arrival path and the age-out timer (L3). engineQueue-only.
     private func releaseMediaBatch(id: ObjectIdentifier, node: AVAudioPlayerNode, kind: StreamKind) {
         mediaAgeOutTimers.removeValue(forKey: id)?.cancel()
-        backlog.withLock { _ = $0.mediaPrimed.insert(id) }
+        backlog.withLock { $0.ledger.markPrimed(id) }
         let batch = mediaStaging.removeValue(forKey: id) ?? []
         mediaStagedSeconds[id] = nil
         mediaStageStartNs[id] = nil
@@ -613,38 +680,31 @@ final class AudioPlayer: @unchecked Sendable {
         var dropsToLog: Int?
         var underrunsToLog: Int?
         var underrunDryMs: Double?   // set when THIS packet arrived to a node that had run dry (underrun)
-        var scheduleGeneration: UInt64 = 0
-        let admitted = backlog.withLock { b -> Bool in
-            scheduleGeneration = b.generation
-            if (b.queuedSeconds[id] ?? 0) >= cap {
+        let now = DispatchTime.now().uptimeNanoseconds
+        let admission = backlog.withLock { b -> AudioBacklogLedger<ObjectIdentifier>.Admission in
+            let a = b.ledger.admit(id, seconds: seconds, cap: cap, nowNs: now)
+            if !a.admitted {
                 b.dropCount += 1
-                let now = DispatchTime.now().uptimeNanoseconds
                 if now &- b.lastDropLogNs >= 1_000_000_000 {
                     b.lastDropLogNs = now
                     dropsToLog = b.dropCount
                     b.dropCount = 0
                 }
-                return false
-            }
-            // A5: the node's queue was empty when this packet arrived — if it sat dry for
-            // 2 ms..300 ms, the output rendered silence mid-stream (an underrun). Cheap: one
-            // dict removal per packet, throttled log like drops.
-            let now = DispatchTime.now().uptimeNanoseconds
-            if let emptyAt = b.emptySinceNs.removeValue(forKey: id) {
-                let dryNs = now &- emptyAt
-                if dryNs >= 2_000_000 && dryNs <= 300_000_000 {
-                    b.underrunCount += 1
-                    underrunDryMs = Double(dryNs) / 1_000_000.0   // emit an anomaly event (debounced below)
-                    if now &- b.lastUnderrunLogNs >= 1_000_000_000 {
-                        b.lastUnderrunLogNs = now
-                        underrunsToLog = b.underrunCount
-                        b.underrunCount = 0
-                    }
+            } else if let dryNs = a.underrunDryNs {
+                // The node's queue was empty when this packet arrived and had been for 2 ms..300 ms:
+                // the output rendered silence mid-stream.
+                b.underrunCount += 1
+                underrunDryMs = Double(dryNs) / 1_000_000.0
+                if now &- b.lastUnderrunLogNs >= 1_000_000_000 {
+                    b.lastUnderrunLogNs = now
+                    underrunsToLog = b.underrunCount
+                    b.underrunCount = 0
                 }
             }
-            b.queuedSeconds[id, default: 0] += seconds
-            return true
+            return a
         }
+        let admitted = admission.admitted
+        let token = admission.token
         if let n = dropsToLog { // logged OUTSIDE the lock
             Self.logger.warning("playback backlog over \(Int(cap * 1000))ms — dropped \(n) packet(s)")
         }
@@ -657,23 +717,13 @@ final class AudioPlayer: @unchecked Sendable {
                                tMonoMs: AVAnomalyLog.monoMs(), tWall: Date().timeIntervalSince1970)
         }
         guard admitted else { return }
-        node.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self, scheduleGeneration] _ in
+        node.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self, token] _ in
+            // A stale token means this buffer was flushed by a restart of its node (or of the engine)
+            // after it was scheduled: it was not played, and the counters were already cleared.
+            // A drained node drops its primed flag, so the next stream re-primes its cushion.
             self?.backlog.withLock { b in
-                // L2: a stop()/config-change bumped `generation` after this buffer was scheduled but
-                // before its completion fired — it was flushed, not actually consumed, so its decrement
-                // and (especially) its emptySinceNs re-arm would be against a node that never ran; the
-                // counters were already cleared wholesale by that stop/restart. Drop it.
-                guard b.generation == scheduleGeneration else { return }
-                let remaining = max(0, (b.queuedSeconds[id] ?? 0) - seconds)
-                b.queuedSeconds[id] = remaining
-                // < 1 ms ≈ drained (FP add/sub of the same values can leave a tiny residue).
-                if remaining < 0.001 {
-                    b.emptySinceNs[id] = DispatchTime.now().uptimeNanoseconds
-                    // Media drained → drop its primed flag so the next stream re-primes the deep buffer.
-                    // If the re-fill takes > 300 ms the gap reads as idle (no underrun event); if the burst
-                    // re-primes faster it may log a TRUE-POSITIVE underrun — the node really did run dry.
-                    b.mediaPrimed.remove(id)
-                }
+                _ = b.ledger.consumed(id, seconds: seconds, token: token,
+                                      nowNs: DispatchTime.now().uptimeNanoseconds)
             }
         }
     }
@@ -687,18 +737,25 @@ final class AudioPlayer: @unchecked Sendable {
     /// the signal here.
     private func duckMediaForVoice() {
         let deadline = DispatchTime.now().uptimeNanoseconds + 1_500_000_000
+        // Fallback only: once the phone has sent a duck command in this session it owns the gain.
+        var gain: Float?
         let spawnWatcher = state.withLock { s -> Bool in
+            guard s.gain.heuristicAllowed else { return false }
             s.voiceDeadlineNs = deadline
+            s.gain.setHeuristicDucked(true)
+            gain = s.gain.gain
             if s.isVoiceDucking { return false }
             s.isVoiceDucking = true
             return true
         }
+        guard let gain else { return }
         // Already on engineQueue (feedPCM) — set the mixer directly. UNCONDITIONALLY on every
         // gated voice buffer, not only when spawning the watcher: the write is idempotent, and
         // re-asserting the duck at buffer cadence (~20 ms) means a restore that slips past the
         // watcher's on-queue re-check (below) self-heals within one buffer. This is the second
         // half of the duck/unduck race fix; the first half is in the watcher's expired branch.
-        mediaMixer.outputVolume = Self.voiceDuckLevel
+        gainRampID &+= 1
+        mediaMixer.outputVolume = gain
         guard spawnWatcher else { return }
         Self.logger.info("voice active — ducking media to \(Self.voiceDuckLevel, format: .fixed(precision: 2))")
         Task { [weak self] in
@@ -726,8 +783,14 @@ final class AudioPlayer: @unchecked Sendable {
                     // or it runs after (its 0.2 overwrites our 1.0). Either way the duck wins;
                     // the per-buffer re-assert in duckMediaForVoice covers the remainder.
                     self.engineQueue.async {
-                        guard self.state.withLock({ !$0.isVoiceDucking }) else { return }
-                        self.mediaMixer.outputVolume = 1.0
+                        let restored = self.state.withLock { s -> Float? in
+                            guard !s.isVoiceDucking else { return nil }
+                            s.gain.setHeuristicDucked(false)
+                            return s.gain.gain
+                        }
+                        guard let restored else { return }
+                        self.gainRampID &+= 1
+                        self.mediaMixer.outputVolume = restored
                         Self.logger.info("voice quiet 1.5s — media volume restored")
                     }
                     return
@@ -782,15 +845,16 @@ final class AudioPlayer: @unchecked Sendable {
 
 // MARK: - Wireless-format prestage (user directive 2026-07-11)
 
-/// Decoder for the NON-PCM formats wireless CarPlay negotiates (AAC-LC / AAC-ELD / OPUS — the SDK
-/// audioFormat catalog; wired is always PCM so this class is dormant on the wired transport). One
+/// Decoder for the NON-PCM formats wireless CarPlay negotiates (AAC-LC / AAC-ELD; wired is always PCM
+/// so this class is dormant on the wired transport). Opus (codec 3) is not supported (PCM/AAC only)
+/// and is refused with a log line. One
 /// instance per stream, created the moment the box's SEAM_FORMAT announces a compressed codec — so
 /// the converter is warmed BEFORE the first access unit arrives. Output is host-endian 16-bit
 /// interleaved PCM at the stream's rate/channels, fed to the pre-warmed node via
 /// `AudioPlayer.feedPCM(..., bigEndian: false)`.
 ///
 /// PRESTAGED, NOT YET LIVE-VALIDATED: wireless isn't testable on this bench yet; decode errors log
-/// and drop the AU rather than crash. AAC-LC/ELD/Opus are all native AudioToolbox codecs on macOS.
+/// and drop the AU rather than crash. AAC-LC/ELD are native AudioToolbox codecs on macOS.
 final class CompressedAudioDecoder {
     private static let logger = Logger(subsystem: "com.carlink.audio", category: "CompressedDecoder")
     private let converter: AVAudioConverter
@@ -800,7 +864,8 @@ final class CompressedAudioDecoder {
     let channels: UInt32
     private var maxPacketSize: Int
 
-    /// codec: 1 = AAC-LC, 2 = AAC-ELD, 3 = OPUS (ocbm-proto ACODEC_*). Returns nil for PCM/unknown.
+    /// codec: 1 = AAC-LC, 2 = AAC-ELD (ocbm-proto SEAM_CODEC_*). Returns nil for PCM/unknown, and for
+    /// 3 = Opus, which is refused (not supported: PCM/AAC only).
     init?(codec: UInt8, sampleRate: Double, channels: UInt32) {
         var desc = AudioStreamBasicDescription()
         desc.mSampleRate = sampleRate
@@ -813,8 +878,8 @@ final class CompressedAudioDecoder {
             desc.mFormatID = kAudioFormatMPEG4AAC_ELD
             desc.mFramesPerPacket = 480
         case 3:
-            desc.mFormatID = kAudioFormatOpus
-            desc.mFramesPerPacket = 960
+            Self.logger.error("audio format Opus refused: not supported (PCM/AAC only) (\(sampleRate, format: .fixed(precision: 0))Hz \(channels)ch)")
+            return nil
         default:
             return nil
         }

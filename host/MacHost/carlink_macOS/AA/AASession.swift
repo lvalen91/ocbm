@@ -9,7 +9,8 @@
 // clean BYEBYE. Touch is sent up on the input channel.
 //
 // The session runs on its own thread (blocking transport). All TLS ops are serialized
-// on that thread; touch is enqueued from the UI thread and drained each loop iteration.
+// on that thread; input reports and the head-unit ping are written from a dedicated serial sender
+// queue under sendLock (F-03), not from the event loop.
 
 import AVFoundation
 import Foundation
@@ -50,6 +51,50 @@ final class AASession: @unchecked Sendable {
     /// Set by `shutdown()` — distinguishes a LOCAL, intentional close (app quit, box mode change) from
     /// the phone ending the session on its own, for the "session ended" reason line.
     private var shutdownRequested = false
+    /// Why the session ended; valid after `run()` returns. Written under `touchLock`.
+    private var endCauseStore: AAEndCause = .transportClosed
+    var endCause: AAEndCause { touchLock.lock(); defer { touchLock.unlock() }; return endCauseStore }
+    /// The phone ended the session with its own ByeByeRequest (user exit on the phone).
+    var endedByPhone: Bool { endCause == .remoteByebye }
+    /// Set in `recvMsg` on a TLS decrypt failure. Session thread only.
+    private var decryptFailed = false
+    /// Event-loop liveness and the ByeByeResponse wait (F-30). Under `touchLock`.
+    private var loopRunning = false
+    private var loopEnded = false
+    private let byebyeResponse = DispatchSemaphore(value: 0)
+    /// D11: true after a NATIVE VideoFocusRequest was acknowledged; cleared by a PROJECTED request or
+    /// `requestProjectedFocus()`. Under `touchLock`.
+    private var nativeFocus = false
+    /// Video surface visibility requested by the session: false = hide (NATIVE focus). Any thread.
+    var onVideoFocus: ((Bool) -> Void)?
+    /// P-02 display hold: true = withhold presentation, false = present. Any thread.
+    var onVideoHold: ((Bool) -> Void)?
+    /// P-02 gate. Under `touchLock` (session thread and the ping timer both touch it).
+    private var seedGate = AASeedKeyframeGate(
+        enabled: ProcessInfo.processInfo.environment["AA_SEED_IDR"] != "0",
+        holdSeconds: ProcessInfo.processInfo.environment["AA_SEED_IDR_HOLD_S"].flatMap(Double.init)
+            ?? AASeedKeyframeGate.defaultHoldSeconds)
+    /// F-05 A/B lever: 1 = RELEASE -> LOSS, everything else -> GAIN.
+    private static let focusLegacy = ProcessInfo.processInfo.environment["AA_FOCUS_LEGACY"] == "1"
+    /// F-03: every input report and the head-unit ping are written from this serial queue, under
+    /// `sendLock`, without waiting for an inbound message.
+    private let inputQueue = DispatchQueue(label: "com.carlink.aa.input", qos: .userInteractive)
+    private var pingTimer: DispatchSourceTimer?
+    /// Under `touchLock`.
+    private var pingSchedule = AAPingSchedule(
+        interval: ProcessInfo.processInfo.environment["AA_PING_S"].flatMap(Double.init)
+            ?? AAPingSchedule.defaultInterval,
+        start: ProcessInfo.processInfo.systemUptime)
+    /// Encryption flag of the phone's last PingRequest; the head-unit ping uses the same.
+    /// nil until one arrived (then plain, as aasdk sends it; `AA_PING_ENC=0|1` overrides). `touchLock`.
+    private var phonePingEncrypted: Bool?
+    private static let pingEncOverride: Bool? = {
+        switch ProcessInfo.processInfo.environment["AA_PING_ENC"] {
+        case "1": return true
+        case "0": return false
+        default: return nil
+        }
+    }()
     /// Set when the PHONE's own BYEBYE_REQUEST was received (as opposed to us sending the first one).
     private var remoteByebye = false
     /// Whether MEDIA_ACK is sent on the sink channels; see the VERSION_RESPONSE handler.
@@ -115,18 +160,23 @@ final class AASession: @unchecked Sendable {
 
     // Touch queue (UI thread -> session thread).
     private let touchLock = NSLock()
-    private var touchQueue: [(UInt32, UInt32, UInt64)] = []
-    /// Pending key events, drained on the session thread alongside touches. Same lock: they ride the
-    /// same input channel and must keep their order relative to each other.
-    private var keyQueue: [(AACapability.Key, Bool)] = []
-    /// Pending rotary detents (signed, ±1 per click), drained with the keys.
-    private var scrollQueue: [Int32] = []
     /// LIVE sensor state, which starts at the session-start snapshot and then follows the UI. The
     /// phone re-asks on its own sensor requests, and must be answered with the CURRENT value — not
     /// the value captured when the session opened, or a toggle would silently revert on the next ask.
     private let sensorLock = NSLock()
     private var liveNight: Bool?
     private var liveDriving: Bool?
+    /// LOCATION / SPEED sensors (profile option `androidAuto.provideLocation`; AALocationSensor.swift).
+    /// `sensorFeed` is guarded by `sensorLock`; the timer runs on `sensorQueue` only while a type
+    /// is started.
+    private lazy var sensorFeed = AASensorFeed(declared: cap.locationSensorTypes)
+    private var sensorTimer: DispatchSourceTimer?
+    private let sensorQueue = DispatchQueue(label: "com.carlink.aa.sensor", qos: .utility)
+    /// Timer period; under `AASensorFeed.minPeriodMs`.
+    private static let sensorTickMs = 50
+    /// Bench lever: `AA_LOCATION_TS=epoch_ms` sends LocationData.timestamp as the fix time in
+    /// milliseconds since 1970 ([3P]/unverified). Default 0, the value the DHU sends.
+    private static let locationTimestampEpochMs = ProcessInfo.processInfo.environment["AA_LOCATION_TS"] == "epoch_ms"
     private let start = Date()
 
     // Keyframe-recovery flag: the decoder sets it (any thread) when a P-frame chain
@@ -175,7 +225,27 @@ final class AASession: @unchecked Sendable {
     init?(transport: AAByteTransport, decoder: VideoDecoder, p12Path: String, p12Password: String,
           capability: AACapability, audio: AudioPlayer? = nil, transportLabel: String = "wired",
           log: @escaping (String) -> Void) {
-        guard let tls = AATLS(p12Path: p12Path, password: p12Password) else { return nil }
+        // Start-path steps are logged one by one: a start that stops here leaves the last line as
+        // the place it stopped (2026-12-07: the identity read blocked with nothing logged).
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        func ms() -> String { String(format: "%.0f", Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000) }
+        log("AA start 1/5: reading identity \(p12Path)"
+            + (AAIdentityFile.shared.isReading(p12Path) ? " (an earlier read is still outstanding)" : ""))
+        let p12: Data
+        switch AAIdentityFile.shared.load(p12Path) {
+        case let .success(d): p12 = d
+        case let .failure(why):
+            log("AA identity: ERROR \(why)")
+            log("AA start FAILED at 1/5 after \(ms()) ms")
+            return nil
+        }
+        log("AA identity: read \(p12Path) (\(p12.count) B)")
+        log("AA start 2/5: identity read, \(ms()) ms; importing PKCS#12 + TLS context")
+        guard let tls = AATLS(p12: p12, password: p12Password) else {
+            log("AA start FAILED at 2/5 after \(ms()) ms: PKCS#12 import or TLS context (see [AATLS] in the system log)")
+            return nil
+        }
+        log("AA start 3/5: TLS context ready, \(ms()) ms; waiting for adoption on the main thread")
         self.cap = capability
         self.audio = audio
         self.transport = transport
@@ -196,8 +266,42 @@ final class AASession: @unchecked Sendable {
     /// response declared — sending an undeclared keycode claims a button this head unit never said it
     /// had. The type makes that structural: `AACapability.Key` IS the declared set.
     func enqueueKey(_ key: AACapability.Key, down: Bool) {
-        touchLock.lock(); keyQueue.append((key, down)); touchLock.unlock()
+        // MICROSECONDS SINCE EPOCH, matching openauto's working head unit
+        // (src/autoapp/Service/InputService.cpp:140). Stamped at enqueue (F-03).
+        let ev = AAInputEvent.key(code: key.rawValue, down: down, timestamp: AAInputEvent.keyTimestamp(now: Date()))
+        submitInput(ev, label: "-> key \(key) \(down ? "DOWN" : "UP")")
     }
+
+    /// F-03: hand one input report to the sender queue. The report carries the timestamp taken here;
+    /// the write happens as soon as the queue runs, independent of inbound traffic.
+    private func submitInput(_ ev: AAInputEvent, label: String?) {
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        inputQueue.async { [weak self] in
+            guard let self else { return }
+            let ok = self.sendEnc(AAWire.chInput, AAWire.inputReport, control: false, ev.body())
+            if ev.isTouchDown {
+                let ms = Double(DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000
+                self.log("AA input latency down=\(String(format: "%.2f", ms)) ms "
+                         + "(enqueue->write, sent=\(ok), backlog=\(self.transport.writeBacklog))")
+            }
+            if let label, ok { self.log(label) }
+        }
+    }
+
+    /// D11 user action: take video focus back after a NATIVE request. No-op unless the session is in
+    /// the native-focus state. Returns whether a notification was sent.
+    @discardableResult func requestProjectedFocus() -> Bool {
+        touchLock.lock(); let wasNative = nativeFocus; nativeFocus = false; touchLock.unlock()
+        guard wasNative else { return false }
+        let ok = sendEnc(AAWire.chVideo, AAWire.mediaVideoFocusNotification, control: false,
+                         AAWire.videoFocus(AAWire.videoFocusModeProjected, unsolicited: true))
+        log("-> VIDEO_FOCUS (unsolicited) PROJECTED — user returned to Android Auto (sent=\(ok))")
+        onVideoFocus?(true)
+        return ok
+    }
+
+    /// True while the phone holds NATIVE video focus (D11).
+    var isNativeFocus: Bool { touchLock.lock(); defer { touchLock.unlock() }; return nativeFocus }
 
     /// Push a night-mode change to the phone NOW.
     ///
@@ -231,16 +335,17 @@ final class AASession: @unchecked Sendable {
     /// Enqueue a rotary detent. AA carries this as a RelativeEvent delta, not a button press, so it
     /// has no down/up pair. Thread-safe.
     func enqueueScroll(delta: Int32) {
-        touchLock.lock(); scrollQueue.append(delta); touchLock.unlock()
+        let ev = AAInputEvent.scroll(delta: delta, timestamp: AAInputEvent.keyTimestamp(now: Date()))
+        submitInput(ev, label: "-> scroll \(delta > 0 ? "+" : "")\(delta)")
     }
 
     /// Press and release, for a momentary button. AA expects both edges — a down with no up leaves
     /// the key stuck as far as the phone is concerned.
     ///
-    /// The release is HELD BACK ~90 ms rather than queued immediately behind the press. Enqueuing
-    /// both together drains them in the same pass with effectively the same timestamp, i.e. a
-    /// zero-duration press, which Android's input plumbing is entitled to treat as noise. 90 ms is a
-    /// short human tap and well under the long-press threshold.
+    /// The release is HELD BACK ~90 ms rather than sent immediately behind the press: a
+    /// zero-duration press is something Android's input plumbing is entitled to treat as noise.
+    /// 90 ms is a short human tap and well under the long-press threshold. Each edge is stamped and
+    /// written when it is enqueued (F-03), so the hold is preserved on the wire.
     func tapKey(_ key: AACapability.Key) {
         enqueueKey(key, down: true)
         DispatchQueue.global().asyncAfter(deadline: .now() + 0.09) { [weak self] in
@@ -250,19 +355,39 @@ final class AASession: @unchecked Sendable {
 
     /// Enqueue a touch, in the advertised touchscreen space (see `touchSurface`). Thread-safe.
     func enqueueTouch(x: UInt32, y: UInt32, action: UInt64) {
-        touchLock.lock(); touchQueue.append((x, y, action)); touchLock.unlock()
+        // Touch stays on the session clock (nanoseconds since session start), as before.
+        let ev = AAInputEvent.touch(x: x, y: y, action: action,
+                                    timestamp: AAInputEvent.touchTimestamp(sessionStart: start, now: Date()))
+        submitInput(ev, label: nil)
     }
 
     /// Best-effort clean teardown (called at app quit): send BYEBYE, then drop the
     /// socket so the recv loop ends. Prevents the phone's "Already connected" stale state.
-    func shutdown() {
+    func shutdown(cause: AAEndCause = .boxModeChange) {
         shutdownRequested = true
         // Called from ANY thread (app quit, stopAAOverOCBM) against a session thread that may still be
         // mid-handshake. Before the handshake completes there is no session to say goodbye to, so skip
         // straight to closing the transport — which is what actually ends the recv loop.
         tlsLock.lock(); let ready = tlsReady; tlsLock.unlock()
-        if ready && claimByebye() {
-            _ = sendEnc(AAWire.chControl, AAWire.msgByebyeRequest, control: false, AAWire.byebyeRequest())
+        touchLock.lock()
+        let running = loopRunning
+        let send = AAByePolicy.shouldSend(cause: cause, tlsReady: ready, alreadySent: byebyeSent, loopEnded: loopEnded)
+        if send { byebyeSent = true; endCauseStore = cause }
+        touchLock.unlock()
+        if send {
+            let ok = sendEnc(AAWire.chControl, AAWire.msgByebyeRequest, control: false, AAWire.byebyeRequest())
+            // F-30: bounded wait for the phone's ByeByeResponse before the transport is closed.
+            if AAByePolicy.shouldWaitForResponse(sent: ok, loopRunning: running) {
+                let t0 = DispatchTime.now().uptimeNanoseconds
+                let got = byebyeResponse.wait(timeout: .now() + AAByePolicy.responseWait) == .success
+                let ms = (DispatchTime.now().uptimeNanoseconds &- t0) / 1_000_000
+                log("-> BYEBYE_REQUEST (\(cause.rawValue)); "
+                    + (got ? "<- BYEBYE_RESPONSE after \(ms) ms" : "no BYEBYE_RESPONSE within \(Int(AAByePolicy.responseWait * 1000)) ms"))
+            } else {
+                log("-> BYEBYE_REQUEST (\(cause.rawValue)) sent=\(ok), not waiting for a response")
+            }
+        } else {
+            log("shutdown (\(cause.rawValue)): no BYEBYE_REQUEST (tlsReady=\(ready), session already ended or said goodbye)")
         }
         transport.close()
         // Hide the AA rows in Settings immediately rather than leaving the last tick's rates frozen
@@ -393,6 +518,7 @@ final class AASession: @unchecked Sendable {
                 guard let d else {                // real TLS failure -> end the session
                     log("decrypt FAILED on ch=\(channel) (\(payload.count) B frame). " +
                         "Last frames: \(frameTrace.joined(separator: " | "))")
+                    decryptFailed = true
                     return nil
                 }
                 clearPayload = d
@@ -439,6 +565,7 @@ final class AASession: @unchecked Sendable {
     /// Run the whole session on the calling thread (caller runs it off-main).
     func run() {
         defer { transport.close() }
+        log("AA start 5/5: session thread running; sending VERSION_REQUEST")
 
         // Video-loss recovery: when the decoder drops a frame / needs an IDR, ask the
         // phone for a fresh keyframe (re-assert VideoFocus) to clear pixelation fast.
@@ -455,19 +582,22 @@ final class AASession: @unchecked Sendable {
         guard let (_, _, vid, vbody) = recvMsg(), vid == AAWire.msgVersionResponse else {
             log("expected VERSION_RESPONSE"); return
         }
-        if vbody.count >= 6 {
-            let major = Int(vbody[vbody.startIndex]) << 8 | Int(vbody[vbody.startIndex + 1])
-            let minor = Int(vbody[vbody.startIndex + 2]) << 8 | Int(vbody[vbody.startIndex + 3])
-            let status = Int(vbody[vbody.startIndex + 4]) << 8 | Int(vbody[vbody.startIndex + 5])
-            log("<- VERSION_RESPONSE \(major).\(minor) status=\(status)")
+        // F-06: a short body, a mismatch status or a major below the requested one ends the session
+        // here — no TLS against an unknown protocol version.
+        switch AAVersionCheck.evaluate(body: vbody, requestedMajor: AAWire.versionMajor) {
+        case .abort(let why):
+            log("version check FAILED: \(why)")
+            setEndCause(.handshakeFailure)
+            return
+        case .proceed(let major, let minor, let acks):
+            log("<- VERSION_RESPONSE \(major).\(minor) status=0")
             // gearhead 17.5 constructs its video/audio endpoints with acks DISABLED when the negotiated
             // protocol is >= 6.0 (`ivc.c`: `new jbq(carInfo.e, carInfo.f).t(6, 0)` -> `jdk.o`); every
             // MEDIA_ACK we then send falls through its dispatch and is logged as "Received message
             // with invalid type header: 32772" — 180k lines in one morning on this Pixel, for nothing.
             // We ask for 6.1 (the 2 s IDR interval), so acks are off unless the phone answers < 6.0.
-            mediaAcksEnabled = major < 6
+            mediaAcksEnabled = acks
             if !mediaAcksEnabled { log("media acks disabled — protocol \(major).\(minor) >= 6.0, gearhead ignores them") }
-            if status == 0xFFFF { log("version mismatch — abort"); return }
         }
 
         // 2. Encapsulated TLS handshake.
@@ -530,16 +660,16 @@ final class AASession: @unchecked Sendable {
         if cap.hasMargins {
             log("declaring margins \(cap.margins.w)x\(cap.margins.h) — visible \(cap.touchSize.w)x\(cap.touchSize.h) inside \(cap.resolution.size.w)x\(cap.resolution.size.h); touch in visible space")
         }
-        let sd = AAWire.serviceDiscoveryResponseFull(resolution: videoRes, fps: videoFps,
-                                                     density: cap.density,
-                                                     widthMargin: cap.margins.w, heightMargin: cap.margins.h,
-                                                     tsW: videoW, tsH: videoH,
-                                                     name: cap.name,
-                                                     sinks: cap.audioSinks,
-                                                     driverPosition: cap.driverPosition,
-                                                     metadata: cap.metadata,
-                                                     hevc: cap.videoCodecHEVC,
-                                                     touchscreen: cap.declaresTouchscreen)
+        let sd = AAWire.serviceDiscoveryResponse(for: cap)
+        if cap.provideLocation {
+            let r = LocationFeedService.shared.reading()
+            log("location sensors DECLARED: types " + cap.locationSensorTypes.map(String.init).joined(separator: ",")
+                + " (1 LOCATION, 3 SPEED); source=\(r.kind?.rawValue ?? "none")"
+                + (AASensorFeed.isSimulated(r.kind) ? " SIMULATED" : "")
+                + (Self.locationTimestampEpochMs ? "; AA_LOCATION_TS=epoch_ms" : ""))
+        }
+        sensorLock.lock(); let feed0 = sensorFeed; sensorLock.unlock()
+        AASensorStatus.shared.publish(feed0, active: true)
         if cap.videoCodecHEVC { log("declaring video codec H.265 (tier \(cap.resolution.rawValue)\(ProcessInfo.processInfo.environment["AA_HEVC"] == "1" ? ", AA_HEVC forced" : "")\(cap.hevcAllowed ? "" : ", profile disallows HEVC"))") }
         if cap.metadata.any {
             log("metadata services DECLARED: "
@@ -550,22 +680,138 @@ final class AASession: @unchecked Sendable {
         guard sendEnc(AAWire.chControl, AAWire.msgServiceDiscoveryResponse, control: false, sd) else { return }
 
         // 5. Event loop.
+        touchLock.lock(); loopRunning = true; touchLock.unlock()
+        startPingTimer()
         eventLoop()
+        pingTimer?.cancel()
+        stopSensorFeed()
 
-        // Clean teardown.
-        if claimByebye() {
-            _ = sendEnc(AAWire.chControl, AAWire.msgByebyeRequest, control: false, AAWire.byebyeRequest())
-        }
+        // F-30: no ByeByeRequest from here. An intentional end already sent one in `shutdown()`;
+        // a decrypt failure, a closed transport or the phone's own ByeBye gets none. Marking the
+        // loop ended also stops a later `shutdown()` from sending one into a dead session.
+        touchLock.lock()
+        loopRunning = false; loopEnded = true
+        if remoteByebye { endCauseStore = .remoteByebye }
+        else if shutdownRequested { if !endCauseStore.isLocalIntent { endCauseStore = .boxModeChange } }
+        else if decryptFailed { endCauseStore = .decryptFailure }
+        else { endCauseStore = .transportClosed }
+        let cause = endCauseStore
+        let wasMic = micActive; micActive = false
+        let held = seedGate.reset()
+        touchLock.unlock()
+        byebyeResponse.signal()   // release a `shutdown()` still waiting; harmless otherwise
+        if wasMic { onMicStop?() }
+        if case .release = held { onVideoHold?(false) }
         let endReason = remoteByebye ? "remote BYEBYE"
             : shutdownRequested ? "local shutdown"
+            : decryptFailed ? "decrypt failure (no BYEBYE sent)"
             : "transport closed (stream ended / stall)"
-        log("session ended: \(endReason)")
+        log("session ended: \(endReason) cause=\(cause.rawValue)")
+    }
+
+    // MARK: LOCATION / SPEED sensor feed
+
+    /// A SensorRequest for a type other than driving status / night mode. No-op unless the type was
+    /// declared (`androidAuto.provideLocation`). The first batch goes out on the next timer tick.
+    private func startSensorFeed(type: UInt64, requested: Int64?) {
+        sensorLock.lock()
+        let period = sensorFeed.start(type: type, requestedPeriod: requested)
+        let snap = sensorFeed
+        var created: DispatchSourceTimer?
+        if period != nil, sensorTimer == nil {
+            let t = DispatchSource.makeTimerSource(queue: sensorQueue)
+            t.schedule(deadline: .now(), repeating: .milliseconds(Self.sensorTickMs), leeway: .milliseconds(5))
+            t.setEventHandler { [weak self] in self?.sensorTick() }
+            sensorTimer = t
+            created = t
+        }
+        sensorLock.unlock()
+        guard let period else {
+            log("<- SENSOR_REQUEST type=\(type) — not a declared location-fed sensor, answered OK, nothing sent")
+            return
+        }
+        log(AASensorFeed.startLine(type: type, periodMs: period, requested: requested))
+        AASensorStatus.shared.publish(snap, active: true)
+        created?.resume()
+    }
+
+    /// One scheduling step on `sensorQueue`: read the host location source, send what is due.
+    private func sensorTick() {
+        let now = Date()
+        let reading = LocationFeedService.shared.reading(now: now)
+        let epoch = Self.locationTimestampEpochMs
+        sensorLock.lock()
+        let due = sensorFeed.poll(nowMs: DispatchTime.now().uptimeNanoseconds / 1_000_000,
+                                  fix: reading.fix, feedEnabled: reading.feedEnabled, now: now,
+                                  timestamp: { epoch ? UInt64(max(0, ($0.time.timeIntervalSince1970 * 1000).rounded())) : 0 })
+        sensorLock.unlock()
+        guard !due.isEmpty, let fix = reading.fix else { return }
+        for b in due {
+            let ok = sendEnc(AAWire.chSensor, AAWire.sensorBatch, control: false, b.body)
+            sensorLock.lock()
+            let n = sensorFeed.noteWrite(b, written: ok)
+            let snap = sensorFeed
+            sensorLock.unlock()
+            AASensorStatus.shared.publish(snap, active: snap.isStarted)
+            if case let .location(_, ageMs) = b, let n, AASensorFeed.shouldLog(count: n) {
+                log(AASensorFeed.locationLine(count: n, fix: fix, ageMs: ageMs, kind: reading.kind))
+            }
+        }
+    }
+
+    /// Session end: cancel the timer and report every started type as stopped.
+    private func stopSensorFeed() {
+        sensorLock.lock()
+        let t = sensorTimer; sensorTimer = nil
+        let stopped = sensorFeed.stop()
+        let snap = sensorFeed
+        sensorLock.unlock()
+        t?.cancel()
+        for type in stopped { log(AASensorFeed.stopLine(type: type)) }
+        AASensorStatus.shared.publish(snap, active: false)
+    }
+
+    private func setEndCause(_ c: AAEndCause) { touchLock.lock(); endCauseStore = c; touchLock.unlock() }
+
+    /// F-03: head-unit PingRequest at a fixed interval (see `AAPingSchedule.defaultInterval`), from the
+    /// input sender queue. The same tick runs the P-02 hold timeout, which must not depend on
+    /// inbound video.
+    private func startPingTimer() {
+        touchLock.lock(); let interval = pingSchedule.interval; touchLock.unlock()
+        let t = DispatchSource.makeTimerSource(queue: inputQueue)
+        let tick = interval > 0 ? min(interval, 0.5) : 0.5
+        t.schedule(deadline: .now() + tick, repeating: tick, leeway: .milliseconds(20))
+        t.setEventHandler { [weak self] in self?.senderTick() }
+        pingTimer = t
+        t.resume()
+        log(interval > 0 ? "head-unit ping every \(interval) s" : "head-unit ping disabled (AA_PING_S=0)")
+    }
+
+    private func senderTick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        touchLock.lock()
+        let due = pingSchedule.poll(now: now)
+        let enc = Self.pingEncOverride ?? phonePingEncrypted ?? false
+        let hold = seedGate.poll(now: now)
+        touchLock.unlock()
+        if case .release(let why) = hold {
+            log("P-02 seed hold released: \(why)")
+            onVideoHold?(false)
+        }
+        guard due else { return }
+        let ts = UInt64(now * 1_000_000_000)
+        let ok = sendMsg(AAWire.chControl, AAWire.msgPingRequest, encrypted: enc, control: false, AAWire.pingRequest(ts))
+        touchLock.lock()
+        if ok { pingSchedule.noteSent(timestamp: ts, now: now) }
+        let n = pingSchedule.sent, unanswered = pingSchedule.unanswered
+        touchLock.unlock()
+        if n == 1 { log("-> PING_REQUEST #1 (encrypted=\(enc))") }
+        if unanswered >= 5, n % 5 == 0 { log("AA ping: \(unanswered) unanswered of \(n) sent") }
     }
 
     private func eventLoop() {
         log("waiting for the phone to open channels...")
         while true {
-            drainTouch()
             drainKeyframe()
             maybeLogStats()
             guard let (ch, enc, id, body) = recvMsg() else { log("stream ended"); return }
@@ -574,7 +820,26 @@ final class AASession: @unchecked Sendable {
             if ch == AAWire.chControl && id == AAWire.msgPingRequest {
                 let ts = AAWire.getFieldVarint(body, 1) ?? 0
                 _ = sendMsg(AAWire.chControl, AAWire.msgPingResponse, encrypted: enc, control: false, AAWire.pingResponse(ts))
+                touchLock.lock(); phonePingEncrypted = enc; touchLock.unlock()
                 continue
+            }
+            if ch == AAWire.chControl && id == AAWire.msgPingResponse {
+                let ts = AAWire.getFieldVarint(body, 1) ?? 0
+                let now = ProcessInfo.processInfo.systemUptime
+                touchLock.lock()
+                let rtt = pingSchedule.noteResponse(timestamp: ts, now: now)
+                let n = pingSchedule.answered
+                touchLock.unlock()
+                if let rtt, n == 1 || n % 15 == 0 {
+                    log("AA ping rtt=\(String(format: "%.1f", rtt * 1000)) ms (answered \(n))")
+                }
+                continue
+            }
+            if ch == AAWire.chControl && id == AAWire.msgByebyeResponse {
+                // Answer to the ByeByeRequest `shutdown()` sent (F-30).
+                byebyeResponse.signal()
+                log("<- BYEBYE_RESPONSE")
+                return
             }
             if ch == AAWire.chControl && id == AAWire.msgNavFocusRequest {
                 log("<- NAV_FOCUS_REQUEST -> PROJECTED")
@@ -582,13 +847,16 @@ final class AASession: @unchecked Sendable {
                 continue
             }
             if ch == AAWire.chControl && id == AAWire.msgAudioFocusRequest {
-                let t = AAWire.getFieldVarint(body, 1) ?? AAWire.audioFocusTypeRelease + 1
-                let state = (t == AAWire.audioFocusTypeRelease) ? AAWire.audioFocusStateLoss : AAWire.audioFocusStateGain
+                let t = AAWire.getFieldVarint(body, 1)
+                let state = AAAudioFocus.state(forRequest: t, legacy: Self.focusLegacy)
+                log("<- AUDIO_FOCUS_REQUEST type=\(AAAudioFocus.requestName(t)) -> \(AAAudioFocus.stateName(state))"
+                    + (Self.focusLegacy ? " (AA_FOCUS_LEGACY)" : ""))
                 _ = sendEnc(AAWire.chControl, AAWire.msgAudioFocusNotification, control: false, AAWire.audioFocusNotification(state))
                 continue
             }
             if ch == AAWire.chControl && id == AAWire.msgByebyeRequest {
                 remoteByebye = true
+                log("<- BYEBYE_REQUEST reason=\(AAWire.getFieldVarint(body, 1).map(String.init) ?? "-") — phone ended the session")
                 _ = sendEnc(AAWire.chControl, AAWire.msgByebyeResponse, control: false, Data())
                 _ = claimByebye()   // the phone said goodbye first; don't send one back on teardown
                 return
@@ -631,7 +899,10 @@ final class AASession: @unchecked Sendable {
                     // {1: open bool}. NOT MediaStart/Stop — a mic SOURCE is opened by its own
                     // MicrophoneRequest, and the phone waits on our MicrophoneResponse.
                     let open = (AAWire.getFieldVarint(body, 1) ?? 0) != 0
-                    if open {
+                    if open, shutdownRequested {
+                        // F-33: a MIC OPEN still buffered when the session was shut down.
+                        log("<- MIC OPEN after shutdown — ignored, capture not started")
+                    } else if open {
                         micSessionId = 1
                         let ok = micAvailable()
                         _ = sendEnc(ch, AAWire.micResponse, control: false,
@@ -734,6 +1005,8 @@ final class AASession: @unchecked Sendable {
                 } else if stype == AAWire.sensorTypeNightMode {
                     _ = sendEnc(AAWire.chSensor, AAWire.sensorBatch, control: false,
                                 AAWire.sensorBatchNight(night))
+                } else {
+                    startSensorFeed(type: stype, requested: AAWire.sensorRequestPeriod(body))
                 }
             case (AAWire.chInput, AAWire.inputKeyBindingRequest):
                 // Log what the phone actually ASKED FOR before answering OK. We have always replied
@@ -743,8 +1016,22 @@ final class AASession: @unchecked Sendable {
                 log("<- KEY BINDING REQUEST (\(body.count) B): \(body.map { String(format: "%02x", $0) }.joined())")
                 _ = sendEnc(AAWire.chInput, AAWire.inputKeyBindingResponse, control: false, AAWire.keyBindingResponseOK())
             case (AAWire.chVideo, AAWire.mediaVideoFocusRequest):
-                log("<- VIDEO_FOCUS_REQUEST -> PROJECTED")
-                _ = sendEnc(AAWire.chVideo, AAWire.mediaVideoFocusNotification, control: false, AAWire.videoFocusProjected())
+                // F-04 / D11: parse the requested mode. NATIVE -> acknowledge NATIVE and hide the AA
+                // surface until the user returns or the phone requests PROJECTED.
+                let d = AAVideoFocus.decide(requestedMode: AAWire.getFieldVarint(body, AAVideoFocus.requestModeField))
+                let hex = body.prefix(16).map { String(format: "%02x", $0) }.joined()
+                log("<- VIDEO_FOCUS_REQUEST mode=\(AAVideoFocus.modeName(d.requested)) body=\(hex) -> \(AAVideoFocus.modeName(d.reply))")
+                _ = sendEnc(AAWire.chVideo, AAWire.mediaVideoFocusNotification, control: false,
+                            AAWire.videoFocus(d.reply, unsolicited: false))
+                touchLock.lock()
+                let was = nativeFocus
+                nativeFocus = d.surface == .hide
+                touchLock.unlock()
+                if was != (d.surface == .hide) {
+                    log(d.surface == .hide ? "video focus NATIVE — AA surface hidden until the user returns or the phone requests PROJECTED"
+                                           : "video focus PROJECTED — AA surface shown")
+                    onVideoFocus?(d.surface == .show)
+                }
             case (AAWire.chVideo, AAWire.mediaStart):
                 sessionId = Int64(bitPattern: AAWire.getFieldVarint(body, 1) ?? 0)
                 log("<- MEDIA START (session_id=\(sessionId))")
@@ -768,7 +1055,7 @@ final class AASession: @unchecked Sendable {
                     // until AA's next (sparse) IDR, which is the startup flash/pixelation. Open with a
                     // deep FIFO to absorb the entire warm-up burst losslessly (frames drain in order,
                     // none dropped), then shrink to a live steady-state depth once warm (below).
-                    // CarPlay never touches maxDecodeDepth; its lane keeps VideoDecoder.defaultQueueDepth (3).
+                    // CarPlay never touches maxDecodeDepth; its lane keeps VideoDecoder.defaultQueueDepth.
                     decoder.maxDecodeDepth = Self.aaStartupDecodeDepth
                     decoder.configure(codec: .h264, parameterSets: [s, p])
                     configured = true
@@ -793,6 +1080,20 @@ final class AASession: @unchecked Sendable {
                         if isKF {
                             log("IDR frame #\(dataCount) (\(au.count) B)")
                             sawKeyframe = true
+                            touchLock.lock()
+                            let act = seedGate.keyframe(bytes: au.count, hevc: cap.videoCodecHEVC,
+                                                        now: ProcessInfo.processInfo.systemUptime)
+                            touchLock.unlock()
+                            switch act {
+                            case .hold(let bytes, let limit):
+                                log("P-02 seed IDR \(bytes) B <= \(limit) B — display held until the next IDR")
+                                onVideoHold?(true)
+                            case .release(let why):
+                                log("P-02 seed hold released: \(why)")
+                                onVideoHold?(false)
+                            case .none:
+                                break
+                            }
                         }
                         // Don't decode leading P-frames before the first IDR — they have
                         // no reference and render as garbage until the stream settles.
@@ -956,43 +1257,12 @@ final class AASession: @unchecked Sendable {
     /// Return the video lane to its pre-stream state: no keyframe seen yet, deep startup FIFO, and a
     /// flushed decoder. Used at both MEDIA_START and MEDIA_STOP, which bracket an encoder lifetime.
     private func resetVideoSession() {
+        touchLock.lock(); let act = seedGate.reset(); touchLock.unlock()
+        if case .release(let why) = act { log("P-02 seed hold released: \(why)"); onVideoHold?(false) }
         sawKeyframe = false
         videoWarmShrunk = false
         decoder.maxDecodeDepth = Self.aaStartupDecodeDepth
         decoder.flush()
-    }
-
-    private func drainTouch() {
-        touchLock.lock()
-        let pending = touchQueue; touchQueue.removeAll(keepingCapacity: true)
-        let keys = keyQueue; keyQueue.removeAll(keepingCapacity: true)
-        let scrolls = scrollQueue; scrollQueue.removeAll(keepingCapacity: true)
-        touchLock.unlock()
-        for (x, y, action) in pending {
-            let ts = UInt64(Date().timeIntervalSince(start) * 1_000_000_000)
-            _ = sendEnc(AAWire.chInput, AAWire.inputReport, control: false,
-                        AAWire.inputReportTouch(timestamp: ts, x: x, y: y, action: action))
-        }
-        for (key, down) in keys {
-            // MICROSECONDS SINCE EPOCH, matching openauto's working head unit
-            // (src/autoapp/Service/InputService.cpp:140) — NOT nanoseconds since session start,
-            // which is what we sent and which is both the wrong unit and a near-zero value.
-            // Android's input dispatcher uses event timestamps for ordering and staleness; global
-            // media/mic keys bypass that pipeline while navigation keys go through it, which is
-            // exactly the split observed (media + mic work, HOME/BACK/D-Pad do not).
-            // Touch deliberately left on the old clock for now: it WORKS, and changing two things
-            // at once would make the result unattributable.
-            let ts = UInt64(Date().timeIntervalSince1970 * 1_000_000)
-            _ = sendEnc(AAWire.chInput, AAWire.inputReport, control: false,
-                        AAWire.inputReportKey(timestamp: ts, keycode: key.rawValue, down: down))
-            log("-> key \(key) \(down ? "DOWN" : "UP")")
-        }
-        for delta in scrolls {
-            let ts = UInt64(Date().timeIntervalSince1970 * 1_000_000)
-            _ = sendEnc(AAWire.chInput, AAWire.inputReport, control: false,
-                        AAWire.inputReportScroll(timestamp: ts, delta: delta))
-            log("-> scroll \(delta > 0 ? "+" : "")\(delta)")
-        }
     }
 }
 

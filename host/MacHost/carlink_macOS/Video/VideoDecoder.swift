@@ -61,11 +61,6 @@ final class VideoDecoder: @unchecked Sendable {
     /// ControlServer's `shot` verb. Read on renderQueue only; assign before frames flow. Nil (the
     /// default, and every build without `CARLINK_CTRL_PORT`) costs nothing on the frame path.
     var frameTap: FrameTap?
-    /// Edge-trigger for the renderer-wedged log. renderQueue-confined (drainEnqueue only) — it was
-    /// main-thread-confined until V6 moved the hand-off off main; the confinement discipline is the same
-    /// one, re-homed on the queue that now owns the receiver.
-    private var rendererWedgedLogged = false
-
     /// Invoked (on the decode queue) when the renderer requires a fresh IDR
     /// to resume after a flush. The owner should request a keyframe from the
     /// adapter — without it playback stays frozen until one happens to arrive.
@@ -171,6 +166,36 @@ final class VideoDecoder: @unchecked Sendable {
 
     private let decodeQueue = DispatchQueue(label: "video.decode", qos: .userInitiated)
 
+    /// Sync state of the lane (decodeQueue-confined): P frames are discarded until the next keyframe
+    /// after start, flush, renderer recovery, a dropped access unit or a format rebuild.
+    private var syncGate = AVCCFastPath.StreamSyncGate()
+    /// Turns the lane's keyframe needs (drops, discards, decode failures, flushes) into requests to
+    /// the owner: one request stands until a keyframe arrives.
+    private let keyframeNeeds = Mutex(AVCCFastPath.KeyframeNeedTracker())
+
+    /// Any queue. Ask the owner for a keyframe unless the tracker holds the need back.
+    private func raiseKeyframeNeed(_ origin: AVCCFastPath.KeyframeNeedTracker.Origin, dropped: Bool = false) {
+        let now = DispatchTime.now().uptimeNanoseconds
+        guard keyframeNeeds.withLock({ $0.need(origin, nowNs: now) }) else { return }
+        if dropped { onFrameDropped?() } else { onNeedsKeyFrame?() }
+    }
+    /// P frames discarded ahead of a sync keyframe. Not part of `slotDrops`.
+    let preSyncDiscards = Atomic<UInt64>(0)
+    /// True when the next keyframe handed to the renderer starts a new decompression session
+    /// (decodeQueue-confined). Its hand-off blocks renderQueue while the session is created, so that
+    /// keyframe opens a warm-up window on the enqueue FIFO.
+    private var rendererCold = true
+    /// Sample buffers built under a format generation at or below this value are discarded on
+    /// renderQueue (renderQueue-confined). Set by renderer recovery so P frames of the abandoned
+    /// chain that were already queued never reach the flushed renderer.
+    private var renderStaleThrough: UInt64?
+
+    /// decodeQueue: the reference chain is lost.
+    private func markResync() {
+        syncGate.resync()
+        rendererCold = true
+    }
+
     /// The single queue that owns `receiver` after construction (V6, 2026-09-03).
     ///
     /// WHY THIS IS CORRECT, not merely convenient. `AVSampleBufferVideoRenderer.Receiver` is declared in
@@ -214,11 +239,17 @@ final class VideoDecoder: @unchecked Sendable {
         }
     }
 
-    /// Default depth for both hand-off FIFOs. 3 = the incoming frame plus a 2-frame consumer cushion:
-    /// deep enough to ride out the main-thread/decodeQueue hiccups that were shedding frames every
-    /// ~1 s on device, shallow enough that a genuinely wedged consumer still sheds (never buffers
-    /// unboundedly) and that the added presentation delay stays inside one frame interval at 30–60 fps.
-    static let defaultQueueDepth = 3
+    /// Default depth for both hand-off FIFOs: 30 frames (1 s at 30 fps).
+    ///
+    /// Both consumers present with `enqueueImmediately`, so a backlog is worked off in well under a
+    /// frame interval once the consumer runs again: queueing a frame during a consumer stall adds no
+    /// delay beyond the stall itself, while shedding it breaks the reference chain and costs a
+    /// keyframe. The renderer hand-off of an IDR blocks for tens of ms, and a forced keyframe arrives
+    /// as two IDRs ~80 ms apart; at a depth of 3 that hand-off alone overflowed the queue, the shed
+    /// P frame raised a keyframe request, and the IDRs it produced overflowed the queue again
+    /// (device logs: one request per 500 ms for 3 s). The bound still sheds for a consumer that is
+    /// stalled for longer than the depth.
+    static let defaultQueueDepth = AVCCFastPath.warmupQueueDepth
 
     /// Decode FIFO (USB read queue → decodeQueue). See `AVCCFastPath.FrameFIFO` for the drop policy.
     private let pendingDecode = Mutex(AVCCFastPath.FrameFIFO<PendingAVCC>(depth: VideoDecoder.defaultQueueDepth))
@@ -289,7 +320,7 @@ final class VideoDecoder: @unchecked Sendable {
                 """)
             }
         }
-        if a.requestKeyframe { onFrameDropped?() }
+        if a.requestKeyframe { raiseKeyframeNeed(.frameLost, dropped: true) }
     }
 
     // The display layer's renderer and videoGravity are main-actor-isolated in the macOS 26
@@ -321,11 +352,10 @@ final class VideoDecoder: @unchecked Sendable {
             // Failures, and (with no recovery) the picture FREEZES. OLD avoided this by rebuilding from
             // the in-band IDR so every swap coincided with a keyframe. Skip the rebuild when nothing
             // changed and a format already exists; a genuine mid-stream param change still rebuilds.
-            if codec == self.configuredCodec,
-               parameterSets == self.configuredParameterSets,
-               self.formatDescription != nil {
-                return
-            }
+            guard AVCCFastPath.formatRebuildNeeded(
+                codecChanged: codec != self.configuredCodec,
+                parameterSetsChanged: parameterSets != self.configuredParameterSets,
+                hasFormat: self.formatDescription != nil) else { return }
             self.codec = codec
             switch codec {
             case .h264 where parameterSets.count >= 2:
@@ -386,6 +416,8 @@ final class VideoDecoder: @unchecked Sendable {
         }
         formatDescription = fmt
         formatGeneration &+= 1
+        // A new format description restarts the decompression session, which then needs a keyframe.
+        markResync()
         if let fmt {
             // Log the actual coded resolution the iPhone streams, so the negotiated CarPlay video
             // size is visible without guessing from the window scaler.
@@ -410,7 +442,9 @@ final class VideoDecoder: @unchecked Sendable {
         let isHEVC = codec == .hevc
         let walk = avcc.withUnsafeBytes { AVCCFastPath.walkAVCC($0, isHEVC: isHEVC) }
         guard walk.valid else {
-            Self.logger.error("AVCC frame failed length-walk validation (\(avcc.count, privacy: .public) B) — dropped")
+            Self.logger.error("[\(self.label, privacy: .public)] AVCC frame failed length-walk validation (\(avcc.count, privacy: .public) B) — dropped, requesting keyframe")
+            markResync()
+            raiseKeyframeNeed(.frameLost)
             return
         }
 
@@ -423,27 +457,56 @@ final class VideoDecoder: @unchecked Sendable {
         }
 
         // Steady state: no in-band parameter sets in this AU.
+        if walk.containsIDR {
+            keyframeNeeds.withLock { $0.keyframeArrived(nowNs: DispatchTime.now().uptimeNanoseconds) }
+        }
+        if syncGate.offer(keyframe: walk.containsIDR) == .discardPreSync {
+            preSyncDiscards.wrappingAdd(1, ordering: .relaxed)
+            noteNeedsKeyFrame("awaiting sync keyframe — P frame discarded, nal=\(AVCCFastPath.nalTypeSummary(walk.nalTypeMask))")
+            raiseKeyframeNeed(.frameLost)
+            return
+        }
         if formatDescription == nil {
             // Post-flush: flush-recovery nilled the format + parameter sets and RELIES on this re-seed
             // (the AVCC fast path prepends no in-band SPS/PPS to rebuild from). Only a keyframe can
             // re-seed usefully; a P-frame with no format is undecodable → drop + request an IDR.
             guard walk.containsIDR else {
                 noteNeedsKeyFrame("no format (post-flush) — P-frame dropped, nal=\(AVCCFastPath.nalTypeSummary(walk.nalTypeMask))")
-                onNeedsKeyFrame?()
+                markResync()
+                raiseKeyframeNeed(.frameLost)
                 return
             }
             guard reseedFormatFromConfigured() else {
                 noteNeedsKeyFrame("no format and no usable session parameter sets — IDR dropped")
-                onNeedsKeyFrame?()
+                markResync()
+                raiseKeyframeNeed(.frameLost)
                 return
             }
+            // The re-seed rebuilt the format (which re-arms the gate); this AU is the keyframe.
+            _ = syncGate.offer(keyframe: true)
         }
 
         guard let fmt = formatDescription else { return }
         if let sb = createSampleBufferZeroCopy(avcc: avcc, containsIDR: walk.containsIDR, formatDescription: fmt) {
             enqueue(sb, generation: formatGeneration, keyframe: walk.containsIDR,
                     nalMask: walk.nalTypeMask, arrivalNs: arrivalNs)
+        } else {
+            sampleBufferFailed()
         }
+    }
+
+    /// decodeQueue: an access unit could not be wrapped. The frame is lost, so the chain is broken.
+    private func sampleBufferFailed() {
+        noteNeedsKeyFrame("sample buffer creation failed — frame dropped")
+        markResync()
+        raiseKeyframeNeed(.frameLost)
+    }
+
+    /// Ask the owner for a keyframe for a reason detected outside the decoder (config parse failure,
+    /// malformed access unit). Any thread.
+    func requestKeyFrame(reason: String) {
+        noteNeedsKeyFrame(reason)
+        raiseKeyframeNeed(.frameLost)
     }
 
     /// Throttled, lane-tagged record of WHY the decoder asked for an IDR. `onNeedsKeyFrame` itself stays
@@ -494,7 +557,17 @@ final class VideoDecoder: @unchecked Sendable {
 
         if needsNewFormat { rebuildFormat(reason: "in-band parameter sets") }
 
+        // An AU holding only parameter sets has nothing to display and does not touch the gate.
         guard avccLength > 0, let fmt = formatDescription else { return }
+        if containsIDR {
+            keyframeNeeds.withLock { $0.keyframeArrived(nowNs: DispatchTime.now().uptimeNanoseconds) }
+        }
+        if syncGate.offer(keyframe: containsIDR) == .discardPreSync {
+            preSyncDiscards.wrappingAdd(1, ordering: .relaxed)
+            noteNeedsKeyFrame("awaiting sync keyframe — P frame with in-band parameter sets discarded")
+            raiseKeyframeNeed(.frameLost)
+            return
+        }
         if let sb = createSampleBuffer(nalData: avcc,
                                        displayRanges: displayRanges,
                                        avccLength: avccLength,
@@ -502,6 +575,8 @@ final class VideoDecoder: @unchecked Sendable {
                                        formatDescription: fmt) {
             enqueue(sb, generation: formatGeneration, keyframe: containsIDR,
                     nalMask: nalMask, arrivalNs: arrivalNs)
+        } else {
+            sampleBufferFailed()
         }
     }
 
@@ -795,8 +870,12 @@ final class VideoDecoder: @unchecked Sendable {
         // CMSampleBuffer is not Sendable but is freshly created per frame and handed off exclusively
         // through the Mutex, so parking it in the FIFO is safe.
         nonisolated(unsafe) let sb = sampleBuffer
+        // The first keyframe handed to a cold renderer opens the warm-up window (see `FrameFIFO.warmup`).
+        let openWarmup = keyframe && rendererCold
+        if openWarmup { rendererCold = false }
         let admission = pendingEnqueue.withLock { fifo in
-            fifo.push(PendingSB(sb: sb, generation: generation, keyframe: keyframe,
+            if openWarmup { fifo.beginWarmup() }
+            return fifo.push(PendingSB(sb: sb, generation: generation, keyframe: keyframe,
                                 nalMask: nalMask, arrivalNs: arrivalNs),
                       keyframe: keyframe)
         }
@@ -810,11 +889,16 @@ final class VideoDecoder: @unchecked Sendable {
     private func drainEnqueue() {
         guard let pending = pendingEnqueue.withLock({ $0.pop() }) else { return }
         defer {
-            if pendingEnqueue.withLock({ !$0.isEmpty }) {
+            if pendingEnqueue.withLock({ $0.consumerFinishedOne() }) {
                 renderQueue.async { [weak self] in self?.drainEnqueue() }
             }
         }
         let generation = pending.generation
+        // Built before a renderer recovery: part of the abandoned chain.
+        if let stale = renderStaleThrough {
+            if generation <= stale { return }
+            renderStaleThrough = nil
+        }
         // Closes the arrival → hand-off EWMA (renderQueue — the single writer of that cell). Measured
         // here rather than after `enqueueImmediately` so the number is the queueing delay we control,
         // not the renderer's own call cost.
@@ -824,7 +908,6 @@ final class VideoDecoder: @unchecked Sendable {
         let ready = CMReadySampleBuffer(unsafeBuffer: pending.sb)
         switch self.receiver.enqueueImmediately(ready) {
         case .enqueued:
-            rendererWedgedLogged = false   // clean frame — re-arm the wedged edge log
             // Tap AFTER acceptance, and only accepted frames: a buffer the renderer refused never
             // reaches the screen, and a `shot` that showed it would contradict the picture.
             frameTap?.submit(pending.sb, keyframe: pending.keyframe)
@@ -843,7 +926,9 @@ final class VideoDecoder: @unchecked Sendable {
             // NAL types of the frame it rejected, and how many failures were suppressed since the last
             // line. It fired ~50/s from the main thread — the same thread whose lateness sheds the
             // frames that cause these failures — so rate-limiting it also stops the log feeding the loop.
-            // `onNeedsKeyFrame` stays UNTHROTTLED: recovery latency is the client's ≤1/500 ms to own.
+            // The request goes through `keyframeNeeds`: none while a request is outstanding, and none
+            // for failures reported within 250 ms of a keyframe's arrival (they belong to frames ahead
+            // of it; the keyframe is the repair).
             let suppressed = suppressedFailures.wrappingAdd(1, ordering: .relaxed).newValue
             if Self.throttlePasses(lastFailLogNs) {
                 suppressedFailures.store(0, ordering: .relaxed)
@@ -859,7 +944,7 @@ final class VideoDecoder: @unchecked Sendable {
                 — requesting keyframe to re-sync
                 """)
             }
-            self.onNeedsKeyFrame?()
+            raiseKeyframeNeed(.decodeFailure)
         case .cancelledDueToFlushRequiredToResume(let error):
             // This branch used to log NOTHING, so a session that took it was indistinguishable in the
             // log from one that only ever hit .enqueuedWithDecodeFailures — the two have completely
@@ -872,41 +957,55 @@ final class VideoDecoder: @unchecked Sendable {
                 — flushing + re-seeding the format on the next IDR
                 """)
             }
-            // Decoder needs an IDR after a flush. Flush the receiver, drop the cached format so the
-            // next keyframe re-seeds it (from configuredParameterSets — the AVCC fast path carries no
-            // in-band SPS/PPS), and ask the owner to request a keyframe. Generation-guarded: several
-            // stale frames may hit this branch back-to-back, and a late one must not wipe a format a
-            // newer frame just rebuilt (nor spam duplicate keyframe requests).
-            self.receiver.flush()
-            self.decodeQueue.async {
-                guard self.formatGeneration == generation else { return }
-                self.formatDescription = nil
-                self.currentVPS = nil
-                self.currentSPS = nil
-                self.currentPPS = nil
-                self.formatGeneration &+= 1
-                self.onNeedsKeyFrame?()
-            }
+            recoverRenderer(generation: generation)
         case .cancelledDueToFlush:
             break
         case .cancelledDueToError(let error):
-            // Nav-freeze instrumentation (Agent-3 hypothesis, 2026-08-01): on macOS 27 the renderer's
-            // failed/requires-flush state arrives HERE via the EnqueueResult (the old
-            // `requiresFlushToResumeDecoding`/`status` properties are deprecated for exactly this).
-            // This case currently only logs — no recovery — so if the alt/cluster lane wedges after a
-            // view switch, every later enqueue silently no-ops (altOK keeps climbing) = frozen picture.
-            // Edge-log per lane so a repro pins this vs the configValid latch (logged in OCBMAVBridge)
-            // vs PTS drift (no error at all). Logging only — confirm before writing recovery.
-            if !rendererWedgedLogged {
-                rendererWedgedLogged = true
-                Self.logger.error("[\(self.label, privacy: .public)] renderer WEDGED — enqueueImmediately .cancelledDueToError: \(error.localizedDescription, privacy: .public) (no recovery yet; frames will silently drop until flush)")
+            // The renderer entered its failed state: it accepts nothing further until it is flushed.
+            if Self.throttlePasses(lastFailLogNs) {
+                let ns = error as NSError
+                Self.logger.error("""
+                [\(self.label, privacy: .public)] renderer FAILED — enqueueImmediately .cancelledDueToError \
+                vt=\(ns.domain, privacy: .public):\(ns.code, privacy: .public) gen=\(generation, privacy: .public) \
+                — flushing + requesting keyframe
+                """)
             }
+            recoverRenderer(generation: generation)
         @unknown default:
             break
         }
     }
 
+    /// renderQueue: flush the receiver and restart the lane on the next keyframe. The cached format is
+    /// dropped so that keyframe re-seeds it from `configuredParameterSets`. Generation-guarded on
+    /// both queues: frames of the abandoned chain that are already queued hit this path back to back,
+    /// and a late one must neither flush again nor wipe a format a newer frame rebuilt.
+    private func recoverRenderer(generation: UInt64) {
+        if let stale = renderStaleThrough, generation <= stale { return }
+        renderStaleThrough = generation
+        receiver.flush()
+        frameTap?.flush()
+        decodeQueue.async {
+            guard self.formatGeneration == generation else { return }
+            self.formatDescription = nil
+            self.currentVPS = nil
+            self.currentSPS = nil
+            self.currentPPS = nil
+            self.formatGeneration &+= 1
+            self.markResync()
+            self.raiseKeyframeNeed(.frameLost)
+        }
+    }
+
     // MARK: - Reset
+
+    /// Flush the lane and ask the owner for a keyframe. For resume points where the renderer may have
+    /// dropped its decode state without reporting it (system wake, window visible again).
+    func resync(reason: String) {
+        Self.logger.info("[\(self.label, privacy: .public)] resync — \(reason, privacy: .public)")
+        flush()
+        decodeQueue.async { [weak self] in self?.raiseKeyframeNeed(.frameLost) }
+    }
 
     func flush() {
         // Route through the decode queue first so decodes already in flight
@@ -918,6 +1017,7 @@ final class VideoDecoder: @unchecked Sendable {
         decodeQueue.async { [weak self] in
             guard let self else { return }
             self.frameCount = 0
+            self.markResync()   // the flushed renderer resumes on a keyframe only
             self.pendingDecode.withLock { $0.removeAll() }   // drop any queued-but-undecoded frames
             self.renderQueue.async {
                 self.pendingEnqueue.withLock { $0.removeAll() } // drop decoded-but-unenqueued frames
@@ -945,6 +1045,7 @@ final class VideoDecoder: @unchecked Sendable {
     func clearPresentedFrame() {
         decodeQueue.async {
             self.frameCount = 0
+            self.markResync()
             self.pendingDecode.withLock { $0.removeAll() }
             self.renderQueue.async {
                 self.pendingEnqueue.withLock { $0.removeAll() }
@@ -1013,8 +1114,57 @@ final class FrameTap: @unchecked Sendable {
     /// in the shadow lane, worth knowing when a shot looks wrong.
     let decodeFailures = Atomic<UInt64>(0)
 
+    /// Probe mode (Android Auto margin placement, plan P-04). When set before frames flow, the tap
+    /// decodes KEYFRAMES only and hands each decoded picture to `probe` (VideoToolbox output thread);
+    /// the tap stops decoding once `probe` returns false. `latest` is not updated in this mode.
+    var probe: (@Sendable (CVPixelBuffer) -> Bool)?
+    private let probeDone = Atomic<Bool>(false)
+
+    /// Mean luma (0-255, BT.601 weights on BGRA) per row and per column, every 4th pixel sampled.
+    /// Index 0 = top row / left column.
+    static func lumaLines(_ pb: CVPixelBuffer) -> (rows: [Double], cols: [Double])? {
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return nil }
+        CVPixelBufferLockBaseAddress(pb, .readOnly)
+        defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb) else { return nil }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        let stride = CVPixelBufferGetBytesPerRow(pb)
+        guard w > 0, h > 0 else { return nil }
+        let step = 4
+        var rows = [Double](repeating: 0, count: h)
+        var colSum = [Double](repeating: 0, count: w)
+        var colN = [Int](repeating: 0, count: w)
+        let p = base.assumingMemoryBound(to: UInt8.self)
+        for y in 0..<h {
+            let line = p + y * stride
+            var sum = 0.0
+            var n = 0
+            let sampleCols = y % step == 0
+            var x = 0
+            while x < w {
+                let px = line + x * 4
+                let l = 0.114 * Double(px[0]) + 0.587 * Double(px[1]) + 0.299 * Double(px[2])
+                sum += l; n += 1
+                if sampleCols { colSum[x] += l; colN[x] += 1 }
+                x += step
+            }
+            rows[y] = n > 0 ? sum / Double(n) : 0
+        }
+        // Columns not sampled (x % step != 0) take the nearest sampled column's value.
+        var cols = [Double](repeating: 0, count: w)
+        for x in 0..<w {
+            let sx = x - x % step
+            cols[x] = colN[sx] > 0 ? colSum[sx] / Double(colN[sx]) : 0
+        }
+        return (rows, cols)
+    }
+
     /// Hand the tap a sample buffer the renderer accepted. renderQueue.
     func submit(_ sb: CMSampleBuffer, keyframe: Bool) {
+        if probe != nil {
+            if probeDone.load(ordering: .relaxed) { return }
+            guard keyframe else { return }
+        }
         guard let fmt = CMSampleBufferGetFormatDescription(sb) else { return }
         if session == nil || sessionFormat !== fmt {
             // A new format description object: reuse the session only if VT says it can take it
@@ -1038,6 +1188,10 @@ final class FrameTap: @unchecked Sendable {
             guard let self else { return }
             guard status == noErr, let pb = imageBuffer else {
                 self.decodeFailures.wrappingAdd(1, ordering: .relaxed)
+                return
+            }
+            if let probe = self.probe {
+                if !probe(pb) { self.probeDone.store(true, ordering: .relaxed) }
                 return
             }
             let now = DispatchTime.now().uptimeNanoseconds

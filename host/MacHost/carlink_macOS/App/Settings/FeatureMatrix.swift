@@ -123,7 +123,7 @@ enum Feature: String, CaseIterable, Codable, Sendable, Hashable {
     // Identity & branding
     case headUnitName, branding
     // Display
-    case panelGeometry, frameRate, pixelDensity, insets, videoCodec, altDisplay
+    case panelGeometry, frameRate, pixelDensity, physicalSize, statusBarEdge, insets, videoCodec, altDisplay
     // Appearance
     case theme, statusBar
     // Driving
@@ -160,7 +160,7 @@ enum Feature: String, CaseIterable, Codable, Sendable, Hashable {
     var section: Section {
         switch self {
         case .headUnitName, .branding:                                          return .identity
-        case .panelGeometry, .frameRate, .pixelDensity, .insets, .videoCodec, .altDisplay: return .display
+        case .panelGeometry, .frameRate, .pixelDensity, .physicalSize, .statusBarEdge, .insets, .videoCodec, .altDisplay: return .display
         case .theme, .statusBar:                                                return .appearance
         case .driverPosition, .drivingRestrictions:                             return .driving
         case .powertrain:                                                       return .vehicle
@@ -179,11 +179,13 @@ enum Feature: String, CaseIterable, Codable, Sendable, Hashable {
         case .panelGeometry:         return "Panel resolution"
         case .frameRate:             return "Frame rate"
         case .pixelDensity:          return "Pixel density"
+        case .physicalSize:          return "Physical size"
+        case .statusBarEdge:         return "Status bar / Dock edge"
         case .insets:                return "UI insets"
         case .videoCodec:            return "Video codec"
         case .altDisplay:            return "Second display"
         case .theme:                 return "Appearance"
-        case .statusBar:             return "Status bar"
+        case .statusBar:             return "Hidden status-bar elements"
         case .driverPosition:        return "Driver position"
         case .drivingRestrictions:   return "Driving restrictions"
         case .powertrain:            return "Powertrain and charging"
@@ -208,6 +210,8 @@ enum Feature: String, CaseIterable, Codable, Sendable, Hashable {
         case .panelGeometry:         return "The exact pixel grid of the panel the projection fills."
         case .frameRate:             return "Highest frame rate the panel is driven at (30 or 60)."
         case .pixelDensity:          return "How large UI elements are drawn, as dots per inch."
+        case .physicalSize:          return "Width and height of the panel in millimetres."
+        case .statusBarEdge:         return "Which screen edge the projected status bar / Dock is placed on."
         case .insets:                return "Edges the projected UI must keep clear (curved or occluded corners)."
         case .videoCodec:            return "Whether the phone may encode video as H.265 (HEVC)."
         case .altDisplay:            return "A second projected surface such as an instrument cluster."
@@ -251,7 +255,8 @@ enum Feature: String, CaseIterable, Codable, Sendable, Hashable {
         case (.theme, .carPlay):               return ["enablesUIAppearance", "enablesMapAppearance"]
         case (.drivingRestrictions, .carPlay): return ["limitedUIJapanMaps", "limitedUIPairedDevices", "limitedUIThemeCustomization",
                                                        "limitedUIAutomakerSettings", "limitedUIAutomakerSettingsInfoButton"]
-        case (.powertrain, .carPlay):          return ["vehicleStatusEnabled", "vehicleStatusCaps"]
+        case (.powertrain, .carPlay):          return ["vehicleStatusEnabled", "vehicleStatusCaps", "provideGPS", "gpsSentences"]
+        case (.powertrain, .androidAuto):      return ["aaProvideLocation"]
         // EMPTIED 2026-09-04. `touchScreenHighFidelity` was listed here as CarPlay-exclusive, which
         // put the Touchscreen control inside the CarPlay-only sub-group — but that field is exactly
         // what decides whether ANDROID AUTO declares a touchscreen at all
@@ -365,6 +370,24 @@ enum FeatureMatrix {
             return FeatureSupport(level: .supported, vendorTerm: "dpi", vendorKey: "dpi (SDR VideoConfiguration.density)",
                 effect: "Handed to the phone's virtual display; UI scales as dpi/160 while the tier and margins stay fixed.",
                 verification: .proven("2026-09-04", "AA_DENSITY override observed to rescale gearhead's UI; the profile field replaces the env var"))
+
+        case (.physicalSize, .carPlay):
+            return FeatureSupport(level: .supported, vendorTerm: "physicalDimensions", vendorKey: "displayPanelsConfig.mainDisplayPanel.physicalDimensions",
+                effect: "Declared in /info as widthPhysical / heightPhysical (mm) for the main and the second display when both sides are 1–2000; unset sends nothing (0/0 = unknown).",
+                verification: .unverified("the box emits the pushed values in /info (docs/carplay/04_CAPABILITIES_AND_CONFIG.md physicalDimensions); the effect on the phone's rendering is unverified"))
+        case (.physicalSize, .androidAuto):
+            return FeatureSupport(level: .unsupported, vendorTerm: "—", vendorKey: nil,
+                effect: "Not sent to Android Auto by this app; UI scale there follows the density (dpi).",
+                verification: .unverified("AAWire.swift / AACapability.swift carry no physical-size field (grep 2026-12-07); the Android Auto protocol itself was not checked for one"))
+
+        case (.statusBarEdge, .carPlay):
+            return FeatureSupport(level: .supported, vendorTerm: "statusBarEdge", vendorKey: "videoStreamsConfig.mainVideoStream.viewAreas.statusBarEdge",
+                effect: "Declared in /info as viewAreaStatusBarEdge (Automatic 0 / Bottom 1 / Driver side 2) on the main display's view areas; Automatic sends nothing. Not declared for the second display.",
+                verification: .unverified("the box emits the pushed value in /info (docs/carplay/04_CAPABILITIES_AND_CONFIG.md statusBarEdge); what the phone draws for each value is unverified"))
+        case (.statusBarEdge, .androidAuto):
+            return FeatureSupport(level: .unsupported, vendorTerm: "—", vendorKey: nil,
+                effect: "Not sent to Android Auto by this app.",
+                verification: .unverified("AAWire.swift / AACapability.swift carry no status-bar-edge field (grep 2026-12-07); the Android Auto protocol itself was not checked for one"))
 
         case (.insets, .carPlay):
             return FeatureSupport(level: .supported, vendorTerm: "viewAreas.safeArea", vendorKey: "videoStreamsConfig.mainVideoStream.viewAreas.safeArea",

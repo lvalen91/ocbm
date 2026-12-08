@@ -58,6 +58,20 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   including at the cropped top and bottom edges. T4 is landed; remaining refinements (density from a
   physical panel size, `ui_config.margins` for asymmetric placement, a fallback configuration list)
   are in `../ops/08_FUTURE_TASKS.md`.
+  P-02 seed IDR (`AA/AAPolicy.swift` `AASeedKeyframeGate`): presentation of a video session's first IDR
+  is withheld, decode continuing, until the next IDR or a timeout (default 3 s, `AA_SEED_IDR_HOLD_S`)
+  when that IDR is ≤ 8192 B (H.264) / ≤ 2048 B (H.265); `AA_SEED_IDR=0` disables it.
+
+  Device results: Pixel 10, Android 17, gearhead 18.3.164954, wireless via C2Air, 2400×960 profile;
+  app log (not archived in the repo).
+
+  | Item | Observed |
+  |---|---|
+  | `fitPanelWithMargins` on | declared 2560×1440 H.265, `margins=0x416`; `-> VIDEO CONFIG ready 2560x1024@30`; `<- CODEC_CONFIG (91 B) — HEVC decoder configured` |
+  | Margin probe, third IDR | `luma top=0.0 bottom=0.0 innerV=159.6 … -> vertical=center` (159.5 in a second session): centred crop |
+  | `fitPanelWithMargins` off | `2400x960 is not an Android Auto mode — negotiating 1280x720 (no margins …)`; H.264, `CODEC_CONFIG (29 B)` |
+  | Video focus | `VIDEO_FOCUS_REQUEST` body `10011800` = PROJECTED, `10021800` = NATIVE (phone Exit tile; phone logcat `GH.ActivityTracker: Projected activity start requested … .oem.OEMExitService`). The app answers NATIVE and hides the AA surface (`video focus NATIVE — AA surface hidden …`). "Return to Android Auto" sends an unsolicited `VIDEO_FOCUS` PROJECTED; the phone answers `MEDIA START (session_id=1)` 9 ms later |
+  | P-02 seed IDR | held at 3295 B (H.264) and 1050 B (H.265), released by the next IDR 2.0 s later. No corrupt first frame observed; benefit of the hold: unverified |
 
   **Safe area and view-area switching (2026-12-01).** The Android host takes the same panel-relative
   safe rectangle it sends to CarPlay. It converts each excluded edge to visible AA video pixels,
@@ -135,6 +149,17 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   (`dark` → true, `light` → false, `auto` → this Mac's effective appearance, resolved at the
   AppDelegate call site; source since 2026-09-04, replacing the CarPlay model's `nightMode` boolean).
   Day/Night device-verified.
+- **Location/speed sensors** (`AA/AALocationSensor.swift`, profile `androidAuto.provideLocation`):
+  declared sensor types 13, 10, 1, 3 (gearhead dump `SensorSourceService {sensors=[type=13,type=10,type=1,type=3,]}`).
+  The phone requested LOCATION with field-2 value 0 and SPEED with value 3 (`AA sensor start type=3
+  … (requested=3)`); the field-2 unit is unknown (not milliseconds). With a simulated fix gearhead logs
+  `CarSensorEvent` float values `37.3349 -122.009 0.0 0.0 13.500001 90.0` at ~1 Hz and `CAR_LOCATION
+  allowed`. Whether Maps positions the car from it: unverified. LocationData field numbers and scales:
+  static read of the DHU binary (source table in the file header); the timestamp unit is unverified.
+- **Audio focus, ping, input timing** (Pixel 10, gearhead 18.3): `AUDIO_FOCUS_REQUEST
+  type=GAIN_TRANSIENT` observed and answered GAIN_TRANSIENT; RELEASE is answered LOSS.
+  Head-unit `PING_REQUEST` every 2.0 s, answered, rtt 5.7–173.7 ms. Input writes 0.04–0.14 ms after
+  enqueue (`AA input latency down=…`, 16 samples). Audio and mic: not verified in these runs.
 - **Driver position (2026-09-04):** `ServiceDiscoveryResponse.driver_position` (field 6) comes from
   the neutral profile's `driverPosition` (`left` / `right` / `center` → 2 / 1 / 3). Until 2026-09-04 it
   was the CarPlay model's `rightHandDrive` boolean, which cannot express center. CENTER (3) is

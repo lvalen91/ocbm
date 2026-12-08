@@ -103,7 +103,7 @@ pub(crate) fn events_log() -> bool {
 
 /// `CARPLAY_WIRELESS_METADATA` — the wireless iAP2-tunnel master gate (set only by the wireless
 /// spawn site, `crates/vendor/wireless/src/av.rs`).
-fn wireless_metadata() -> bool {
+pub(crate) fn wireless_metadata() -> bool {
     static V: OnceLock<bool> = OnceLock::new();
     *V.get_or_init(|| std::env::var_os("CARPLAY_WIRELESS_METADATA").is_some())
 }
@@ -475,9 +475,103 @@ struct EventSender {
     cseq: u32,
 }
 
+/// Spawn the event channel's inbound reader for phone session `session`. The thread reports
+/// `eventChannelDown` when it exits, whatever the cause.
+fn spawn_event_reader(
+    session: u32,
+    mut reader: TcpStream,
+    shared: &[u8; 32],
+    alive: Arc<AtomicBool>,
+) -> std::thread::JoinHandle<()> {
+    // Read timeout + session-liveness check so the drain thread exits when the session ends —
+    // otherwise an ABRUPT drop (no FIN) leaves `read()` blocked forever and the thread leaks per
+    // session (the `EVENT` sender is cleared on teardown, but this `try_clone` keeps the fd open).
+    reader.set_read_timeout(Some(Duration::from_millis(500))).ok();
+    let mut rx_chan = ControlChannel::new(derive_event_keys(shared));
+    std::thread::spawn(move || {
+        let mut acc: Vec<u8> = Vec::new();
+        let mut buf = [0u8; 4096];
+        'reader: loop {
+            match reader.read(&mut buf) {
+                Ok(0) => {
+                    // EOF — iPhone closed the event channel (graceful).
+                    eprintln!("[events] reader: EOF — iPhone closed the event channel");
+                    break;
+                }
+                Ok(n) => {
+                    // Decrypt + log iOS→receiver event-channel messages (modesChanged / setUpStreams /
+                    // changeModes — the audio-routing negotiation). Previously drained unparsed.
+                    acc.extend_from_slice(&buf[..n]);
+                    loop {
+                        match rx_chan.decrypt_frame(&acc) {
+                            Ok(Some((pt, used))) => {
+                                acc.drain(..used);
+                                // Parse the message: surface command-response status (#121) and track
+                                // MainScreen focus from modesChanged (#47), instead of the old
+                                // drain-and-only-log-behind-an-env-flag.
+                                handle_inbound_event(&pt);
+                                if let Some(p) = event_dump_path() {
+                                    use std::io::Write as _;
+                                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                                        .create(true).append(true).open(p)
+                                    {
+                                        let _ = f.write_all(&(pt.len() as u32).to_le_bytes());
+                                        let _ = f.write_all(&pt);
+                                    }
+                                }
+                            }
+                            Ok(None) => break, // need more bytes for a full frame
+                            Err(e) => {
+                                // Authenticated stream: the read counter does not advance on a
+                                // failed decrypt, so once we desync EVERY later inbound frame
+                                // fails too — while our outbound half keeps "succeeding" into a
+                                // channel the phone can no longer talk back on. Stop reading
+                                // entirely (mirrors the RCS reader's counter-desync policy in
+                                // session.rs) instead of clearing the buffer and grinding on a
+                                // permanently-dead channel. The variant matters: `Oversized` is
+                                // a protocol violation, not a counter desync.
+                                eprintln!(
+                                    "[events] reader: decrypt failed ({e:?}, {} B buffered) — \
+                                     stopping the inbound reader",
+                                    acc.len()
+                                );
+                                break 'reader;
+                            }
+                        }
+                    }
+                }
+                Err(ref e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    if !alive.load(Ordering::Acquire) {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[events] reader: read error: {e} — stopping the inbound reader");
+                    break;
+                }
+            }
+        }
+        // Every exit above lands here: the inbound half of the event channel is gone.
+        crate::session_state::emit_for(session, crate::session_state::Event::EventChannelDown);
+    })
+}
+
 /// Wire the encrypted event channel after the iPhone connects it (RECORD). Spawns a background reader
 /// that drains inbound bytes (responses / iPhone event notifications) so the socket never backs up.
 pub fn setup(stream: TcpStream, shared: [u8; 32], alive: Arc<AtomicBool>) {
+    setup_for(crate::session_state::current(), stream, shared, alive);
+}
+
+/// Is an event-channel sender installed?
+pub(crate) fn channel_installed() -> bool {
+    crate::plock(&EVENT).is_some()
+}
+
+/// [`setup`] for phone session `session` (the number its `sessionState` records carry).
+pub(crate) fn setup_for(session: u32, stream: TcpStream, shared: [u8; 32], alive: Arc<AtomicBool>) {
     // QC 2026-07-25 (defensive): a fresh event channel means any prior tunnel iAP2 session is dead by
     // definition, so clear it unconditionally here. Tracing showed the stale-session path is not
     // reachable today (a second RECORD without a phase-1 SETUP is a no-op for this function, a fresh
@@ -513,79 +607,9 @@ pub fn setup(stream: TcpStream, shared: [u8; 32], alive: Arc<AtomicBool>) {
     // that reconnects without a clean teardown can't inherit the previous session's started state.
     SESSION_STARTED.store(false, Ordering::Release);
     *crate::plock(&EVENT) = Some(EventSender { stream, chan, cseq: 0 });
-    if let Some(mut reader) = reader {
-        // Read timeout + session-liveness check so the drain thread exits when the session ends —
-        // otherwise an ABRUPT drop (no FIN) leaves `read()` blocked forever and the thread leaks per
-        // session (the `EVENT` sender is cleared on teardown, but this `try_clone` keeps the fd open).
-        reader.set_read_timeout(Some(Duration::from_millis(500))).ok();
-        let mut rx_chan = ControlChannel::new(derive_event_keys(&shared));
-        std::thread::spawn(move || {
-            let mut acc: Vec<u8> = Vec::new();
-            let mut buf = [0u8; 4096];
-            'reader: loop {
-                match reader.read(&mut buf) {
-                    Ok(0) => {
-                        // EOF — iPhone closed the event channel (graceful).
-                        eprintln!("[events] reader: EOF — iPhone closed the event channel");
-                        break;
-                    }
-                    Ok(n) => {
-                        // Decrypt + log iOS→receiver event-channel messages (modesChanged / setUpStreams /
-                        // changeModes — the audio-routing negotiation). Previously drained unparsed.
-                        acc.extend_from_slice(&buf[..n]);
-                        loop {
-                            match rx_chan.decrypt_frame(&acc) {
-                                Ok(Some((pt, used))) => {
-                                    acc.drain(..used);
-                                    // Parse the message: surface command-response status (#121) and track
-                                    // MainScreen focus from modesChanged (#47), instead of the old
-                                    // drain-and-only-log-behind-an-env-flag.
-                                    handle_inbound_event(&pt);
-                                    if let Some(p) = event_dump_path() {
-                                        use std::io::Write as _;
-                                        if let Ok(mut f) = std::fs::OpenOptions::new()
-                                            .create(true).append(true).open(p)
-                                        {
-                                            let _ = f.write_all(&(pt.len() as u32).to_le_bytes());
-                                            let _ = f.write_all(&pt);
-                                        }
-                                    }
-                                }
-                                Ok(None) => break, // need more bytes for a full frame
-                                Err(e) => {
-                                    // Authenticated stream: the read counter does not advance on a
-                                    // failed decrypt, so once we desync EVERY later inbound frame
-                                    // fails too — while our outbound half keeps "succeeding" into a
-                                    // channel the phone can no longer talk back on. Stop reading
-                                    // entirely (mirrors the RCS reader's counter-desync policy in
-                                    // session.rs) instead of clearing the buffer and grinding on a
-                                    // permanently-dead channel. The variant matters: `Oversized` is
-                                    // a protocol violation, not a counter desync.
-                                    eprintln!(
-                                        "[events] reader: decrypt failed ({e:?}, {} B buffered) — \
-                                         stopping the inbound reader",
-                                        acc.len()
-                                    );
-                                    break 'reader;
-                                }
-                            }
-                        }
-                    }
-                    Err(ref e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::TimedOut =>
-                    {
-                        if !alive.load(Ordering::Acquire) {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        eprintln!("[events] reader: read error: {e} — stopping the inbound reader");
-                        break;
-                    }
-                }
-            }
-        });
+    crate::session_state::emit_for(session, crate::session_state::Event::EventChannelUp);
+    if let Some(reader) = reader {
+        spawn_event_reader(session, reader, &shared, alive);
     }
     eprintln!("[events] encrypted command channel ready");
     // NOTE 2026-07-25 (docs/carplay/02_SESSION_LIFECYCLE.md): the iAP2-over-AirPlay tunnel used to be opened HERE, immediately after
@@ -856,6 +880,8 @@ pub(crate) fn dispatch_iap_tunnel_message(data: &[u8]) {
     // `/tmp/carplay_rg_hex` exists or `CARPLAY_RG_HEX` is set (`iap2_core::metadata::RG_HEX_FILE`).
     metadata::log_route_guidance_hex("events", msg_id, body);
     log_route_guidance(msg_id, body);
+    // Feed Start/Stop state for the CH_IAP_TX gate (0xFFFA/0xFFFC, 0xA100/0xA102).
+    crate::iap_tunnel::note_device_message(msg_id);
     // One dispatcher, shared with the wired driver (`iap2_core::metadata::dispatch`). These two
     // paths diverged once — 0x4171 ListUpdate was handled wired and silently dropped here — and the
     // shared function exists so they cannot again.
@@ -1762,5 +1788,54 @@ mod tests {
         log.burst = Some((u32::MAX, None));
         assert!(route_guidance_lines(&mut log, 0x5202, &[]).is_empty());
         assert_eq!(log.burst, Some((u32::MAX, None)));
+    }
+
+    // ---- sessionState: eventChannelDown ---------------------------------------------------------
+    // Driven through `spawn_event_reader` directly: it installs no process-wide state, so these do
+    // not disturb the tests that assert on an absent event channel.
+
+    fn loopback_pair() -> (TcpStream, TcpStream) {
+        let l = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let c = TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        (l.accept().unwrap().0, c)
+    }
+
+    fn down(session: u32) -> String {
+        crate::session_state::json(session, crate::session_state::Event::EventChannelDown)
+    }
+
+    #[test]
+    fn event_reader_reports_event_channel_down_on_peer_eof() {
+        let n = 0xE0F0_0001;
+        let (server, client) = loopback_pair();
+        let h = spawn_event_reader(n, server, &[7u8; 32], Arc::new(AtomicBool::new(true)));
+        assert_eq!(crate::session_state::tests::captured(&down(n)), 0, "still reading");
+        drop(client);
+        h.join().unwrap();
+        assert_eq!(crate::session_state::tests::captured(&down(n)), 1);
+    }
+
+    #[test]
+    fn event_reader_reports_event_channel_down_on_decrypt_failure() {
+        use std::io::Write as _;
+        let n = 0xE0F0_0002;
+        let (server, mut client) = loopback_pair();
+        let h = spawn_event_reader(n, server, &[7u8; 32], Arc::new(AtomicBool::new(true)));
+        // A well-formed length prefix followed by bytes that cannot authenticate.
+        client.write_all(&[4, 0, 1, 2, 3, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
+        h.join().unwrap(); // the reader stops although the peer is still connected
+        assert_eq!(crate::session_state::tests::captured(&down(n)), 1);
+        drop(client);
+    }
+
+    #[test]
+    fn event_reader_reports_event_channel_down_when_the_session_ends() {
+        let n = 0xE0F0_0003;
+        let (server, _client) = loopback_pair();
+        let alive = Arc::new(AtomicBool::new(true));
+        let h = spawn_event_reader(n, server, &[7u8; 32], alive.clone());
+        alive.store(false, Ordering::Release);
+        h.join().unwrap(); // exits on its next 500 ms poll
+        assert_eq!(crate::session_state::tests::captured(&down(n)), 1);
     }
 }

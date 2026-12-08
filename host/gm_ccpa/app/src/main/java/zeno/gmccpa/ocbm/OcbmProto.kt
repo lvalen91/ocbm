@@ -39,6 +39,9 @@ object Ocbm {
     const val CH_ALT_VIDEO: Int = 0x0024
     const val CH_INPUT: Int = 0x0030
     const val CH_MIC: Int = 0x0031
+
+    /** host->box iAP2 accessory message: `[msg id u16 BE][TLV body]`. Results return as CH_METADATA JSON. */
+    const val CH_IAP_TX: Int = 0x0032
     const val CH_MGMT: Int = 0x0040
 
     /** App-driven SETUP relay. Inert with `appDrivenSetup: false` — the box only relays when asked. */
@@ -63,6 +66,7 @@ object Ocbm {
             CH_ALT_VIDEO -> "ALT_VIDEO"
             CH_INPUT -> "INPUT"
             CH_MIC -> "MIC"
+            CH_IAP_TX -> "IAP_TX"
             CH_MGMT -> "MGMT"
             CH_RTSP -> "RTSP"
             CH_LOG -> "LOG"

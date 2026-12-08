@@ -351,8 +351,16 @@ impl AudioFormatEntry {
             );
             return None;
         }
-        let input = parse_format_mask(&self.input)?;
-        let output = parse_format_mask(&self.output)?;
+        let (input, in_refused) = parse_format_mask(&self.input)?;
+        let (output, out_refused) = parse_format_mask(&self.output)?;
+        if (in_refused || out_refused) && output == 0 {
+            eprintln!(
+                "[config] audio.formats entry type={} dropped: no supported output format left \
+                 after refusal",
+                self.stream_type
+            );
+            return None;
+        }
         Some(AudioFormatSpec {
             stream_type: self.stream_type,
             audio_type: self.audio_type.clone().filter(|s| !s.is_empty()),
@@ -364,12 +372,21 @@ impl AudioFormatEntry {
 
 /// Parse a `|`-joined list of audio-format names into an OR'd `audioFormat` bitmask. Empty string = 0
 /// (omit the key). An unrecognized name returns `None` so the caller can skip the entry (logged).
-fn parse_format_mask(s: &str) -> Option<i64> {
+/// `opus_*` tokens are refused (OCBM supports PCM and AAC only): each is logged and removed, the
+/// remaining tokens are kept, and the returned flag is `true` so the caller can drop a row left
+/// without an output format.
+fn parse_format_mask(s: &str) -> Option<(i64, bool)> {
     if s.trim().is_empty() {
-        return Some(0);
+        return Some((0, false));
     }
     let mut mask = 0i64;
+    let mut refused = false;
     for part in s.split('|') {
+        if part.trim().starts_with("opus_") {
+            eprintln!("[config] audio format opus_* refused: not supported (PCM/AAC only)");
+            refused = true;
+            continue;
+        }
         match audio_format_bit(part) {
             Some(b) => mask |= b,
             None => {
@@ -381,7 +398,7 @@ fn parse_format_mask(s: &str) -> Option<i64> {
             }
         }
     }
-    Some(mask)
+    Some((mask, refused))
 }
 
 /// Apple `AccessoryConfig` (`enables*` toggles — docs/carplay/03_SDK_GROUND_TRUTH.md §2). Only the toggles the box acts on are
@@ -600,9 +617,68 @@ pub struct ViewAreaEntry {
     /// stream's second entry (`VehicleConfig::second_main_view_area`).
     #[serde(default)]
     pub initial: bool,
+    /// Apple's `ViewAreaConfig.statusBarEdge`: `auto` | `bottom` | `driver`, case-insensitive
+    /// (`/info` `viewAreaStatusBarEdge` 0 / 1 / 2, type-110 only). Held as a raw YAML value so a
+    /// value of the wrong type or spelling is refused at the point of use ([`Self::status_bar_edge`])
+    /// instead of failing the whole pushed document.
+    #[serde(default, rename = "statusBarEdge")]
+    pub status_bar_edge: Option<serde_yaml::Value>,
+}
+
+/// `statusBarEdge` authoring value -> `/info` `viewAreaStatusBarEdge` ordinal (Auto 0, Bottom 1,
+/// Driver 2). `Err` carries the refused value for the log.
+pub fn parse_status_bar_edge(v: &serde_yaml::Value) -> Result<i64, String> {
+    let Some(s) = v.as_str() else {
+        return Err(format!("{v:?}"));
+    };
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(0),
+        "bottom" => Ok(1),
+        "driver" => Ok(2),
+        _ => Err(format!("{s:?}")),
+    }
+}
+
+/// Bounds of one `physicalDimensions` side, millimetres.
+pub const PHYSICAL_MM_RANGE: std::ops::RangeInclusive<i64> = 1..=2000;
+
+/// `physicalDimensions {width, height}` (mm) -> `(widthPhysical, heightPhysical)`. Both sides must be
+/// integers inside [`PHYSICAL_MM_RANGE`]; anything else (one side absent, zero, negative, above the
+/// bound, non-integer, not a mapping) is refused with the reason in `Err`.
+pub fn parse_physical_dimensions(v: &serde_yaml::Value) -> Result<(i64, i64), String> {
+    let side = |k: &str| -> Result<i64, String> {
+        match v.get(k) {
+            None => Err(format!("{k} absent")),
+            Some(x) => match x.as_i64() {
+                Some(n) if PHYSICAL_MM_RANGE.contains(&n) => Ok(n),
+                Some(n) => Err(format!("{k} {n} outside {}..={} mm", PHYSICAL_MM_RANGE.start(), PHYSICAL_MM_RANGE.end())),
+                None => Err(format!("{k} {x:?} is not an integer")),
+            },
+        }
+    };
+    if !v.is_mapping() {
+        return Err(format!("{v:?} is not a {{width, height}} mapping"));
+    }
+    Ok((side("width")?, side("height")?))
 }
 
 impl ViewAreaEntry {
+    /// Effective `viewAreaStatusBarEdge` ordinal: 0 when the key is absent, the parsed ordinal when
+    /// valid, and 0 with one log line when the value is refused. `what` names the entry in the log.
+    pub fn status_bar_edge(&self, what: &str) -> i64 {
+        match self.status_bar_edge.as_ref().map(parse_status_bar_edge) {
+            None => 0,
+            Some(Ok(n)) => n,
+            Some(Err(bad)) => {
+                eprintln!(
+                    "[vehicle_config] *** {what} statusBarEdge {bad} REFUSED — expected \
+                     auto|bottom|driver; keeping 0 (auto) ***"
+                );
+                0
+            }
+        }
+    }
+
     /// Effective `drawUIOutsideSafeArea`, accepting BOTH placements: Apple's (on the entry) and the
     /// legacy nested-inside-`safeArea` spelling this crate used to require. Either being true wins, so
     /// pre-existing YAML written against the old shape keeps working.
@@ -776,6 +852,29 @@ pub struct DisplayPanelConfig {
     /// HEVC, appDrivenSetup and metadata tier along with it).
     #[serde(default, rename = "displayProperties")]
     pub display_properties: Vec<String>,
+    /// Apple's `DisplayPanelConfig.physicalDimensions` (`ConfigSize`, mm) -> `/info`
+    /// `widthPhysical`/`heightPhysical`. Raw YAML value, validated at the point of use
+    /// ([`Self::physical_mm`]) so a bad value is refused without failing the whole document.
+    #[serde(default, rename = "physicalDimensions")]
+    pub physical_dimensions: Option<serde_yaml::Value>,
+}
+
+impl DisplayPanelConfig {
+    /// Effective `(widthPhysical, heightPhysical)` in mm: `(0, 0)` when the key is absent or its
+    /// value is refused (one log line; see [`parse_physical_dimensions`]).
+    pub fn physical_mm(&self, what: &str) -> (i64, i64) {
+        match self.physical_dimensions.as_ref().map(parse_physical_dimensions) {
+            None => (0, 0),
+            Some(Ok(mm)) => mm,
+            Some(Err(why)) => {
+                eprintln!(
+                    "[vehicle_config] *** {what} physicalDimensions REFUSED — {why}; keeping 0/0 \
+                     (unknown) ***"
+                );
+                (0, 0)
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -867,6 +966,22 @@ impl VehicleConfig {
         if let Some(a) = self.second_main_view_area() {
             base.main_view_area_2 = Some(a);
         }
+        // statusBarEdge — MAIN stream only (type-110 gating; the alt list is never consulted). The
+        // second entry's value is read only when that entry carries an area.
+        let main_areas = &self.video_streams_config.main_video_stream.view_areas;
+        base.main_status_bar_edge =
+            main_areas.first().map_or(0, |e| e.status_bar_edge("mainVideoStream.viewAreas[0]"));
+        base.main_status_bar_edge_2 = match (base.main_view_area_2, main_areas.get(1)) {
+            (Some(_), Some(e)) => e.status_bar_edge("mainVideoStream.viewAreas[1]"),
+            _ => 0,
+        };
+        // physicalDimensions (mm) — main panel and the first alt panel.
+        let panels = &self.display_panels_config;
+        base.main_physical_mm = panels.main_display_panel.physical_mm("mainDisplayPanel");
+        base.alt_physical_mm = panels
+            .alt_display_panels
+            .first()
+            .map_or((0, 0), |p| p.physical_mm("altDisplayPanels[0]"));
         if let Some(stream) = self.video_streams_config.alt_video_streams.first() {
             let (aw, ah) = (
                 stream.pixel_dimensions.width,
@@ -2237,12 +2352,43 @@ metadata:
 
     #[test]
     fn explicit_formats_win_over_preset() {
-        let y = "audio:\n  preset: wired_pcm\n  formats:\n    - {type: 102, audioType: media, out: opus_48k_mono}\n";
+        let y = "audio:\n  preset: wired_pcm\n  formats:\n    - {type: 102, audioType: media, out: aac_lc_48k_stereo}\n";
         let dev = VehicleConfig::from_yaml(y.as_bytes())
             .unwrap()
             .apply(base());
         assert_eq!(dev.audio_formats.len(), 1);
-        assert_eq!(dev.audio_formats[0].output_formats, 1 << 30); // opus_48k_mono
+        assert_eq!(dev.audio_formats[0].output_formats, 1 << 23); // aac_lc_48k_stereo
+    }
+
+    #[test]
+    fn opus_tokens_are_refused_and_rows_keep_their_other_tokens() {
+        let y = "audio:\n  formats:\n\
+                 \x20   - {type: 100, audioType: telephony, in: opus_24k_mono|aac_eld_16k_mono, out: opus_24k_mono|aac_eld_16k_mono}\n\
+                 \x20   - {type: 102, audioType: media, out: opus_48k_mono}\n\
+                 \x20   - {type: 101, audioType: alert, in: opus_16k_mono, out: aac_eld_48k_stereo}\n";
+        let dev = VehicleConfig::from_yaml(y.as_bytes())
+            .unwrap()
+            .apply(base());
+        // Row 2 (Opus-only output) is dropped; rows 1 and 3 keep their non-Opus tokens.
+        assert_eq!(dev.audio_formats.len(), 2);
+        assert_eq!(dev.audio_formats[0].stream_type, 100);
+        assert_eq!(dev.audio_formats[0].input_formats, 1 << 26);
+        assert_eq!(dev.audio_formats[0].output_formats, 1 << 26);
+        assert_eq!(dev.audio_formats[1].stream_type, 101);
+        assert_eq!(dev.audio_formats[1].input_formats, 0);
+        assert_eq!(dev.audio_formats[1].output_formats, 1 << 25);
+        const OPUS_BITS: i64 = (1 << 28) | (1 << 29) | (1 << 30);
+        for f in &dev.audio_formats {
+            assert_eq!(f.input_formats & OPUS_BITS, 0);
+            assert_eq!(f.output_formats & OPUS_BITS, 0);
+        }
+        // A list whose only row is Opus resolves to no rows → the base default is kept.
+        let y = "audio:\n  formats:\n    - {type: 102, out: opus_48k_mono}\n";
+        let dev = VehicleConfig::from_yaml(y.as_bytes())
+            .unwrap()
+            .apply(base());
+        assert_eq!(dev.audio_formats, base().audio_formats);
+        assert_eq!(crate::info::audio_format_bit("opus_48k_mono"), None);
     }
 
     #[test]
@@ -2580,5 +2726,81 @@ oemIconConfig:
                 "longUserAlert"
             ]
         );
+    }
+
+    // ---- statusBarEdge / physicalDimensions ---------------------------------------------------
+
+    #[test]
+    fn status_bar_edge_values_parse_case_insensitively_and_unknowns_are_refused() {
+        let v = |s: &str| serde_yaml::from_str::<serde_yaml::Value>(s).unwrap();
+        assert_eq!(parse_status_bar_edge(&v("auto")), Ok(0));
+        assert_eq!(parse_status_bar_edge(&v("Bottom")), Ok(1));
+        assert_eq!(parse_status_bar_edge(&v("DRIVER")), Ok(2));
+        for bad in ["top", "2", "true", "[bottom]", "~"] {
+            assert!(parse_status_bar_edge(&v(bad)).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn status_bar_edge_reaches_device_config_and_a_refused_value_keeps_zero() {
+        let with = |e0: &str, e1: &str| {
+            let y = TWO_AREAS
+                .replace("      drawUIOutsideSafeArea: false\n      initial: true\n", &format!("      initial: true\n{e1}"))
+                .replace("      drawUIOutsideSafeArea: false\n", &format!("      drawUIOutsideSafeArea: false\n{e0}"));
+            VehicleConfig::from_yaml(y.as_bytes()).expect("parse").apply(base())
+        };
+        let d = with("", "");
+        assert_eq!((d.main_status_bar_edge, d.main_status_bar_edge_2), (0, 0));
+        let d = with("      statusBarEdge: driver\n", "      statusBarEdge: Bottom\n");
+        assert_eq!((d.main_status_bar_edge, d.main_status_bar_edge_2), (2, 1));
+        // A refused value keeps 0 and the rest of the document still applies.
+        let d = with("      statusBarEdge: sideways\n", "      statusBarEdge: 2\n");
+        assert_eq!((d.main_status_bar_edge, d.main_status_bar_edge_2), (0, 0));
+        assert_eq!((d.display_width, d.display_height), (1080, 1920));
+        assert!(d.main_view_area_2.is_some());
+    }
+
+    #[test]
+    fn status_bar_edge_on_the_alt_stream_is_never_read() {
+        let y = "\
+videoStreamsConfig:
+  altVideoStreams:
+  - pixelDimensions: { width: 800, height: 480 }
+    viewAreas:
+    - viewArea: { originX: 0, originY: 0, width: 800, height: 480 }
+      statusBarEdge: driver
+";
+        let d = VehicleConfig::from_yaml(y.as_bytes()).expect("parse").apply(base());
+        assert_eq!((d.main_status_bar_edge, d.main_status_bar_edge_2), (0, 0));
+    }
+
+    #[test]
+    fn physical_dimensions_reach_device_config_within_bounds_only() {
+        let with = |main: &str, alt: &str| {
+            let y = format!(
+                "displayPanelsConfig:\n  mainDisplayPanel:\n    pixelDimensions: {{ width: 1920, height: 720 }}\n{main}  altDisplayPanels:\n  - displayPanelID: DisplayPanel.Alt1\n{alt}"
+            );
+            VehicleConfig::from_yaml(y.as_bytes()).expect("parse").apply(base())
+        };
+        let d = with("", "");
+        assert_eq!((d.main_physical_mm, d.alt_physical_mm), ((0, 0), (0, 0)));
+        let d = with(
+            "    physicalDimensions: { width: 300, height: 113 }\n",
+            "    physicalDimensions: { width: 2000, height: 1 }\n",
+        );
+        assert_eq!((d.main_physical_mm, d.alt_physical_mm), ((300, 113), (2000, 1)));
+        for bad in [
+            "{ width: 300 }",
+            "{ width: 0, height: 0 }",
+            "{ width: 300, height: -1 }",
+            "{ width: 2001, height: 100 }",
+            "{ width: 300.5, height: 100 }",
+            "big",
+        ] {
+            let line = format!("    physicalDimensions: {bad}\n");
+            let d = with(&line, &line);
+            assert_eq!((d.main_physical_mm, d.alt_physical_mm), ((0, 0), (0, 0)), "{bad}");
+            assert_eq!((d.display_width, d.display_height), (1920, 720), "{bad}");
+        }
     }
 }

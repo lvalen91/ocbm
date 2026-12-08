@@ -20,6 +20,8 @@
 		4D7348358DFDEB3184D6BDC4 /* AVCCFastPath.swift in Sources */ = {isa = PBXBuildFile; fileRef = E99619ED90D8A712CF462814 /* AVCCFastPath.swift */; };
 		5F7CE6B984AFC92F114C298F /* AirPlayModeWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5C350822AD0C059E863C314B /* AirPlayModeWire.swift */; };
 		61857EEA69A0F3C40EC0733F /* OCBMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDB08250206061CED735FF1C /* OCBMClient.swift */; };
+		AA77770000000000000041 /* InputSequencing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000042 /* InputSequencing.swift */; };
+		AA77770000000000000043 /* AudioBacklog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000044 /* AudioBacklog.swift */; };
 		6F615A475FEC0E0C6B2D6618 /* AirPlayEvents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 07D0E25A558DF47164AF4FA9 /* AirPlayEvents.swift */; };
 		6FC92D087FE046A071CA3E67 /* SyntheticBox.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7480E009D68383F1F6357BB /* SyntheticBox.swift */; };
 		7B8AC1B92562645FB2F245C1 /* VehicleConfig.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4ED801E0B69109D86E5D8F57 /* VehicleConfig.swift */; };
@@ -82,6 +84,8 @@
 		E7480E009D68383F1F6357BB /* SyntheticBox.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyntheticBox.swift; sourceTree = "<group>"; };
 		E99619ED90D8A712CF462814 /* AVCCFastPath.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AVCCFastPath.swift; path = ../carlink_macOS/Video/AVCCFastPath.swift; sourceTree = "<group>"; };
 		EDB08250206061CED735FF1C /* OCBMClient.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = OCBMClient.swift; path = ../carlink_macOS/OCBM/OCBMClient.swift; sourceTree = "<group>"; };
+		AA77770000000000000042 /* InputSequencing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = InputSequencing.swift; path = ../carlink_macOS/OCBM/InputSequencing.swift; sourceTree = "<group>"; };
+		AA77770000000000000044 /* AudioBacklog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = AudioBacklog.swift; path = ../carlink_macOS/Audio/AudioBacklog.swift; sourceTree = "<group>"; };
 		EEC6A92026F7A6191AD7880C /* SeamReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeamReader.swift; sourceTree = "<group>"; };
 		F3D775B6329B1A5FD6C1C9B1 /* AirPlayTestHostApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AirPlayTestHostApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -96,6 +100,8 @@
 				AC675660C03F739309DA1B58 /* InputTypes.swift */,
 				5C9FE6229B0957ACF3D8DD1B /* OCBMAVDecrypt.swift */,
 				EDB08250206061CED735FF1C /* OCBMClient.swift */,
+				AA77770000000000000042 /* InputSequencing.swift */,
+				AA77770000000000000044 /* AudioBacklog.swift */,
 				B285C83090B16D530DD9F9A4 /* OCBMFraming.swift */,
 				6297F5350DFD38DE76DA74AB /* SessionFailureTracker.swift */,
 				98AA4F396FC8C4B279EAF1BE /* StreamMetrics.swift */,
@@ -274,6 +280,8 @@
 				D52FD5F583415C8CC2B30CCE /* MirrorVideoDecoder.swift in Sources */,
 				3B395A2F60939B6278F062D1 /* OCBMAVDecrypt.swift in Sources */,
 				61857EEA69A0F3C40EC0733F /* OCBMClient.swift in Sources */,
+				AA77770000000000000041 /* InputSequencing.swift in Sources */,
+				AA77770000000000000043 /* AudioBacklog.swift in Sources */,
 				AD0437A8FCCBB2D680D01725 /* OCBMFraming.swift in Sources */,
 				CD895C31207FA0FAA8A4A6EE /* SeamReader.swift in Sources */,
 				16BA8EC9FD564E10EF8DC24C /* SessionController.swift in Sources */,

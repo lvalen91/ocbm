@@ -118,8 +118,8 @@ cannot be stripped, so a reversed declaration causes an unrecoverable `0x1D03` (
 | Payload — param 6, ours to send | Its Start/Stop — param 7, phone sends | Declared today |
 |---|---|---|
 | 0x0D01 RoadObjectDetectionUpdate, Accessory (`spec.rs IAP2_MESSAGES 0x0D01`) | 0x0D00 / 0x0D02, both Device (`spec.rs IAP2_MESSAGES 0x0D00/0x0D02`) | no — would also need ident param 33 RoadObjectDetectionComponent |
-| 0xFFFB LocationInformation, Accessory (`spec.rs IAP2_MESSAGES 0xFFFB`) | 0xFFFA / 0xFFFC, both Device (`spec.rs IAP2_MESSAGES 0xFFFA/0xFFFC`) | no — would also need ident param 22 LocationInformationComponent. **NOT implemented as a sender** — `crates/vendor/metadata/src/location.rs` has parsers only (`parse_location_information`, `parse_start_location_information`, `merge`); no 0xFFFB builder exists anywhere, and Identify param 22's `build_location_information_component` has zero callers. |
-| 0xA101 VehicleStatusUpdate, Accessory (`spec.rs IAP2_MESSAGES 0xA101`) | 0xA100 / 0xA102, both Device (`spec.rs IAP2_MESSAGES 0xA100/0xA102`) | no — see the ⚠️ at the SESSION-CRITICAL opt-in identify components comment block in `message.rs` before touching ident param 21 |
+| 0xFFFB LocationInformation, Accessory (`spec.rs IAP2_MESSAGES 0xFFFB`) | 0xFFFA / 0xFFFC, both Device (`spec.rs IAP2_MESSAGES 0xFFFA/0xFFFC`) | opt-in (`features.rs` row `location`, Identify param 22); §5.9 |
+| 0xA101 VehicleStatusUpdate, Accessory (`spec.rs IAP2_MESSAGES 0xA101`) | 0xA100 / 0xA102, both Device (`spec.rs IAP2_MESSAGES 0xA100/0xA102`) | opt-in (`features.rs` row `vehicle_status`, Identify param 21); §5.9 and the SESSION-CRITICAL opt-in identify components comment block in `message.rs` |
 | 0xB102 AccessoryBluetoothLowEnergyUpdate, Accessory (`spec.rs IAP2_MESSAGES 0xB102`) | 0xB100 / 0xB107, both Device (`spec.rs IAP2_MESSAGES 0xB100/0xB107`) | no |
 
 Two ids in §2 are Device-sourced but have **no accessory-sendable subscribe**: both halves of their
@@ -132,11 +132,24 @@ trigger pair are Device-sourced. Nothing goes in param 6 for them; only the phon
   (`spec.rs IAP2_MESSAGES 0x6800`) and gates 0x6801 DeviceHIDReport only. 0x6807's counterpart 0x6806 StartNativeHID is
   `Source::Device` (`spec.rs IAP2_MESSAGES 0x6806`).
 
-⚠️ **`features::Feature` cannot express the inverted shape.** `sent_ids` is the trigger's start/stop and
-`received_ids` is `updates` (`features.rs` `sent_ids`/`received_ids`), so a naive
-`Feature { start: 0xFFFA, stop: 0xFFFC, updates: &[0xFFFB] }` declares BOTH backwards, and the same holds for
-0xA100/0xA101. Any implementation of either (vehicle status is Workstream C item C-4 in
-`docs/carplay/04_CAPABILITIES_AND_CONFIG.md`) needs the inverted shape first.
+**Inverted shape in `features::Feature`** (`features.rs`):
+
+| Item | Fact |
+|---|---|
+| `Trigger::AccessoryFeed { data, start, stop }` | device sends `start`/`stop` → param 7 (`received_ids`); accessory sends `data` → param 6 (`sent_ids`); no subscribe is sent |
+| `Trigger::SendOnly { id }` | one accessory-sourced id, param 6 only; no row uses it |
+| `Feature::arms: &[Arm]` | `Arm::Usb`, `Arm::AirPlayTunnel`; the BT-time `TransportComponent::Wireless` arm is not an `Arm` and never reads the table |
+| `Feature::opt_in` | row declared only when the pushed `metadata.add` names it; `tier` does not select it |
+| `Feature::component` | Identify component the row is tied to (`location` → param 22, `vehicle_status` → param 21) |
+
+Opt-in rows (ids: `tools/i2mspec_dump.py --message 0xFFFA|0xFFFB|0xFFFC|0xA100|0xA101|0xA102 --text`, `--message 0x1D01 --text`):
+
+| Row | data (param 6) | start / stop (param 7) | component |
+|---|---|---|---|
+| `location` | 0xFFFB LocationInformation | 0xFFFA StartLocationInformation / 0xFFFC StopLocationInformation | param 22 LocationInformationComponent |
+| `vehicle_status` | 0xA101 VehicleStatusUpdate | 0xA100 / 0xA102 | param 21 VehicleStatusComponent |
+
+The i2mspec text states no dependency between param 21 and 0xA100-0xA102; the pairing is a box rule.
 
 Direction is machine-checked for what we declare: `declared_message_lists_are_direction_correct`
 (`message.rs`) asserts every param-6 id is `Source::Accessory` and every param-7 id is
@@ -254,6 +267,8 @@ the field selectors for the subscribe body.
 - **Tier selection:** per docs/carplay/04_CAPABILITIES_AND_CONFIG.md, the app's pushed config selects WHICH TIER (and skip list);
   landed 2026-08-10 (§5.2 MIGRATED paragraph).
 - **Table content** (ids, selectors, which tier each feature belongs to): compiled, not app-pushed.
+- **Opt-in rows** (`location`, `vehicle_status`): selected only by the pushed `metadata.add` list
+  (`features::active_for(tier, np, rg, skip, add, arm)`); `active_with_skip` never selects them.
 - The levers of §5.2 are the app-less bench path only.
 
 Before the table, these were three hand-maintained lists in three files, and they drifted: 0x4157 and
@@ -312,7 +327,7 @@ CARPLAY_METADATA_SKIP=power,destination          # environment equivalent of ski
   strand a working session. **Re-arm after any box reboot** with `echo extended > /tmp/carplay_metadata`.
 
 **MIGRATED 2026-08-10 (docs/carplay/04_CAPABILITIES_AND_CONFIG.md B3) — these levers are now the APP-LESS BENCH PATH ONLY.** Tier
-selection rides the app-pushed `metadata: {tier, skip}` section.
+selection rides the app-pushed `metadata: {tier, skip, add}` section.
 
 - **Emitters.** The app emits the section in every config push. macOS: Settings ▸ Vehicle ▸ Data feeds ▸
   Metadata declaration + Skip features (`VehicleTab.swift` Data feeds section; emitter
@@ -322,8 +337,15 @@ selection rides the app-pushed `metadata: {tier, skip}` section.
 - **Arming.** Each daemon arms it once per process before its Identify: iap2d at startup and again at
   SendIdentify, carplayd per control connection (`iap2d/src/main.rs` at startup and at SendIdentify,
   `carplayd/src/main.rs` config load), via `iap2_core::config::Iap2Config::arm_metadata_policy`
-  (`config.rs`) → `features::arm_pushed_policy` (`features.rs`). First-arm-wins, so one link's
-  declaration and its subscribes always come from one snapshot.
+  (`config.rs`) → `features::arm_pushed_policy_with_add` (`features.rs`). First-arm-wins; the snapshot
+  holds tier + skip + add, so one link's declaration and its subscribes always come from one snapshot.
+- **Add.** `metadata: {tier, skip, add}`; `add` names opt-in rows (`location`, `vehicle_status`).
+  `features::resolve_add` refuses unknown names and tier-row names
+  (`[features] pushed metadata.add '<name>' REFUSED ...`). `add` without `tier` is refused
+  (`[iap2-config] metadata.add ... REFUSED — no metadata.tier ...`). `add` absent = params 6/7, subscribe
+  sequence and Identify bytes unchanged on every arm (`message.rs` tests
+  `no_add_is_byte_identical_on_every_arm`, `add_never_reaches_the_bt_time_identify`,
+  `add_does_not_change_the_subscribe_sequence`). The bench levers carry no add list. Component and arm conditions, host emitters: §5.9.
 - **Precedence:** **pushed > env > file > compiled `proven`**. With an app connected the re-arm
   instruction above has no effect; raise the tier in the app. The app-pushed path REFUSES `rx-only`,
   and the app re-pushes on every SUBSCRIBE, so no re-arm is needed.
@@ -394,6 +416,9 @@ Learned from the device, not inferred. Enforcement:
   `unpaired_starts_are_exactly_the_documented_exceptions`), and
   `every_start_is_paired_with_apples_own_stop` checks the Stop is Apple's own.
 - Rule 2: rider dependencies (`Trigger::RidesOn`) plus the test `no_receive_is_declared_without_its_send`.
+- Rule 5: structural in `features.rs` (`Trigger::AccessoryFeed`), checked by
+  `declared_directions_match_apples_catalog`, `every_start_is_paired_with_apples_own_stop`,
+  `no_receive_is_declared_without_its_send`.
 - Rule 3: a test assertion (`subscribe_tier_never_exceeds_the_declared_send_tier`).
 - Rule 4 (consent): not encoded; not representable as a protocol invariant.
 
@@ -407,6 +432,9 @@ Learned from the device, not inferred. Enforcement:
    0x4157/0x4170 were sent this way with nothing coming back (§4).
 4. **Some feeds need user consent.** 0x4170 prompts for Contacts & Favorites on the iPhone. The prompt
    is driven by the iAP2 declaration, not by any Bluetooth profile (§6.4).
+5. **An accessory feed's device Start/Stop go in param 7 only, with its data id in param 6**
+   (0xFFFA/0xFFFC with 0xFFFB; 0xA100/0xA102 with 0xA101). From Apple's `source` field (§2.1), not from a
+   device result; not verified on hardware.
 
 A `0x1D03` is unrecoverable within a session: params 6/7 are in `REQUIRED_IDENT_PARAMS`, so the retry is
 byte-identical, the second reject aborts, and the session is cleared with no auth, no identify and no
@@ -523,6 +551,88 @@ Because 0x5201 ids 16–18 and 0x5202 id 12 are dropped, lane guidance cannot be
 (`message.rs`, param 30 comment); that code comment records that the claimed 2026-07-29 `0x5204` delivery contradicts the
 gate, but that capture is not archived (§2 table row for 0x5204), so the gate is **UNVERIFIED either way** (2026-10-19: 0x5204 was live-delivered without sub 8 declared, which weighs against
 the gate, but is counted at the box, not an archived capture).
+
+#### 5.9 Accessory feeds and CH_IAP_TX
+
+| Item | Hardware status |
+|---|---|
+| param 22 + `location` row, AirPlayTunnel arm | accepted by iOS (one run, "Device run" below) |
+| `location`, Usb arm; param 21 + `vehicle_status`, either arm | not verified |
+| device 0xFFFA / 0xA100; phone handling of a host-authored 0xFFFB / 0xA101 | not observed |
+
+**Declaration** (`message.rs` `build_ident_info_full`, `effective_add`). An opt-in row is declared only if all hold:
+
+| Condition | `location` | `vehicle_status` |
+|---|---|---|
+| named in pushed `metadata.add` (§5.2) | yes | yes |
+| arm | Usb, AirPlayTunnel | Usb, AirPlayTunnel |
+| component content in the pushed identity | `iapConfig.location.sentences` resolved ≥ 1 | `iapConfig.vehicleStatus` block pushed |
+| component not excluded by a `0x1D03` retry | param 22 | param 21 |
+
+Otherwise the row is not declared, with a log line (`[ident] metadata.add '<name>' ...`), and the Identify
+bytes equal the no-add body. Param 22 is emitted after param 21, Identifier 4, Name = accessory name.
+Param 21 is emitted whenever `iapConfig.vehicleStatus` is pushed, with or without the `vehicle_status` row.
+`message::declared_sent_ids(ident_body)` returns the param-6 list of an Identify body.
+Tests (`features.rs`): `opt_in_rows_are_declared_only_by_add`, `arm_mask_limits_a_row_to_its_arms`,
+`send_only_contributes_one_param6_id`, `resolve_add_refuses_unknown_names`, `feed_lookups_match_the_table`.
+Pushed config keys: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §2a.
+
+Host emitters of `metadata.add`: macOS app emits `[location]` when "Provide GPS to the phone" resolves ≥ 1
+sentence (`App/SettingsWindow.swift`, `YamlEmit.metadataAddLine`). Android hosts emit no `add`. No host emits
+`vehicle_status`.
+
+**Host → box: `CH_IAP_TX` (`0x0032`)**, payload `[msg id u16 BE][TLV body]` (`ocbm-proto` `iap_tx_encode` /
+`iap_tx_decode`). The host app authors the TLV body; the box has no 0xFFFB / 0xA101 encoder
+(`crates/vendor/metadata/src/location.rs` has parsers only; `build_location_information_component` is
+test-only). Senders: macOS `Vehicle/LocationFeed.swift` (0xFFFB after an `iapStart`, `OCBMClient.sendIap`);
+Android hosts: constants only (`OcbmProto.kt` `CH_IAP_TX`).
+
+| Hop | Code | Behaviour |
+|---|---|---|
+| ocbmd | `box/ocbmd/src/main.rs` `forward_iap_tx`, `iap_tx_route` | by `box_common::flags::owner()`: wireless CarPlay → `127.0.0.1:9116` (carplayd); wired CarPlay → `127.0.0.1:9117` (iap2d); idle / Android Auto → dropped. Seam framing `[len u16 LE][payload]` (as `:9110`). One lazily connected socket; owner change reconnects; failed write drops the socket |
+| carplayd | `start_iap_tx_listener`, `handle_iap_tx` | `receiver::iap_tunnel::send_accessory_message(id, body)`: `Link::build_msg(1, id, body)`, sent via `events::send_iap_message` |
+| iap2d | `IapTxSeam`, `handle_iap_tx` | `Link::build_msg`, written to `/dev/android_iap2` |
+
+**Gate** (`crates/vendor/iap2-core/src/iap_tx.rs` `TxGate`, same on both links). Sent only if:
+
+1. the link is Identified;
+2. the id is in the param-6 list of the Identify this link sent (`declared_sent_ids`);
+3. body + 16 B (9 link header + 6 message header + 1 checksum) ≤ the peer's SYN-ACK MaxRcvPacketLength
+   (fallback when unreadable: 0xFFFF tunnel, 0x1000 wired);
+4. for an AccessoryFeed data id (0xFFFB, 0xA101): a device Start (0xFFFA / 0xA100) was received and no
+   Stop (0xFFFC / 0xA102) since.
+
+The gate is rebuilt at every Identify sent (Start state cleared).
+
+**Box → host records** on `CH_METADATA`, marker `META_JSON` (0x02). `id` is a decimal JSON number
+(0xFFFA = 65530, 0xFFFB = 65531, 0xFFFC = 65532, 0xA100 = 41216, 0xA101 = 41217, 0xA102 = 41218).
+
+| `kind` | Shape | Emitted |
+|---|---|---|
+| `iapStart` | `{"kind":"iapStart","id":n,"feed":"location"\|"vehicle_status","selectors":[param ids],"intervalMinMs":{"<param id>":ms}}` | `iap2_core::metadata::dispatch` on device 0xFFFA / 0xA100. `selectors` = presence-only params received (0xFFFA: 1-7; 0xA100: 3-6, 9-20); `intervalMinMs` = 0xFFFA params 32768-32775 present (`{}` for 0xA100). Parsers `carplay_metadata::location::parse_start_location_information`, `carplay_metadata::vehicle::parse_start_vehicle_status_updates` |
+| `iapStop` | `{"kind":"iapStop","id":n,"feed":"..."}` | device 0xFFFC / 0xA102 |
+| `iapTxResult` | `{"kind":"iapTxResult","id":n,"ok":bool,"why":"<token>"}` | one per `CH_IAP_TX` message; `why` = `""` when ok |
+
+`why` tokens:
+
+| Source | Tokens |
+|---|---|
+| carplayd / iap2d | `malformed` (payload shorter than the id; `id` 0), `no_link`, `not_declared`, `too_long`, `not_started`, `send_failed` |
+| ocbmd | `malformed`, `no_carplay_session`, `seam_down`. Always logs `[ocbmd] iap-tx: DROPPED ...`; emits the record (frame flag `F_NEW_SOURCE`) only while no producer is connected to the `:9004` metadata seam |
+
+**Device run — `location`, AirPlayTunnel arm.** C2Air V821B (overlay `20261208T0722Z`), iPhone19,2 iOS 27.3.
+Box log `box-20261207-235615.log`, iPhone syslog (accessoryd, locationd); neither archived in the repo.
+
+| Claim | Evidence |
+|---|---|
+| pushed `add` armed | box :3222 `metadata policy ARMED from pushed config: tier=extended skip=[] add=["location"]` |
+| tunnel Identify with param 22 accepted | box :3804 `TX 0x1D01 IdentificationInformation (378 B, AirPlay tunnel)` → `IdentifyAccept` → `RX 0x1D02 -> Identified`; no `RX 0x1D03`. Same log with `add=[]`: 342 B (:587) |
+| BT-time Identify unchanged | box :3527 `TX 0x1D01 IdentificationInformation (301 B, wireless transport)` |
+| iOS accepted the component | accessoryd `All are Valid: componentID: 4, componentName: CarLink, supportedNMEASentencesArray: (17, 18)`; `Identified for feature: [Location]!`; locationd `CLAccessoryLocationProvider::onAccessoryConnected`, `supportsLocation,1` |
+| iOS did not start the feed on the tunnel endpoint | ExternalAccessory clients `[#Location] skip startLocationInformationForAccessoryUUID, enable 0, ... (support 1, coreAccessories 1)`; no 0xFFFA in the box log; no `iapStart` in the app log |
+| Bluetooth Classic endpoint (Identify without param 22) | `skip startLocationInformationForAccessoryUUID ... (support 0, ...)`; locationd `Accessory,StartLocation,IgnoreAccessoryLocation,0`, the only `StartLocation` line in the capture, before the tunnel endpoint identified |
+
+Open questions (hypotheses, no evidence): `docs/ops/04_OPEN_ITEMS.md` "Accessory-side NMEA/GPS".
 
 ---
 
@@ -982,9 +1092,51 @@ and no declaration was needed.
 - `receiver/src/iap_tunnel.rs` — link state machine, `link_up` gating, session-2 artwork routing.
 - `iap2-core/src/link.rs` — `SYN_PARAMS_ZERO_ACK_TUNNEL`, `SYN_PARAMS_TUNNEL_RETRANSMIT`.
 
-Deployed and verified: `carplayd c1db72bea1c8aa0756d9a44d7f33a612` (a single-binary development push on the
-bench, historical: a unit with hand-copied parts is an INCOMPLETE install, not a supported configuration, and must not
-be distributed; OCBM is installed only as the full set).
+Unhandled inbound frames (C2Air V821B, iPhone19,2 iOS 27.3; box log `box-20261207-211615.log`, not archived in the repo):
+
+| Frame | Log | Handling |
+|---|---|---|
+| RCS DataStream first inbound frame, 6 B `ff 55 02 00 ee 10` (bytes equal `link::DETECT`, `iap2-core/src/link.rs`) | :256 `[datastream] RX 6 B NOT FF 5A-framed (ctrl=0xee)`; :257 `[events] iAP tunnel Data (6 B) not in a recognized shape`; once per DataStream connect | none; required response unknown |
+| BT iAP2 link `0x4E0A` / `0x4E0B` / `0x4E0D` | :180-184 `[bt-driver] RX unrecognized 0x4E0A` / `0x4E0B` / `0x4E0D` | no arm in `bt_driver.rs`; `0x4E0E` is decoded (`DeviceTransportIdentifier`); session reaches `Identified` |
+
+#### 4.1 DataStream loss mid-session — tunnel reset
+
+`session.rs` `DataStreamGuard` (held by the type-130 reader thread), `iap_tunnel.rs`
+`datastream_down` / `datastream_up`:
+
+- When the type-130 connection that registered the iAP2 sink ends while its session is still up — not
+  superseded by a newer registered sink, and no session-level tunnel reset since it registered — the
+  iAP2 tunnel state is discarded. Without this the state stays `Identified` and `iap_tunnel::start()`
+  no-ops.
+- The next type-130 sink registration in that session starts a fresh DETECT+SYN handshake, only when
+  the session is started and it is a wireless-metadata session.
+- A session's first DataStream registration does not restart the handshake begun at RECORD; a
+  session-level reset disarms a pending re-handshake.
+- Device behaviour of a mid-session re-SETUP of type 130: not verified on hardware.
+
+#### 4.2 `sessionState` records (box → host)
+
+`receiver/src/session_state.rs`. carplayd emits one JSON line per transition on the `:9004` metadata
+seam (`CH_METADATA`, marker `META_JSON` = `0x02`, no new protocol constant):
+`{"kind":"sessionState","session":n,"event":"<event>"}`. `n` = per-carplayd-process phone-session
+counter, incremented for each new control connection (first = 1). Each record is also logged as
+`[session_state] <record>`.
+
+| `event` | Emitted when |
+|---|---|
+| `eventChannelUp` | event channel accepted at RECORD and its sender installed |
+| `eventChannelDown` | event-channel inbound reader exited (peer EOF, read error, decrypt failure, session end); carries the session number of the session that opened the channel |
+| `eventChannelMissing` | RECORD completed with no event channel accepted and none installed; RECORD response unchanged (200); emitted before `recordDone` |
+| `recordDone` | RECORD completed |
+| `dataStreamUp` | type-130 DataStream connection accepted |
+| `dataStreamDown` | type-130 reader exited (peer EOF, read error, decrypt failure, stream/session teardown); carries the session number captured at accept |
+| `teardown` | full session teardown (TEARDOWN without streams, or control-connection loss) of a session that completed phase-1 SETUP; once per session |
+
+- Delivery: best-effort, queued (32 records) to a dedicated thread; no control or reader thread waits
+  on the seam. Queue full → record dropped (`[session_state] seam queue full — record dropped`). No
+  consumer → records dropped; box behaviour unchanged.
+- Records of a previous session can arrive after the next session's number is in use; a consumer keys
+  on `session`.
 
 ---
 
@@ -1160,7 +1312,7 @@ across both** [E — `WIRED_METADATA_PLANE.md` §"The load-bearing fact"; docs/c
 | Plane | Transport | Terminated today by | Carries |
 |---|---|---|---|
 | **AirPlay/IP session** | RTSP `/command` (binary-plist, encrypted "Events" channel) + A/V/HID streams | box `carplayd` (`crates/vendor/receiver`) | UI/session control: modes, ducking, night-mode, appearance, limitedUI, focus, view-area, vehicle-info, HID reports, Siri trigger. **NO now-playing/nav/call text.** |
-| **iAP2 control session** | iAP2 TLV messages over the MFi link (msgId + nested param TLVs) | box `iap2d` (MFi auth + Identify **+ the generated declare/subscribe metadata plane**, corrected 2026-08-16) | NowPlaying (artist/title/album/artwork), CallState, RouteGuidance/turn-by-turn, MediaLibrary; Location and Vehicle ride the same session but are accessory-SOURCED (we would send them, not receive them — §2.1; not implemented as senders). |
+| **iAP2 control session** | iAP2 TLV messages over the MFi link (msgId + nested param TLVs) | box `iap2d` (MFi auth + Identify **+ the generated declare/subscribe metadata plane**, corrected 2026-08-16) | NowPlaying (artist/title/album/artwork), CallState, RouteGuidance/turn-by-turn, MediaLibrary; Location and Vehicle ride the same session but are accessory-SOURCED (we would send them, not receive them — §2.1; opt-in declaration + box relay of a host-authored body via `CH_IAP_TX`; no box-side encoder; hardware status §5.9). |
 
 **Consequence for the Metadata window:** artist/title/nav/call text is an **iAP2** feed that the box's
 `iap2d` must subscribe to — it never rides the AirPlay `/command` channel. The AirPlay `/command` inbound
@@ -1364,7 +1516,7 @@ arrived (§6.6).
 | Route guidance / turn-by-turn | iOS→acc | iAP2 `0x5200`/`0x5201`/`0x5202` (+ id30 component gate) | **YES** — same generated declare/subscribe plane |
 | CallState | iOS→acc | iAP2 `0x4154`/`0x4155` | **YES** — declared + subscribed at the default *proven* tier (`features.rs` `call_state`) |
 | MediaLibrary | iOS→acc | iAP2 `0x4C00-09` | **TIER-GATED** — in the generated table as `media_library` at the `capability` tier (`features.rs`: start 0x4C03, stop 0x4C05, also 0x4C00/0x4C02, updates 0x4C01/0x4C04); NOT declared or subscribed at the default *proven* tier, so nothing arrives unless the app pushes `metadata.tier: all` — but tier `all` (which includes it) is **refuted as a whole on the AirPlayTunnel arm** (`0x1D03`, 2026-08-10, §4 callout). The phone named only the three `voice_over_cursor` ids, then rejected generically with them skipped, so `media_library` itself was never isolated as a culprit or as innocent. No recorded wired run |
-| GPS / vehicle telemetry (nav INPUT) | **acc→iOS** | VDC `Navigation` + NMEA | NO — separate uplink workstream, not a display feed |
+| GPS / vehicle telemetry (nav INPUT) | **acc→iOS** | VDC `Navigation` + NMEA; iAP2 0xFFFB / 0xA101 | iAP2: opt-in declaration + box relay of a host-authored body (`CH_IAP_TX`); status §5.9. VDC: no |
 | Night mode / appearance / limitedUI / oemIcon / vehicleInfo | iOS→acc / acc→iOS | AirPlay `/command` + `/info` | **PARTIAL** — inbound `/command` variants are logged/forwarded; the outbound `setNightMode` / `uiAppearanceUpdate` / `mapAppearanceUpdate` / `setLimitedUI` senders are host-driven |
 
 `iap2d` arms the app-pushed metadata policy and, once Identified, fires every `Start*Updates` in the

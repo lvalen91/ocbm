@@ -36,10 +36,10 @@ final class AATLS {
 
     /// Load the GAL head-unit identity from a PKCS#12 and build a TLS-1.2 client context
     /// with custom (encapsulated-frame) I/O and peer verification disabled.
-    init?(p12Path: String, password: String) {
-        guard let p12 = try? Data(contentsOf: URL(fileURLWithPath: p12Path)) else {
-            NSLog("[AATLS] cannot read p12 at \(p12Path)"); return nil
-        }
+    /// `p12` = the file's bytes. The read is the caller's (`AAIdentityFile`): it can block on a
+    /// macOS privacy prompt and must not run unbounded on the session start path.
+    init?(p12 p12Bytes: Data, password: String) {
+        let p12 = p12Bytes
         // MEMORY-ONLY import. Without this key, SecPKCS12Import writes the GAL head-unit identity —
         // including its PRIVATE KEY — into the user's login keychain, on every session start, where it
         // persists after the app quits and can raise keychain ACL prompts on a fresh machine. The

@@ -1,0 +1,6 @@
+# SDIO vendor device (as /sys/bus/sdio/devices/*/{vendor,device} print them) -> baseline radio DTB
+# (ccpa-baseline-<radio>.zimg). Source: baseline/README.md §2.5 table. Used only by tmp/once.sh to pick
+# the appended DTB; an id not listed here is refused (the baseline has no driver for it).
+0x02df 0x9159 iw416
+0x024c 0xc822 rtl8822cs
+0x024c 0xb822 rtl8822bs

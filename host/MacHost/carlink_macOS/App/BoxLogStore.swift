@@ -52,7 +52,12 @@ final class BoxLogStore: Sendable {
         var onAppend: (@Sendable ([Line]) -> Void)?
     }
 
-    private init() {}
+    /// Directory the per-session files are written to and pruned from.
+    private let directory: URL
+
+    init(directory: URL = FileLogger.logsDirectory) {
+        self.directory = directory
+    }
 
     // MARK: - Lifecycle
 
@@ -69,7 +74,7 @@ final class BoxLogStore: Sendable {
 
         writeQueue.async { [self] in
             do {
-                try FileManager.default.createDirectory(at: FileLogger.logsDirectory, withIntermediateDirectories: true)
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             } catch {
                 log.error("failed to create logs dir: \(error.localizedDescription, privacy: .public)")
                 state.withLock { $0.running = false }
@@ -77,7 +82,7 @@ final class BoxLogStore: Sendable {
             }
             pruneOldSessionFiles()
 
-            let url = FileLogger.logsDirectory.appendingPathComponent(Self.fileName())
+            let url = directory.appendingPathComponent(Self.fileName())
             guard FileManager.default.createFile(atPath: url.path, contents: nil),
                   let handle = FileHandle(forWritingAtPath: url.path) else {
                 log.error("failed to open \(url.path, privacy: .public)")
@@ -101,17 +106,23 @@ final class BoxLogStore: Sendable {
     /// Synchronous flush + close. MUST be called BEFORE the OCBM session-end path
     /// (HOST_GONE/disconnect/quit) proceeds — see `AppDelegate.endSession()`. `writeQueue.sync`
     /// drains every write already queued by `ingest`, so nothing enqueued before this call is lost.
+    ///
+    /// The handle stays in `state` until the drain has run: each queued write block looks the handle
+    /// up when it executes, so clearing it first would turn every pending write into a no-op.
     func endSession() {
-        let (handle, wasRunning) = state.withLock { s -> (FileHandle?, Bool) in
-            let h = s.fileHandle
+        let wasRunning = state.withLock { s -> Bool in
             let r = s.running
             s.running = false
-            s.fileHandle = nil
-            s.fileURL = nil
-            return (h, r)
+            return r
         }
         guard wasRunning else { return }
         writeQueue.sync {
+            let handle = state.withLock { s -> FileHandle? in
+                let h = s.fileHandle
+                s.fileHandle = nil
+                s.fileURL = nil
+                return h
+            }
             try? handle?.synchronize()
             try? handle?.close()
         }
@@ -208,7 +219,7 @@ final class BoxLogStore: Sendable {
     private func pruneOldSessionFiles() {
         let cutoff = Date().addingTimeInterval(-14 * 86_400)
         guard let entries = try? FileManager.default.contentsOfDirectory(
-            at: FileLogger.logsDirectory,
+            at: directory,
             includingPropertiesForKeys: [.contentModificationDateKey]
         ) else { return }
         for url in entries where url.lastPathComponent.hasPrefix("box-") && url.pathExtension == "log" {

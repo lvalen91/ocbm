@@ -197,6 +197,11 @@ struct PanelGeometry: Codable, Sendable, Equatable {
     var maxFPS: Int = 60
     var dpi: Int = 160
     var diagonalInches: Double? = nil
+    /// Physical size of the panel in millimetres (Apple `DisplayPanelConfig.physicalDimensions`,
+    /// `/info` `widthPhysical`/`heightPhysical`). nil = unknown (nothing sent; the box reports 0/0).
+    /// Sent to CarPlay only when both are set and each is inside `PhysicalSize.mmRange`.
+    var physicalWidthMm: Int? = nil
+    var physicalHeightMm: Int? = nil
 
     var isPortrait: Bool { height > width }
     var aspect: Double { height > 0 ? Double(width) / Double(height) : 0 }
@@ -228,6 +233,50 @@ struct PanelGeometry: Codable, Sendable, Equatable {
     }
 }
 
+/// Physical panel size helpers (millimetres). Foundation-only.
+enum PhysicalSize {
+    /// Bounds of one side accepted by the box (`vehicle_config.rs` `PHYSICAL_MM_RANGE`).
+    static let mmRange = 1...2000
+
+    /// Width/height in mm of a panel with square pixels, from its diagonal in inches and its pixel
+    /// grid: `side = diagonal × 25.4 × sidePixels / √(w² + h²)`, rounded to the nearest mm.
+    /// nil when the diagonal or grid is not positive/finite or a side falls outside `mmRange`.
+    static func derive(diagonalInches: Double, width: Int, height: Int) -> (widthMm: Int, heightMm: Int)? {
+        guard diagonalInches.isFinite, diagonalInches > 0, width > 0, height > 0 else { return nil }
+        let w = Double(width), h = Double(height)
+        let diagonalPixels = (w * w + h * h).squareRoot()
+        guard diagonalPixels.isFinite, diagonalPixels > 0 else { return nil }
+        let diagonalMm = diagonalInches * 25.4
+        let wMm = (diagonalMm * w / diagonalPixels).rounded()
+        let hMm = (diagonalMm * h / diagonalPixels).rounded()
+        guard wMm.isFinite, hMm.isFinite,
+              wMm >= Double(mmRange.lowerBound), wMm <= Double(mmRange.upperBound),
+              hMm >= Double(mmRange.lowerBound), hMm <= Double(mmRange.upperBound) else { return nil }
+        return (Int(wMm), Int(hMm))
+    }
+
+    /// The pair that reaches the wire: both sides present and inside `mmRange`, else nil.
+    static func emittable(widthMm: Int?, heightMm: Int?) -> (widthMm: Int, heightMm: Int)? {
+        guard let w = widthMm, let h = heightMm, mmRange.contains(w), mmRange.contains(h) else { return nil }
+        return (w, h)
+    }
+}
+
+/// Apple `ViewAreaConfig.statusBarEdge` (`/info` `viewAreaStatusBarEdge` 0 / 1 / 2): the screen edge
+/// the CarPlay status bar / Dock is placed on. `auto` sends nothing. Main display only.
+enum StatusBarEdge: String, Codable, Sendable, CaseIterable, Hashable {
+    case auto, bottom, driver
+
+    /// `/info` `viewAreaStatusBarEdge` ordinal the box emits for this value.
+    var wireOrdinal: Int {
+        switch self {
+        case .auto: return 0
+        case .bottom: return 1
+        case .driver: return 2
+        }
+    }
+}
+
 /// The main projected display: geometry + the inset box UI stays inside. `drawUIOutsideInsets`
 /// is Apple's `drawUIOutsideSafeArea` (allow non-interactive chrome in the inset band); Google has
 /// no equivalent (its content insets are advisory to the phone's layout only).
@@ -235,6 +284,8 @@ struct MainDisplay: Codable, Sendable, Equatable {
     var panel = PanelGeometry()
     var insets = PanelInsets.zero
     var drawUIOutsideInsets: Bool = false
+    /// CarPlay status bar / Dock edge for the main stream's view areas. Default `auto` = not sent.
+    var statusBarEdge: StatusBarEdge = .auto
 }
 
 /// An optional second projected display (instrument cluster / secondary panel). Apple:
@@ -432,6 +483,11 @@ struct CarPlayExtensions: Codable, Sendable, Equatable {
     var vehicleStatusEnabled: Bool = false
     var vehicleStatusCaps: [String] = []
 
+    /// "Provide GPS to the phone" (iAP2 LocationInformation; Identify param 22 + `metadata.add:
+    /// [location]`). Default off. `gpsSentences` ⊆ `YamlEmit.locationSentenceNames`.
+    var provideGPS: Bool = false
+    var gpsSentences: [String] = ["gga", "rmc"]
+
     var accessoryFlags = AccessoryFlags()
 
     /// Dock-resize animation between view areas, ms (the box's `animationDurationMillis`; our
@@ -498,7 +554,6 @@ struct CarPlayExtensions: Codable, Sendable, Equatable {
             "aac_eld_48k_stereo", "aac_eld_44k_stereo",
             "aac_eld_16k_mono", "aac_eld_24k_mono", "aac_eld_32k_mono",
             "aac_eld_44k_mono", "aac_eld_48k_mono",
-            "opus_16k_mono", "opus_24k_mono", "opus_48k_mono",
         ]
         /// `audioType` values iOS routes against (empty = the wired PCM catch-all — no audioType key).
         static let types = ["", "media", "default", "telephony", "speechRecognition", "alert", "compatibility"]
@@ -515,6 +570,28 @@ struct CarPlayExtensions: Codable, Sendable, Equatable {
                 output: Self.codecs.contains(output) ? output : "aac_lc_48k_stereo")
         }
 
+        /// Opus is not supported (PCM and AAC only; the box refuses `opus_*` tokens). Removes every
+        /// `opus_*` token from imported or persisted rows BEFORE `validated()` (which would otherwise
+        /// turn an Opus output into the shipped AAC default): an Opus input becomes `none`; a row whose
+        /// output is Opus is dropped. One note per change, for `VehicleConfigModel.clampNotes`.
+        static func refusingOpus(_ rows: [AudioFormat]) -> (rows: [AudioFormat], notes: [String]) {
+            var out: [AudioFormat] = []
+            var notes: [String] = []
+            for var r in rows {
+                let label = "Audio row type \(r.streamType) \(r.audioType.isEmpty ? "(no audioType)" : r.audioType)"
+                if r.output.hasPrefix("opus_") {
+                    notes.append("\(label): output \(r.output) refused (Opus not supported; PCM/AAC only) — row dropped.")
+                    continue
+                }
+                if r.input.hasPrefix("opus_") {
+                    notes.append("\(label): input \(r.input) refused (Opus not supported; PCM/AAC only) — input set to none.")
+                    r.input = "none"
+                }
+                out.append(r)
+            }
+            return (out, notes)
+        }
+
         /// The three device-proven entries `VehicleConfigModel.defaultCustomFormats` seeds.
         static let defaultCustomFormats: [AudioFormat] = [
             AudioFormat(streamType: 102, audioType: "media", input: "none", output: "aac_lc_48k_stereo"),
@@ -522,6 +599,17 @@ struct CarPlayExtensions: Codable, Sendable, Equatable {
             AudioFormat(streamType: 100, audioType: "compatibility", input: "pcm_16k_mono", output: "pcm_48k_stereo"),
         ]
     }
+}
+
+/// Profile option `androidAuto.marginAnchor`.
+enum AAMarginAnchor: String, Codable, Sendable, CaseIterable, Equatable {
+    /// Margins split evenly; visible rect centred in the codec frame (device-verified,
+    /// docs/androidauto/01_SESSION_AND_AV.md §1 "Non-tier panels").
+    case center
+    /// Visible rect at the codec frame's top-left; margins at the bottom / right.
+    case top
+    /// Measure the first decodable IDR and use `top` on an axis only when detected.
+    case auto
 }
 
 /// Settings ONLY Android Auto can express. Small on purpose: most of what the 15 `AA_*` environment
@@ -537,6 +625,14 @@ struct AndroidAutoExtensions: Codable, Sendable, Equatable {
     /// Declare H.265 even at ≤1080p (where H.264 is the proven path). `AA_HEVC=1` was the bench
     /// spelling. Ignored when `VideoCodecPolicy.hevcAllowed` is false.
     var preferHEVC: Bool = false
+    /// Where the visible rect sits inside a margin-declared codec frame (plan P-04): `center`,
+    /// `top` (top-left) or `auto` (measure the first IDR; centre unless top/left is detected).
+    /// `AA_MARGIN_ANCHOR` is the bench override.
+    var marginAnchor: AAMarginAnchor = .auto
+    /// Declare the Android Auto LOCATION and SPEED sensors and feed them from the host location
+    /// source (Window > Vehicle Data). Off by default (decision D16); a fixed-point or file-replay
+    /// source is app-authored and is flagged SIMULATED in the UI, the log and `get aa`.
+    var provideLocation: Bool = false
 }
 
 // MARK: - The vehicle profile

@@ -246,3 +246,38 @@ final class ConfigIntegrity: @unchecked Sendable {
         onVerdict?(v)
     }
 }
+
+// MARK: - RS_OPEN cfg_crc compare
+
+extension ConfigIntegrity {
+    /// Outcome of comparing the box's RS_OPEN `cfg_crc` with the CRC of the last SUBSCRIBE config
+    /// tail that reached the wire (`OCBMClient.pushedConfig`).
+    enum CRCVerdict: Equatable {
+        case inSync
+        /// `cfg_crc == 0`: the box parsed no pushed config and runs on built-in defaults.
+        case boxOnDefaults
+        case drift(box: UInt32, pushed: UInt32)
+        /// RS_OPEN arrived with no successful SUBSCRIBE recorded on this link.
+        case nothingPushed(box: UInt32)
+
+        var detail: String {
+            switch self {
+            case .inSync:
+                return "config in sync"
+            case .boxOnDefaults:
+                return "⚠️ BOX IS ON BUILT-IN DEFAULTS (cfg_crc=0) — our push never landed or was rejected"
+            case .drift(let box, let pushed):
+                return String(format: "⚠️ CONFIG DRIFT — box loaded 0x%08X, we pushed 0x%08X", box, pushed)
+            case .nothingPushed(let box):
+                return String(format: "⚠️ CONFIG DRIFT — box loaded 0x%08X, no SUBSCRIBE recorded on this link", box)
+            }
+        }
+    }
+
+    static func crcVerdict(boxCRC: UInt32, pushedCRC: UInt32?) -> CRCVerdict {
+        if let pushedCRC, boxCRC == pushedCRC { return .inSync }
+        if boxCRC == 0 { return .boxOnDefaults }
+        if let pushedCRC { return .drift(box: boxCRC, pushed: pushedCRC) }
+        return .nothingPushed(box: boxCRC)
+    }
+}

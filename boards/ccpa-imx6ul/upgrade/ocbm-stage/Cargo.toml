@@ -1,0 +1,25 @@
+# ocbm-stage: on-unit stage-1 tool of the CCPA stock -> OCBM baseline upgrade (../README.md).
+# Its own workspace (not a member of the root one): it is board-specific, runs on the STOCK firmware, and is
+# built by ../build.sh with the same toolchain method as ./build.sh (nightly, -Z build-std, cargo-zigbuild).
+# Dependencies are the crate versions already in the root Cargo.lock (aes, sha2, libc); inflate and CRC32
+# are implemented in src/inflate.rs.
+[package]
+name = "ocbm-stage"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+aes = "=0.8.4"
+sha2 = "=0.10.9"
+libc = "=0.2.189"
+
+[workspace]
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1
+strip = true

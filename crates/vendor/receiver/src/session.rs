@@ -575,7 +575,11 @@ impl AvSession {
         self.alive.store(false, Ordering::Release);
         // Clearing this is what makes the next phase-1 SETUP bind again — the reference clears its
         // `controlSetup` in `_ControlTearDown` and nowhere else.
-        self.control_setup.store(false, Ordering::Release);
+        // `reset()` runs from TEARDOWN and again from Drop; only the call that ends a set-up
+        // session reports it.
+        if self.control_setup.swap(false, Ordering::AcqRel) {
+            crate::session_state::emit(crate::session_state::Event::Teardown);
+        }
         // Stop every per-stream A/V thread too — they poll their own flag, not the session `alive`, so
         // a full teardown / Drop must flip them all or they'd outlive the session (#406/#413).
         {
@@ -1433,7 +1437,13 @@ impl AvSession {
                                                         None;
                                                     let mut probed = false;
                                                     let mut auth_failed = false;
-                                                    let mut ds_generation: Option<u64> = None;
+                                                    // Reports dataStreamUp now and, on EVERY
+                                                    // exit of this arm, releases the sink, resets
+                                                    // the tunnel if the stream died mid-session
+                                                    // and reports dataStreamDown.
+                                                    let mut ds = DataStreamGuard::accepted(
+                                                        crate::session_state::current(),
+                                                    );
                                                     let mut acc: Vec<u8> = Vec::new();
                                                     // RCS reassembly buffer. One RCS message can span
                                                     // MULTIPLE crypto frames: the DataStream frames at
@@ -1513,9 +1523,10 @@ impl AvSession {
                                                                                     // every subsequent send simply takes the
                                                                                     // RCS path from here.
                                                                                     if is_iap {
-                                                                                        ds_generation = Some(
+                                                                                        ds.registered(
                                                                                             crate::datastream::register(tx, keys),
                                                                                         );
+                                                                                        crate::iap_tunnel::datastream_up();
                                                                                     } else {
                                                                                         eprintln!(
                                                                                             "[datastream] non-iAP client type — not registering the iAP2 sink"
@@ -1615,15 +1626,9 @@ impl AvSession {
                                                                 // one-shots) never re-examines.
                                                                 crate::iap_tunnel::tick();
                                                                 if !alive.load(Ordering::Acquire) {
-                                                                    // Release OUR sink before leaving —
-                                                                    // this path bypasses the teardown
-                                                                    // below, and relying on
-                                                                    // `events::clear()` to cover it
-                                                                    // makes correctness depend on a
-                                                                    // second, unrelated call site.
-                                                                    if let Some(g) = ds_generation.take() {
-                                                                        crate::datastream::clear_if(g);
-                                                                    }
+                                                                    // `ds` releases OUR sink on the
+                                                                    // way out (its Drop) rather than
+                                                                    // relying on `events::clear()`.
                                                                     return;
                                                                 }
                                                             }
@@ -1633,9 +1638,7 @@ impl AvSession {
                                                             }
                                                         }
                                                     }
-                                                    if let Some(g) = ds_generation.take() {
-                                                        crate::datastream::clear_if(g);
-                                                    }
+                                                    drop(ds);
                                                     // The one connection this SETUP's key schedule
                                                     // permits has ended. Do NOT go back to accepting:
                                                     // the old loop kept the listener open and refused
@@ -2146,10 +2149,51 @@ impl SessionDelegate for AvSession {
             crate::events::mark_session_started(true);
         }
         eprintln!("[session] RECORD done");
+        // No event channel = no path for commands, touch or keyframe requests. RECORD is still
+        // answered 200; the host is told. (A repeat RECORD finds the first one's channel installed.)
+        if !control_started && !crate::events::channel_installed() {
+            crate::session_state::emit(crate::session_state::Event::EventChannelMissing);
+        }
+        crate::session_state::emit(crate::session_state::Event::RecordDone);
         if let Some(observer) = &self.record_observer {
             observer(control_started);
         }
         Vec::new()
+    }
+}
+
+/// Lifetime of one accepted type-130 DataStream connection, held by its reader thread.
+struct DataStreamGuard {
+    /// Phone-session number at accept, for the `sessionState` records.
+    session: u32,
+    /// `(sink generation, tunnel reset epoch)` once this connection registered the iAP2 sink.
+    sink: Option<(u64, u32)>,
+}
+
+impl DataStreamGuard {
+    fn accepted(session: u32) -> Self {
+        crate::session_state::emit_for(session, crate::session_state::Event::DataStreamUp);
+        Self { session, sink: None }
+    }
+
+    fn registered(&mut self, generation: u64) {
+        self.sink = Some((generation, crate::iap_tunnel::epoch()));
+    }
+}
+
+impl Drop for DataStreamGuard {
+    fn drop(&mut self) {
+        if let Some((generation, epoch)) = self.sink.take() {
+            // The tunnel's iAP2 session rode this connection. Unless a newer connection already
+            // took over the sink, or a session-level reset already ran (`datastream_down` checks
+            // the epoch), it is dead with it: left `Identified`, `iap_tunnel::start()` would no-op
+            // forever and a re-SETUP of 130 would carry no handshake.
+            let superseded = crate::datastream::clear_if(generation);
+            if !superseded {
+                crate::iap_tunnel::datastream_down(epoch);
+            }
+        }
+        crate::session_state::emit_for(self.session, crate::session_state::Event::DataStreamDown);
     }
 }
 
@@ -2871,8 +2915,8 @@ pub enum AudioCodec {
     Pcm,
     AacLc,
     AacEld,
-    /// Opus — wireless CarPlay uses it for some low-latency audio (indices 28-30). Forwarded encrypted
-    /// like AAC (the box never decodes it); SEAM codec byte 3.
+    /// Opus (indices 28-30). Not supported (PCM/AAC only): never advertised in `/info`, so iOS has
+    /// no Opus format to select; kept only so a phone-selected bit decodes to a named codec.
     Opus,
 }
 
@@ -3940,5 +3984,31 @@ mod tests {
         assert_eq!(forward_to_sink_with(&sink, port, &mut vw, &begin, &[0xEE], false), V2Write::Skipped);
         l.set_nonblocking(true).unwrap();
         assert!(l.accept().is_err(), "END must never connect");
+    }
+
+    // ---- sessionState: dataStreamUp / dataStreamDown --------------------------------------------
+
+    #[test]
+    fn data_stream_guard_reports_up_at_accept_and_down_exactly_once_on_exit() {
+        use crate::session_state::{json, tests::captured, Event};
+        let n = 0xD5D5_0001;
+        let ds = DataStreamGuard::accepted(n);
+        assert_eq!(captured(&json(n, Event::DataStreamUp)), 1);
+        assert_eq!(captured(&json(n, Event::DataStreamDown)), 0);
+        // No sink registered (non-iAP client / key probe never succeeded): nothing but the report.
+        drop(ds);
+        assert_eq!(captured(&json(n, Event::DataStreamDown)), 1);
+    }
+
+    #[test]
+    fn data_stream_guard_with_a_stale_epoch_leaves_the_tunnel_alone() {
+        use crate::session_state::{json, tests::captured, Event};
+        let n = 0xD5D5_0002;
+        let mut ds = DataStreamGuard::accepted(n);
+        // A sink generation no live sink carries and an epoch that can never be current again.
+        ds.sink = Some((u64::MAX, crate::iap_tunnel::epoch().wrapping_sub(1)));
+        assert!(!crate::iap_tunnel::datastream_down(crate::iap_tunnel::epoch().wrapping_sub(1)));
+        drop(ds);
+        assert_eq!(captured(&json(n, Event::DataStreamDown)), 1);
     }
 }

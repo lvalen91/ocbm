@@ -1659,7 +1659,8 @@ do {
     t.inject(ctrlFrame([OCBM.ctHelloAck]))
     check(waitUntil(3.0) { ctrlCount(t, OCBM.ctSubscribe) >= 1 }, "SUBSCRIBE sent")
 
-    c.sendTouch(phase: 1, nx: 0.5, ny: 0.25, finger: 2)
+    // DOWN on contact 1: a bare MOVE, or a finger id above 1, is discarded by TouchSequencer.
+    c.sendTouch(phase: OCBM.touchDown, nx: 0.5, ny: 0.25, finger: 1)
     // subscribe() proactively fires a CH_INPUT keyframe request too (R2 quick-relaunch grace,
     // OCBMClient.swift ~302-309), racing this send on the SAME channel — wait for the touch marker
     // specifically rather than "any CH_INPUT frame" (which the keyframe request already satisfies).
@@ -1668,7 +1669,7 @@ do {
     let xi = UInt16((0.5 * 65535).rounded()), yi = UInt16((0.25 * 65535).rounded())
     let touchPayload = t.writes.last(where: { f in f.count > OCBM.hdrLen && OCBM.readLE16(f, 8) == OCBM.chInput && f[OCBM.hdrLen] == OCBM.inputTouch })
         .map { Array($0[OCBM.hdrLen...]) }
-    check(touchPayload == [OCBM.inputTouch, 1, UInt8(xi & 0xFF), UInt8(xi >> 8), UInt8(yi & 0xFF), UInt8(yi >> 8), 2],
+    check(touchPayload == [OCBM.inputTouch, OCBM.touchDown, UInt8(xi & 0xFF), UInt8(xi >> 8), UInt8(yi & 0xFF), UInt8(yi >> 8), 1],
           "touch payload = [inputTouch][phase][nx u16 LE][ny u16 LE][finger]")
 
     let knobOut = Mutex<SendOutcome?>(nil)
@@ -3543,6 +3544,12 @@ do {
 }
 
 runSettingsTests()
+runPhase0Tests()
+runPhase2Tests()
+runPhase1Tests()
+runL10Tests()
+runPhase3Tests()
+runAALocationTests()
 
 // MARK: - Summary
 

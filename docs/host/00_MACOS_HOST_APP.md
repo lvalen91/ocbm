@@ -81,11 +81,11 @@ they are the 4K fix.)*
    to the nil adapter, and the box advertised only a single-touch HID descriptor. **Fix:** 2-point
    `CH_INPUT` sub-frame + box `HIDTouchScreenMulti` descriptor (12-B report). Interim: degrade `scrollWheel`
    to a single-finger drag when `ocbmClient != nil` so map scroll works. (Ties to #20.)
-   **Box side LANDED; host side OPEN (checked 2026-11-30):** carplayd advertises Apple's two-finger
+   **RESOLVED in code; not verified on a device.** carplayd advertises Apple's two-finger
    descriptor (12-B report, `crates/vendor/receiver/src/hid.rs`) when `hidConfig.touchScreenSupportsMultiTouch`
-   is set, and combines per-finger `INPUT_TOUCH` frames into it. On the host, `CarPlayView` emits
-   `didMultiTouchTwo`, but `AppDelegate.carPlayView(_:didMultiTouchTwo:)` is an empty stub, so pinch and
-   two-finger scroll are dropped.
+   is set, and combines per-finger `INPUT_TOUCH` frames into it. `AppDelegate.carPlayView(_:didMultiTouchTwo:)`
+   sends finger ids 0/1 (`TouchSequencer.maxFingers` = 2) only when the pushed config has
+   `touchScreenSupportsMultiTouch` true (`OCBM.configArmsMultiTouch`); otherwise it logs once and drops.
 6. **HELLO not gated on HELLO_ACK → boot-race silent death [session, USB].** Confirmed by 3 audits and
    task #34. On a boot race the HELLO was lost, the app SUBSCRIBEd into the void, the 5-error path could not
    fire (timeouts, not errors), and the UI showed a misleading "Waiting for phone…". **Fix:** retransmit HELLO
@@ -218,6 +218,17 @@ session: the phone's MediaPlaybackStatus / NavigationStatus / PhoneStatus servic
 semantics as iAP2. Navigation shows the phone's maneuver type as a glyph (the AA scheme in use sends
 no image), the exit cue, step distance and the phone's own ETA string. State is cleared when the AA
 session ends. Wire details: `docs/androidauto/01_SESSION_AND_AV.md` §"Metadata services".
+
+### Android Auto identity file (PKCS#12) and macOS TCC
+
+- Path order (`AA/AAIdentityFile.swift` `resolvePath`): `AA_P12`; `~/Library/Application
+  Support/Carlink/headunit.p12` when present; `<checkout>/host/aa-headunit/certs/headunit.p12`
+  (`OCBM_ROOT`, else the source tree).
+- One read per path on its own thread, bounded 2 s (`defaultTimeout`); a timeout fails the AA start with
+  a logged reason naming the consent setting and the Application Support path.
+- Observed with the file under `~/Documents` and an ad-hoc-signed rebuild: tccd
+  `kTCCServiceSystemPolicyDocumentsFolder … Delaying prompt` at the read; app log `CH_IP transport
+  connecting`, no `VERSION_REQUEST`, `box sent IP_CLOSE` ~10 s later. Cause of `IP_CLOSE`: not isolated.
 
 ### Settings window — projection-aware, vehicle-centric (reorganised 2026-09-04)
 

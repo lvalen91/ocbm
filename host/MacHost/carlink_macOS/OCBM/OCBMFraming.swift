@@ -58,6 +58,7 @@ enum OCBM {
     static let ipData: UInt8 = 0x02       // data = stream bytes
     static let ipClose: UInt8 = 0x03      // no data
     static let chMic: UInt16 = 0x0031     // host->box mic uplink PCM (S16LE @ negotiated rate); box RTP-uplinks to iPhone
+    static let chIapTx: UInt16 = 0x0032   // host->box iAP2 accessory message: [msg id u16 BE][TLV body]; results/Start/Stop return as CH_METADATA JSON
     static let chMgmt: UInt16 = 0x0040    // box management (the adapter/management tab): request/response, see mgmt* below
     static let chRtsp: UInt16 = 0x0041    // app-driven SETUP control relay (plan P3) — box<->host RTSP/SETUP seam
     static let chLog: UInt16 = 0x0042     // box->host: the box's universal log stream (/tmp/box.log), see LogEntry below
@@ -207,7 +208,7 @@ enum OCBM {
     /// telephony lane: HFP/SCO S16LE PCM forwarded verbatim on CH_ALT_AUDIO after a PCM SEAM_FORMAT.
     static let seamPktPlain: UInt8 = 0x03
 
-    /// SEAM_FORMAT `codec` values. 0 PCM · 1 AAC-LC · 2 AAC-ELD · 3 OPUS ride the wire as literals
+    /// SEAM_FORMAT `codec` values. 0 PCM · 1 AAC-LC · 2 AAC-ELD · 3 Opus (refused: not supported) ride the wire as literals
     /// (OCBMAVDecrypt parses the byte, the enum lives in ocbm-proto); only mSBC is named here,
     /// because it is the one value the HOST has to act on — the payload under it is a compressed
     /// bitstream this app decodes itself (Audio/MSBCCodec.swift), not something to hand a player.
@@ -675,5 +676,28 @@ final class OCBMReassembler {
             compact()
             return OCBMFrame(channel: channel, flags: flags, payload: payload)
         }
+    }
+}
+
+// MARK: - SUBSCRIBE config tail
+
+extension OCBM {
+    /// Longest form of the line `subscribeConfig` appends.
+    private static let micHostEldLineMax = "mic_host_eld: false\n".utf8.count
+
+    /// Largest YAML document (bytes) that fits one SUBSCRIBE frame: `maxPayload` minus the opcode,
+    /// a separating newline and the appended `mic_host_eld` line. ocbmd commits a SUBSCRIBE from a
+    /// single frame, so this is the whole budget.
+    static let maxSubscribeYAML = maxPayload - 1 - 1 - micHostEldLineMax
+
+    /// The bytes that follow `ctSubscribe` on the wire: the YAML, a newline when it does not end in
+    /// one, then `mic_host_eld: <bool>\n`. ocbmd writes exactly these bytes to the session config
+    /// file and carplayd's RS_OPEN `cfg_crc` is the CRC-32 of that file, so this is the only input
+    /// the host may hash for the config-in-force compare.
+    static func subscribeConfig(_ yaml: Data, hostEld: Bool) -> [UInt8] {
+        var out = [UInt8](yaml)
+        if let last = out.last, last != 10 { out.append(10) }
+        out.append(contentsOf: "mic_host_eld: \(hostEld)\n".utf8)
+        return out
     }
 }

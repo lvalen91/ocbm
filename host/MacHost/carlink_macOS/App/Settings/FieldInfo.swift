@@ -134,7 +134,10 @@ enum FieldInfo {
         // file; it explains the whole "Display appearance — live session" section, so it hangs off
         // this synthetic key from that section's header via `InfoLabel`, not a `Feature`.
         "liveAppearance": "Acts on the connected phone now, on whichever projection is live (same as the sun/moon in each window's title bar). Needs a session; the choice is remembered and re-sent on reconnect. The badges are the Controls router's own availability per projection — hover one for the reason. The Appearance theme above is the profile's standing choice, not this.",
-        "statusBar": "Status-bar elements the car draws itself, so the phone should hide them.",
+        "statusBar": "Status-bar elements the car draws itself, so the phone should hide them. Separate from the status bar / Dock edge under Display.",
+        "statusBarEdge": "Screen edge for the projected status bar / Dock: Automatic, Bottom, or Driver side. Automatic sends nothing. Main display only; applies at the next connection.",
+        "physicalDimensions": "Physical width and height of the panel in millimetres (1–2000 each). 0 = unset; sent only when both are set. Applies at the next connection.",
+        "altPhysicalDimensions": "Physical width and height of the second display in millimetres (1–2000 each). 0 = unset; sent only when both are set.",
         "dpi": "Panel density in dots per inch; 160 is the reference (mdpi) scale.",
         "diagonalInches": "Physical panel diagonal, for the density check. 0 = unknown. Not sent to either phone.",
         // Extended 2026-09-08 (DESIGN.md §11.4 TEN-WORD RULE sweep) to fold in the inline caption
@@ -148,6 +151,8 @@ enum FieldInfo {
         "telephonyOverProjection": "Route call audio over the projection link instead of car Bluetooth. Experimental.",
         "metadataFeeds": "Live feeds the head unit consumes: now-playing, navigation, call state.",
         "aaFitPanelWithMargins": "Fit a non-tier panel with cropped margins; off snaps smaller and letterboxes.",
+        "aaMarginAnchor": "Where the visible picture sits inside a margin-declared video frame: centred, at the top-left, or detected from the first keyframe (centred unless top/left is measured).",
+        "aaProvideLocation": "Declares the Android Auto location and speed sensors and sends the position from Window > Vehicle Data about once a second while the phone asks for it. Off by default. Applies at the next Android Auto session. Not verified on a phone.",
         "aaPreferHEVC": "Android Auto already uses H.265 above 1080p. This asks for it at 1080p and below as well, for the bitrate saving.",
         "brandingLabel": "The vehicle maker's name shown on the projected home screen.",
         // Neutral display keys. Of the CarPlay-worded originals only `safeArea` (the alt stream's
@@ -211,6 +216,8 @@ enum FieldInfo {
         // sentinel fact (oemIconVisible: true/false).
         "oemIconVisible": "iOS hides the icon (oemIconVisible: false is sent). Use this to hide it — turning off \"Advertise OEM icon config\" only stops sending the config, which leaves the last icon on screen.",
         "vehicleStatusEnabled": "Declares live vehicle status support. Greyed — the adapter can't serve it yet.",
+        "provideGPS": "Declares iAP2 LocationInformation and lets the Mac send app-generated NMEA to the iPhone. Off by default. Applies at the next iAP2 link. Not verified on hardware.",
+        "gpsSentences": "NMEA sentence types declared to the iPhone (GGA, RMC). Only requested types are sent.",
         "metadataSkip": "Feature names to drop from the declaration above (adapter's feature-table names); unrecognized ones are ignored.",
 
         // ADAPTER-TAB ENTRIES, RE-ADDED 2026-09-08 under the ten-word rule (DESIGN.md §11.4).
@@ -262,6 +269,8 @@ extension Feature {
         case .panelGeometry:         return "panelResolution"
         case .frameRate:             return "panelFrameRate"
         case .pixelDensity:          return "dpi"
+        case .physicalSize:          return "physicalDimensions"
+        case .statusBarEdge:         return "statusBarEdge"
         case .insets:                return "panelInsets"
         case .videoCodec:            return "hevcAllowed"
         case .altDisplay:            return "altDisplay"

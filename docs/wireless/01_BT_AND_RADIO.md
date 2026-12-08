@@ -84,6 +84,15 @@ Its 2 Mbit/s LE PHY applies to LE links. CarPlay discovery and setup here use Cl
 over RFCOMM. [NXP datasheet](https://www.nxp.com/docs/en/data-sheet/IW416.pdf) ·
 [Bluetooth setup](../../crates/vendor/wireless/src/bt_bringup.rs)
 
+C2Air Bluetooth (C2Air V821B, chipset `0x0082`, iPhone19,2 iOS 27.3; box log `box-20261207-211615.log`,
+not archived in the repo):
+
+| Item | Log | Status |
+|---|---|---|
+| HFP service-level connection | :157 `[wireless] AA: inbound HFP service-level connection failed at AT+CLIP -> ERROR -- dropping the link` | HFP not established; cause unknown |
+| SCO mapping | :92 `[bt-bringup] no SCO mapping for this unit -- HFP call audio will not work ([radio_hal] no SCO mapping could be extracted for chipset 0x0082 ...)` | HFP call audio not working |
+| Restored bond on reconnect | :3 `[rc.ocbm] restored 2 Bluetooth bond(s) from the persist archive`; :125 `[ssp-agent] AUTH_FAILED ... status=0x05`; :151 `NEW_LINK_KEY ... key_type=auth_p192` | re-paired before the iAP2 link reached `Identified`; cause of the link-key mismatch unknown |
+
 #### The Wi-Fi handoff needs finer timing
 
 | Interval | Hardware MFi | AuthV3 binary |

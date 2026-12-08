@@ -20,7 +20,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// binary was compiled from — `#filePath` is `<root>/host/MacHost/carlink_macOS/App/AppDelegate.swift`,
     /// so five components up is the root. No home-relative literal: the checkout can live anywhere.
     nonisolated static func aaP12Path(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
-        if let p = env["AA_P12"] { return p }
         let root: URL
         if let r = env["OCBM_ROOT"], !r.isEmpty {
             root = URL(fileURLWithPath: r, isDirectory: true)
@@ -29,7 +28,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             for _ in 0..<5 { u.deleteLastPathComponent() }
             root = u
         }
-        return root.appendingPathComponent("host/aa-headunit/certs/headunit.p12").path
+        // AA_P12, then ~/Library/Application Support/Carlink/headunit.p12, then the checkout.
+        return AAIdentityFile.resolvePath(env: env, checkoutRoot: root.path)
     }
 
     private var windowController: MainWindowController!
@@ -66,6 +66,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// box keeps relaying a conn nobody reads.
     private var aaTransport: AAOCBMTransport?
     private var audioPlayer: AudioPlayer?
+    /// One log line per launch when two-finger input is withheld (multi-touch not in the pushed config).
+    private var multiTouchOffLogged = false
     private var controlServer: ControlServer?
     private var micCapture: MicCapture?
     /// The AA-over-OCBM Siri/telephony mic, separate from `micCapture` (09-M1): `startAAOverOCBM` used
@@ -105,6 +107,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastProjMode: UInt8 = 0
     private var aaRestartWork: DispatchWorkItem?
     private var aaRestartDelay: TimeInterval = 2
+    /// F-31: no automatic re-entry after a phone-initiated exit (see `AAReentryPolicy`).
+    private var aaReentry = AAReentryPolicy()
+    /// F-33: start ownership for the running AA session's mic capture.
+    private var aaMicGate: AAMicGate?
+    /// Target and transport label of the last AA start, for "Return to Android Auto".
+    private var aaLastStart: (target: String, label: String)?
     /// Diagnostic lever — see the touch handler.
     private static let edgeClampBug = ProcessInfo.processInfo.environment["AA_EDGE_CLAMP_BUG"] == "1"
 
@@ -153,6 +161,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // attach: it must be reachable with no adapter present, and its whole point is to be
         // available before anyone starts pressing things. See ControlServer for why it exists.
         if let ctrl = ControlServer() { ctrl.start(); self.controlServer = ctrl }
+        // Vehicle data (plan G6 / L10): the model's init hands the saved "Provide GPS to the phone"
+        // setting to the location feed; then restore the feed enable and the location source.
+        _ = VehicleConfigModel.shared
+        VehicleDataController.shared.restore()
+        // Read the Android Auto identity file now, off the session start path: a macOS privacy
+        // prompt for its folder is raised at launch, not during a phone's 10 s connect window.
+        let aaIdentity = Self.aaP12Path()
+        AASession.defaultLog("AA identity: path \(aaIdentity)"
+            + (AAIdentityFile.isUnderProtectedFolder(aaIdentity)
+               ? " — under a macOS privacy-protected folder; the read can wait on a consent prompt for each new build. "
+                 + "Preferred location: \(AAIdentityFile.applicationSupportPath())" : ""))
+        AAIdentityFile.shared.preload(aaIdentity)
         // Route scripted taps through the real delegate entry point, so injected touches take the
         // identical path (and identical coordinate scaling) as a tap from the trackpad.
         // 11-M2: route through the delegate entry point matching whichever protocol is ACTIVE — the AA
@@ -182,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Create window
         windowController = MainWindowController()
         windowController.window?.delegate = self
+        observeSleepWake()
         windowController.showWindow(nil)
         windowController.window?.makeKeyAndOrderFront(nil)
         // The borderless video window's controls live in its attached floating control box, created by
@@ -219,12 +240,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         Self.logger.info("Waiting for CPC200-CCPA adapter...")
     }
 
+    /// System sleep suspends the renderer and the USB link without telling the decoder. Before
+    /// sleep, lift any finger still down; after wake, flush both lanes and ask for a keyframe so
+    /// the picture restarts on an IDR instead of continuing a chain the renderer no longer holds.
+    private func observeSleepWake() {
+        let nc = NSWorkspace.shared.notificationCenter
+        nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                Self.logger.info("system will sleep — releasing touches")
+                self?.ocbmClient?.releaseAllTouches(reason: "system sleep")
+            }
+        }
+        nc.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.resyncVideo(reason: "system wake") }
+        }
+    }
+
+    /// Flush the video lanes and request a keyframe on each (through the decoder's owner callback,
+    /// so it reaches whichever protocol feeds the lane).
+    private func resyncVideo(reason: String) {
+        mainDecoder?.resync(reason: reason)
+        altDecoder?.resync(reason: reason)
+    }
+
+    /// Main-window occlusion state at the last `windowDidChangeOcclusionState`.
+    private var mainWindowVisible = true
+
     // Note: windowWillClose terminates the app when the main window closes,
     // which also covers the "last window" case — a separate
     // applicationShouldTerminateAfterLastWindowClosed would be unreachable.
 
     func applicationWillTerminate(_ notification: Notification) {
-        aaSession?.shutdown()   // clean AA BYEBYE so the phone doesn't retain a stale session
+        aaSession?.shutdown(cause: .appQuit)   // clean AA BYEBYE so the phone doesn't retain a stale session
         teardown()
         // STDERR_FILENO was dup2'd onto logFileHandle's descriptor at launch. Point stderr at
         // /dev/null BEFORE closing the handle, or late teardown writes (framework NSLog etc.) land
@@ -299,6 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 AASession.defaultLog("session init failed (p12?)"); return
             }
             DispatchQueue.main.async {
+                AASession.defaultLog("AA start 4/5: session adopted on the main thread (TCP)")
                 self.aaSession = session
                 ControlsBridge.shared.aaSession = session
                 ControlsBridge.shared.isAndroidAuto = true
@@ -331,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func scheduleAARestart(client: OCBMClient, target: String, transportLabel: String,
                                    ranFor: TimeInterval) {
         guard lastProjMode == OCBM.pmWiredAa || lastProjMode == OCBM.pmWirelessAa,
-              client === ocbmClient else { return }
+              client === ocbmClient, aaReentry.allowsAutoRestart else { return }
         if ranFor > 30 { aaRestartDelay = 2 }
         let delay = aaRestartDelay
         aaRestartDelay = min(aaRestartDelay * 2, 10)
@@ -339,7 +387,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         aaRestartWork?.cancel()
         let work = DispatchWorkItem { [weak self, weak client] in
             guard let self, let client, client === self.ocbmClient,
-                  self.lastProjMode == OCBM.pmWiredAa || self.lastProjMode == OCBM.pmWirelessAa
+                  self.lastProjMode == OCBM.pmWiredAa || self.lastProjMode == OCBM.pmWirelessAa,
+                  self.aaReentry.allowsAutoRestart
             else { return }
             self.startAAOverOCBM(client: client, target: target, transportLabel: transportLabel)
         }
@@ -392,6 +441,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // CarPlay capture engine at AA's advertised 16 kHz mono.
         let aaMic = MicCapture()
         self.aaMicCapture = aaMic
+        let micGate = AAMicGate()
+        self.aaMicGate = micGate
+        aaLastStart = (target, transportLabel)
+        ControlsBridge.shared.aaReturnAvailable = false
         aaTransport = transport
         let cap = AACapability(profile: VehicleConfigModel.shared.profile,   // main-actor snapshot; see above
                                adapter: VehicleConfigModel.shared.adapterSettings,
@@ -399,6 +452,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // T4: margins → the window follows the VISIBLE size and the view centre-crops the codec frame.
         aaVisibleSize = cap.hasMargins ? (Int(cap.touchSize.w), Int(cap.touchSize.h)) : nil
         view.aaMarginCrop = cap.hasMargins
+        // P-04: crop anchor from the profile option; `auto` starts centred and follows the probe.
+        let codecW = Int(cap.resolution.size.w), codecH = Int(cap.resolution.size.h)
+        let visW = Int(cap.touchSize.w), visH = Int(cap.touchSize.h)
+        let anchorOption = cap.marginAnchor
+        view.aaCropGeometry = cap.hasMargins ? (codecW, codecH, visW, visH) : nil
+        view.aaCropPlacement = cap.hasMargins ? AAMarginProbe.placement(option: anchorOption, probe: nil) : .centered
+        if cap.hasMargins {
+            AASession.defaultLog("AA margin crop: codec=\(codecW)x\(codecH) margins=\(codecW - visW)x\(codecH - visH) "
+                                 + "option=\(anchorOption.rawValue) crop=\(view.aaCropPlacement.label) (probe on the first IDR)")
+            // Keyframe-only shadow decode of the first IDRs: measure the margin bands, log them, and
+            // under `auto` apply a detected top/left placement. Up to 5 IDRs if inconclusive.
+            let tap = FrameTap()
+            let attempts = Atomic<Int>(0)
+            tap.probe = { [weak self] pb in
+                guard let lines = FrameTap.lumaLines(pb) else { return false }
+                let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+                let r = AAMarginProbe.classify(rows: lines.rows, cols: lines.cols, visibleW: visW, visibleH: visH)
+                let n = attempts.add(1, ordering: .relaxed).newValue
+                let done = r.conclusive || n >= 5
+                let applied = AAMarginProbe.placement(option: anchorOption, probe: r.conclusive ? r : nil)
+                AASession.defaultLog(AAMarginProbe.logLine(codecW: w, codecH: h, visibleW: visW, visibleH: visH,
+                                                           r: r, option: anchorOption, applied: applied)
+                                     + " attempt=\(n)" + (done ? "" : " (inconclusive — retrying on the next IDR)"))
+                if done {
+                    DispatchQueue.main.async {
+                        guard let self, self.aaGeneration == gen else { return }
+                        self.windowController.carPlayView.aaCropPlacement = applied
+                    }
+                }
+                return !done
+            }
+            decoder.frameTap = tap
+        }
+        decoder.displayLayer.opacity = 1
         applyAAVideoSize(width: Int(cap.resolution.size.w), height: Int(cap.resolution.size.h))
         // AA owns the view: assert it visible now (isStreaming true, overlay hidden) so a stale
         // CarPlay !streaming state or a coordinator phone-ABSENT cannot leave the AA layer hidden.
@@ -426,7 +513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // A stop ran while this session was being built. Never adopt it — shut it down
                     // (sends BYEBYE + closes the CH_IP stream) and leave the cleared state alone.
                     AASession.defaultLog("session start superseded — shutting it down without adopting")
-                    DispatchQueue.global(qos: .utility).async { session.shutdown() }
+                    DispatchQueue.global(qos: .utility).async { session.shutdown(cause: .superseded) }
                     return
                 }
                 session.onMicStart = { [weak session] rate, ch in
@@ -436,13 +523,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     if auth != .authorized {
                         AASession.defaultLog("MIC NOT AUTHORIZED (status=\(auth.rawValue)) — Assistant will hear silence")
                     }
-                    aaMic.onPCMData = { [weak session] pcm in session?.sendMicPCM(pcm) }
-                    aaMic.startCapture(sampleRate: rate, channels: ch)
+                    // F-33: start only while this session still owns the mic. `stopAAOverOCBM`
+                    // revokes the gate before it stops the capture, so a MIC OPEN handled after the
+                    // stop cannot leave the Mac microphone running.
+                    let started = micGate.startIfLive {
+                        aaMic.onPCMData = { [weak session] pcm in session?.sendMicPCM(pcm) }
+                        aaMic.startCapture(sampleRate: rate, channels: ch)
+                    }
+                    if !started { AASession.defaultLog("MIC OPEN after the session was stopped — Mac mic NOT started") }
+                }
+                // F-04 / D11: NATIVE focus hides the AA surface and shows the host's idle view;
+                // PROJECTED (phone request or the user's return) shows it again.
+                session.onVideoFocus = { [weak self] projected in
+                    DispatchQueue.main.async {
+                        guard let self, self.aaGeneration == gen else { return }
+                        let view = self.windowController.carPlayView
+                        if projected {
+                            view.setStreaming(true)
+                            ControlsBridge.shared.aaReturnAvailable = false
+                        } else {
+                            view.presentSessionEnded(status: "Android Auto is in the background — Help ▸ Return to Android Auto")
+                            ControlsBridge.shared.aaReturnAvailable = true
+                        }
+                    }
+                }
+                // P-02: withhold presentation while the seed-keyframe hold is open.
+                session.onVideoHold = { [weak self] hold in
+                    DispatchQueue.main.async {
+                        guard let self, self.aaGeneration == gen else { return }
+                        CATransaction.begin(); CATransaction.setDisableActions(true)
+                        decoder.displayLayer.opacity = hold ? 0 : 1
+                        CATransaction.commit()
+                    }
                 }
                 session.onMicStop = { aaMic.stopCapture(); aaMic.onPCMData = nil }
                 session.onMetadata = { ev in
                     DispatchQueue.main.async { MetadataStore.shared.applyAndroidAuto(ev) }
                 }
+                AASession.defaultLog("AA start 4/5: session adopted on the main thread (generation \(gen))")
                 self.aaSession = session
                 // The Controls window routes its intents per protocol (see ControlsBridge): point it
                 // at this session so Play/Home/Back/D-Pad become AA key events instead of silently
@@ -457,11 +575,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     // guard and AA stays dark until the box happens to emit pmNone first.
                     DispatchQueue.main.async {
                         guard self.aaGeneration == gen else { return }
-                        self.stopAAOverOCBM(reason: "AA session ended on its own")
-                        MetadataStore.shared.clearAndroidAuto()
-                        self.scheduleAARestart(client: client, target: target,
-                                               transportLabel: transportLabel,
-                                               ranFor: Date().timeIntervalSince(startedAt))
+                        let cause = session.endCause
+                        self.stopAAOverOCBM(reason: "AA session ended on its own (\(cause.rawValue))", cause: cause)
+                        // F-31: the phone's own ByeBye is a user exit — no restart; stay idle until
+                        // the user returns or a later, separate AA announce.
+                        switch self.aaReentry.sessionEnded(cause: cause, now: ProcessInfo.processInfo.systemUptime) {
+                        case .stayIdle:
+                            if cause == .remoteByebye {
+                                Self.logger.info("AA ended by the phone (ByeBye) — staying idle; no automatic re-entry until the user returns or a new AA announce after \(Int(self.aaReentry.quietSeconds), privacy: .public) s quiet")
+                                self.windowController.carPlayView.updateStatus("Android Auto closed on the phone — Help ▸ Return to Android Auto")
+                                ControlsBridge.shared.aaReturnAvailable = true
+                            }
+                        case .restartWithBackoff:
+                            self.scheduleAARestart(client: client, target: target,
+                                                   transportLabel: transportLabel,
+                                                   ranFor: Date().timeIntervalSince(startedAt))
+                        }
                     }
                 }
             }
@@ -477,12 +606,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// change) this runs on the main actor with a live UI, so it stays short; at teardown/quit the UI
     /// is going away and a single USB write can legitimately take up to ~1.5 s to fail, so give it
     /// room — a lost BYEBYE leaves the phone holding a stale session that breaks the NEXT attach.
-    private func stopAAOverOCBM(reason: String, drainTimeout: TimeInterval = 0.5) {
+    /// User action (Help menu, Controls window): return to Android Auto. With a live session in the
+    /// NATIVE-focus state it sends VideoFocusNotification PROJECTED (D11); after a phone-initiated
+    /// exit it lifts the re-entry hold and opens the stream again (F-31).
+    @MainActor @objc func returnToAndroidAuto(_ sender: Any?) {
+        if let session = aaSession {
+            let sent = session.requestProjectedFocus()
+            Self.logger.info("Return to Android Auto: live session, PROJECTED focus \(sent ? "sent" : "not needed", privacy: .public)")
+            if !sent { windowController.carPlayView.setStreaming(true) }
+            ControlsBridge.shared.aaReturnAvailable = false
+            return
+        }
+        aaReentry.userRequestedReturn()
+        ControlsBridge.shared.aaReturnAvailable = false
+        guard let client = ocbmClient, let last = aaLastStart else {
+            Self.logger.info("Return to Android Auto: no adapter link or no earlier Android Auto session")
+            return
+        }
+        Self.logger.info("Return to Android Auto: re-entry hold lifted — opening the stream (box mode \(OCBM.projModeName(self.lastProjMode), privacy: .public))")
+        startAAOverOCBM(client: client, target: last.target, transportLabel: last.label)
+    }
+
+    private func stopAAOverOCBM(reason: String, cause: AAEndCause = .boxModeChange,
+                                drainTimeout: TimeInterval = 0.5) {
         guard aaSession != nil || parkedCarPlayDecoder != nil else { return }
+        Self.logger.info("AA stop: \(reason, privacy: .public) cause=\(cause.rawValue, privacy: .public)")
         // Supersede any session still being built on the background queue (see `aaGeneration`).
         aaGeneration &+= 1
-        aaSession?.shutdown()
+        // F-33: revoke mic start ownership BEFORE the session is shut down and the capture stopped.
+        aaMicGate?.revoke()
+        aaMicGate = nil
+        // F-30: `shutdown` sends the ByeByeRequest only for an intentional local end (AAByePolicy)
+        // and waits up to 500 ms for the phone's response.
+        aaSession?.shutdown(cause: cause)
         aaSession = nil
+        ControlsBridge.shared.aaReturnAvailable = false
+        // F-32: every AA stop clears the AA metadata panes.
+        MetadataStore.shared.clearAndroidAuto()
         // Hand the Controls window back to CarPlay. Leaving `isAndroidAuto` set would strand every
         // button on a dead AA session — they would report "cannot express this" instead of reaching
         // the CarPlay client that now owns the box.
@@ -668,6 +828,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MetadataWindowController.shared.show()
     }
 
+    /// Window ▸ Vehicle Data — location source, live fix and the iAP2 LocationInformation feed state.
+    @MainActor @objc func showVehicleDataWindow(_ sender: Any?) {
+        VehicleDataWindowController.shared.show()
+    }
+
     /// Window ▸ Box Log — live tail of the box's universal log stream (CH_LOG), combined with the
     /// app's own log via BoxLogStore.
     @MainActor @objc func showBoxLogWindow(_ sender: Any?) {
@@ -721,11 +886,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         BoxLogSettings.shared.applyNow = nil
         // AA first: its BYEBYE must go out while the OCBM link is still up, or the phone keeps a stale
         // session (docs/androidauto/01_SESSION_AND_AV.md Phase 1 — the next connect then crashes gearhead's :projection process).
-        stopAAOverOCBM(reason: "session ended", drainTimeout: 2.0)
+        stopAAOverOCBM(reason: "session ended", cause: .userAction, drainTimeout: 2.0)
         // stopAAOverOCBM already stops/clears aaMicCapture; this covers the CarPlay uplink mic.
         micCapture?.stopCapture()
+        MetadataStore.shared.onPhoneAudioCommand = nil
+        MetadataStore.shared.onSessionState = nil
+        MetadataStore.shared.onPhoneRequestUI = nil
+        SessionStateTracker.shared.linkReset()
+        LocationFeedService.shared.detach()
         audioPlayer?.stop()
-        ocbmClient?.disconnect()   // OCBM: STOP + stop the pipe (box tears down → holding pattern)
+        ocbmClient?.disconnect()   // OCBM: STOP + stop the pipe; lifts any finger still down first
         transport?.stop()
         ocbmClient = nil
         ocbmBridge = nil
@@ -822,10 +992,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // 09-L1: currently unreachable here (ocbmClient != nil implies a USB path already assigned
         // usbManager), but guard rather than force-unwrap costs nothing.
         guard let mgr = usbManager else { return }
-        DispatchQueue.global(qos: .userInitiated).async {
-            mgr.resetDevicesOnLaunch()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            // A legacy adapter re-enumerates and re-attaches through its own IOKit notification.
+            if mgr.resetDevicesOnLaunch() { return }
+            // An OCBM box (1314:2d00, 1f3a:ace2) is never re-enumerated, so no attach notification
+            // follows: the manager still holds the device this session just released. Re-arm the
+            // scan so the still-attached box is delivered again and re-claimed (OpenSeize path).
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.reattachSettle) {
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    // A replug inside the settle window already built a session; leave it alone.
+                    guard self.transport == nil, self.ocbmClient == nil, !self.resetInProgress else { return }
+                    Self.logger.info("Re-scanning for the still-attached adapter (\(reason, privacy: .public))")
+                    mgr.restartScanning()
+                }
+            }
         }
     }
+
+    /// Delay between releasing a lost transport and re-claiming the device; same settle as Reset Session.
+    private static let reattachSettle: TimeInterval = 2.0
 
     // MARK: - Reset Session (Help menu)
 
@@ -1046,6 +1232,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !on {
                 self.mainDecoder?.clearPresentedFrame()
                 self.altDecoder?.clearPresentedFrame()
+                // The projection ended with the link up: no finger may stay down on the phone, and
+                // the phone's duck/volume state does not carry into the next projection.
+                self.ocbmClient?.releaseAllTouches(reason: "projection ended")
+                self.audioPlayer?.resetPhoneAudioState()
             }
             // Controls-window honesty gate: the client silently drops sends until the box accepts
             // the SUBSCRIBE and streams, so `client != nil` alone can't prove a control reached the
@@ -1063,7 +1253,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // reach the wire during the SUBSCRIBE→first-frame window, so the Controls "did it send" logic gates
         // on this, not on streaming. Fires on the client's control `queue`; hop to main for the @Published.
         client.onSubscriptionState = { on in
+            // The box holds no session for an unsubscribed host: the location feed returns to idle.
+            if !on { LocationFeedService.shared.reset(.linkDown) }
             Task { @MainActor in ControlsBridge.shared.subscribed = on }
+        }
+        // Host-authored iAP2 LocationInformation (CH_IAP_TX): the feed sends through this client.
+        LocationFeedService.shared.attach { [weak client] id, body, done in
+            guard let client else { done(false); return }
+            client.sendIap(id: id, body: body, completion: done)
         }
         client.delegate = coord
         transport.delegate = coord
@@ -1102,6 +1299,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         audio.anomalyLog = StreamMetricsMonitor.shared.anomalyLog
         // Metadata window feed (2026-07-12): box-forwarded inbound /command plists over CH_METADATA.
         client.onMetadata = { chunk in MetadataStore.shared.ingest(chunk) }
+        // Phone duckAudio / unduckAudio / flushAudio / setVolume drive the player.
+        MetadataStore.shared.onPhoneAudioCommand = { [weak audio] command in audio?.handlePhoneCommand(command) }
         // Microphone uplink: capture the mic ONLY while the box says the iPhone has an active type-100
         // `input` SETUP (Siri/telephony), at the box-negotiated format, and ship the PCM back over
         // CH_MIC. The gate arrives on the transport read queue; hop to the main actor for the
@@ -1163,6 +1362,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Controls window (2026-07-12): point the SwiftUI bridge at the live client. Repointed on
         // every (re)connect, so a reconnect never leaves a stale send path.
         ControlsBridge.shared.client = client
+        ControlsBridge.shared.refreshLimitedUIDeclared()
+        // F-16: the alt window's `attach` ran `syncNavAppearance` before this client existed. Push
+        // the persisted flags now; the bridge repeats it on the SUBSCRIBE edge (the client drops
+        // sends until subscribed) and at `eventChannelUp`.
+        ControlsBridge.shared.syncPersistedNavAppearance()
+        // Box `sessionState` records (docs/carplay/05_METADATA_AND_CONTROLS.md §4.2): phone-session
+        // boundaries and channel state on a link that stays up. Main actor (MetadataStore hop).
+        SessionStateTracker.shared.linkReset()
+        MetadataStore.shared.onSessionState = { [weak self, weak client, weak coord] record in
+            guard let self, let client, self.ocbmClient === client else { return }
+            for action in SessionStateTracker.shared.apply(record) {
+                switch action {
+                case let .resetPerPhone(cause):
+                    // F-19. A reset raised by the NEXT session's first record (`sessionChanged`)
+                    // keeps what that session may already have delivered: its corner mask and its
+                    // view-area geometry.
+                    Self.logger.info("sessionState: per-phone reset (\(cause.rawValue, privacy: .public), session \(record.session, privacy: .public))")
+                    MetadataStore.shared.resetSession(phoneSessionOnly: true, clearCornerMask: cause == .teardown)
+                    ControlsBridge.shared.phoneSessionReset()
+                    LocationFeedService.shared.reset(cause == .teardown ? .sessionTeardown : .sessionChanged)
+                    self.windowController.carPlayView.resetInputState()
+                    client.releaseAllTouches(reason: "phone session \(cause.rawValue)")
+                    if cause == .teardown { ScreenGeometry.reset() }
+                    coord?.notePhoneRequestUI(nil)
+                case .replay:
+                    Self.logger.info("sessionState: eventChannelUp (session \(record.session, privacy: .public)) — replaying stored state")
+                    ControlsBridge.shared.replayForEventChannelUp()
+                case let .notice(text):
+                    coord?.setSessionNotice(text)
+                }
+            }
+        }
+        // F-21: phone `requestUI` (return to the car UI) → status line + control-box notice.
+        MetadataStore.shared.onPhoneRequestUI = { [weak coord] text in coord?.notePhoneRequestUI(text) }
+        coord.onSessionNotice = { [weak self, weak coord] text in
+            guard let self, let coord, coord === self.ocbmCoordinator else { return }
+            if ControlsBridge.shared.sessionNotice != text { ControlsBridge.shared.sessionNotice = text }
+        }
         // CCPA management tab: point the bridge at the live client + deliver its CH_MGMT responses on the
         // main actor. Repointed each (re)connect. The onBoxInfo/onBoxAck fire on the transport read queue.
         CCPABridge.shared.client = client
@@ -1210,9 +1447,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // Author from the COMMITTED config (audit A4) — the same source the box was pushed above via
             // cfg.data(). Building from live `cfg.config` would let unsaved form edits make the phone's
             // SETUP response contradict what the box advertised. Falls back to live only pre-first-load.
-            // Resolved via a provider (10-M3), not a one-time snapshot, so a mid-session Save's
-            // `committedConfig` is what authors the NEXT SETUP, not the config at connect time.
-            let session = AirPlaySetupSession(configProvider: { cfg.committedConfig ?? cfg.config }, mode: .author)
+            // Resolved per SETUP from the client's pushed snapshot — the config the box holds and
+            // built `/info` from. A Save held back while CarPlay owns the box changes
+            // `committedConfig` only, so authoring from that would contradict the box. The committed
+            // config is the fallback before any SUBSCRIBE has landed.
+            let session = AirPlaySetupSession(configProvider: { [weak client] in
+                client?.pushedConfig?.structured ?? cfg.committedConfig ?? cfg.config
+            }, mode: .author)
             let relay = OCBMControlRelay(send: { [weak client] _, framed in client?.sendControlRelay(framed) })
             session.log = { s in Self.logger.info("[setup] \(s, privacy: .public)") }
             relay.log = { s in Self.logger.info("[relay] \(s, privacy: .public)") }
@@ -1221,7 +1462,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // built from, so comparing it against the bytes we pushed is the only cross-process check
             // that the box is serving the config we think it is. Authoring a SETUP response from a
             // config the box never loaded is precisely the drift this detects.
-            relay.onOpen = { [weak coord] _, _, boxCRC, _ in
+            relay.onOpen = { [weak coord, weak client] _, _, boxCRC, _ in
                 session.reset()
                 // Config-in-force check (2026-09-05): record that THIS stream had an RS_OPEN at all.
                 // The `cfg_crc == 0` arm below detects a box on defaults ONLY IF an RS_OPEN arrives —
@@ -1229,19 +1470,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // and SETUP went box-driven. `ConfigIntegrity` raises the same verdict from the
                 // ABSENCE of this callback once A/V flows (its `noteCoded`).
                 ConfigIntegrity.shared.noteSetupOpen(boxCRC: boxCRC)
-                let ours = CRC32.compute(cfg.data())
-                let detail: String
-                if boxCRC == ours {
-                    detail = "config in sync"
-                } else if boxCRC == 0 {
-                    // 0 is the box's sentinel for "no YAML loaded — running on built-in defaults".
-                    // With the #26 logging in place the box now says WHY on its own console; this is
-                    // the app-side half of the same story.
-                    detail = "⚠️ BOX IS ON BUILT-IN DEFAULTS (cfg_crc=0) — our push never landed or was rejected"
-                } else {
-                    detail = String(
-                        format: "⚠️ CONFIG DRIFT — box loaded 0x%08X, we pushed 0x%08X", boxCRC, ours)
-                }
+                // The box hashes the whole config file ocbmd wrote, i.e. the SUBSCRIBE tail
+                // including the appended `mic_host_eld` line — compare against those bytes' CRC.
+                let detail = ConfigIntegrity.crcVerdict(
+                    boxCRC: boxCRC, pushedCRC: client?.pushedConfig?.crc).detail
                 Self.logger.info("[relay] RS_OPEN \(detail, privacy: .public)")
                 coord?.noteSetupRelay("RS_OPEN — authoring a fresh session (\(detail))")
             }
@@ -1303,6 +1535,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Per-CLIENT sequence: OCBMClient's counter starts at 1, so a replug (new client on the same
         // AppDelegate) would have every event rejected against the previous client's high-water mark.
         lastProjModeSeq = 0
+        aaReentry.linkReset()
+        ControlsBridge.shared.returnToAndroidAuto = { [weak self] in self?.returnToAndroidAuto(nil) }
+        ControlsBridge.shared.endAndroidAuto = { [weak self] cause in
+            guard let self, self.aaSession != nil else { return }
+            self.stopAAOverOCBM(reason: "intentional end", cause: cause)
+        }
         client.onProjectionMode = { [weak self, weak client] mode, seq in
             Task { @MainActor in
                 guard let self, let client else { return }
@@ -1315,6 +1553,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 }
                 self.lastProjModeSeq = seq
                 self.lastProjMode = mode
+                // CH_IAP_TX is relayed only while CarPlay owns the box.
+                if mode != OCBM.pmWiredCp && mode != OCBM.pmWirelessCp {
+                    LocationFeedService.shared.reset(.projectionChanged)
+                }
                 self.aaRestartWork?.cancel()
                 self.aaRestartWork = nil
                 self.aaRestartDelay = 2
@@ -1323,9 +1565,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Device-proven 2026-09-04: without this arm the phone completed the Bluetooth
                 // bootstrap, joined the AP and dialled the pump, and the pump dropped it after 30 s
                 // because no host ever opened the stream — the phone then re-bootstrapped in a loop.
+                if mode == OCBM.pmWiredCp || mode == OCBM.pmWirelessCp { self.aaReentry.carPlayModeSeen() }
                 if mode == OCBM.pmWiredAa || mode == OCBM.pmWirelessAa {
-                    self.startAAOverOCBM(client: client, target: aaTarget,
-                                         transportLabel: mode == OCBM.pmWirelessAa ? "wireless" : "wired")
+                    let label = mode == OCBM.pmWirelessAa ? "wireless" : "wired"
+                    self.aaLastStart = (aaTarget, label)
+                    // F-31: after a phone-initiated exit the bridge re-announces the same phone
+                    // (box/aa-bridge/src/main.rs:285-297). Not opened until the user returns.
+                    guard self.aaReentry.aaAnnounced(now: ProcessInfo.processInfo.systemUptime) else {
+                        Self.logger.info("AA announce (\(OCBM.projModeName(mode), privacy: .public)) ignored — the phone ended the last session; waiting for Return to Android Auto")
+                        ControlsBridge.shared.aaReturnAvailable = true
+                        return
+                    }
+                    self.startAAOverOCBM(client: client, target: aaTarget, transportLabel: label)
                 } else {
                     self.stopAAOverOCBM(reason: "box mode = \(OCBM.projModeName(mode))")
                 }
@@ -1392,9 +1643,29 @@ extension AppDelegate: CarPlayViewDelegate {
         client.sendTouch(phase: phase, nx: x, ny: y)
     }
 
-    // Two-finger gestures and the Android-Auto integer-touch path were legacy-adapter only; the OCBM
-    // box doesn't advertise a multi-touch HID descriptor yet, so these are no-ops until Phase 2.
-    func carPlayView(_ view: CarPlayView, didMultiTouchTwo points: [(action: MultiTouchAction, x: Float32, y: Float32, id: UInt32)]) {}
+    /// Two-finger gesture (scroll wheel, trackpad scroll, pinch): each point goes to the box as a
+    /// CH_INPUT touch with its finger id (0 or 1). Sent only when the config the box holds arms the
+    /// two-contact HID descriptor (`touchScreenSupportsMultiTouch: true`); under the single-contact
+    /// descriptor the box's report has no finger id and the two points would alternate as one finger.
+    func carPlayView(_ view: CarPlayView, didMultiTouchTwo points: [(action: MultiTouchAction, x: Float32, y: Float32, id: UInt32)]) {
+        guard let client = ocbmClient else { return }
+        guard let pushed = client.pushedConfig, OCBM.configArmsMultiTouch(pushed.bytes) else {
+            if !multiTouchOffLogged {
+                multiTouchOffLogged = true
+                Self.logger.info("two-finger input not sent — the pushed config does not enable touchScreenSupportsMultiTouch")
+            }
+            return
+        }
+        for p in points where p.id < UInt32(TouchSequencer.maxFingers) {
+            let phase: UInt8
+            switch p.action {
+            case .down: phase = OCBM.touchDown
+            case .move: phase = OCBM.touchMove
+            case .up:   phase = OCBM.touchUp
+            }
+            client.sendTouch(phase: phase, nx: p.x, ny: p.y, finger: UInt8(p.id))
+        }
+    }
 
     func carPlayView(_ view: CarPlayView, didTouch action: TouchAction, x: UInt32, y: UInt32) {
         // AA mode: sendAATouch hands x,y in 0..10000 (crop-aware normalized). Map to the
@@ -1504,7 +1775,23 @@ extension AppDelegate: NSWindowDelegate {
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === windowController.window {
             Self.logger.info("Main window closed — quitting app")
+            ocbmClient?.releaseAllTouches(reason: "window closed")
             NSApplication.shared.terminate(nil)
+        }
+    }
+
+    /// The window server stops compositing an occluded window and the renderer may discard its
+    /// decode state meanwhile. On the hidden -> visible edge, flush the main lane and request a
+    /// keyframe; on the visible -> hidden edge, lift any finger still down.
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow, window === windowController.window else { return }
+        let visible = window.occlusionState.contains(.visible)
+        guard visible != mainWindowVisible else { return }
+        mainWindowVisible = visible
+        if visible {
+            mainDecoder?.resync(reason: "window visible again")
+        } else {
+            ocbmClient?.releaseAllTouches(reason: "window occluded")
         }
     }
 

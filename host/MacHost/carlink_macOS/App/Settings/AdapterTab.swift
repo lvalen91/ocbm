@@ -231,7 +231,12 @@ final class CCPABridge: ObservableObject {
     func restartWireless() { setBusy(); client?.boxRestartWireless() }
     func forgetAll() { setBusy(); client?.boxForgetAll() }
     func forgetDevice(_ mac: String) { setBusy(); client?.boxForgetDevice(mac) }
-    func reboot() { setBusy("Rebooting adapter…"); client?.boxReboot() }
+    func reboot() {
+        setBusy("Rebooting adapter…")
+        // F-30: a live Android Auto session gets its ByeBye before the box goes down.
+        ControlsBridge.shared.endAndroidAuto?(.boxReboot)
+        client?.boxReboot()
+    }
     /// Sticky NCM maintenance mode. Also reachable via `carlink://box/enter-ncm`.
     func enterNCM() { setBusy("Entering NCM mode…", timeout: 12); client?.boxEnterNCM() }
 
@@ -500,7 +505,8 @@ struct AdapterTab: View {
         case .appDrivenSetup:
             Toggle("Author the session SETUP response in this app", isOn: $model.appDrivenSetup)
 
-        case .headUnitName, .branding, .panelGeometry, .frameRate, .pixelDensity, .insets, .videoCodec,
+        case .headUnitName, .branding, .panelGeometry, .frameRate, .pixelDensity, .physicalSize,
+             .statusBarEdge, .insets, .videoCodec,
              .altDisplay, .theme, .statusBar, .driverPosition, .drivingRestrictions, .powertrain,
              .inputDevices, .audioProfile, .metadataFeeds:
             // Vehicle-tab features (W3). Listed rather than `default:` so a feature added to the

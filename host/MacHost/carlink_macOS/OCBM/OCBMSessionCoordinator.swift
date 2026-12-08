@@ -34,6 +34,13 @@ final class OCBMSessionCoordinator: OCBMClientDelegate, USBTransportDelegate, @u
     var onStatusDetail: ((String?) -> Void)?
     var onStreaming: ((Bool) -> Void)?
     var onTransportLost: ((String) -> Void)?
+    /// Channel-loss notice + last phone `requestUI`, combined (nil = none). Published separately
+    /// from the status lines because the status overlay is hidden while streaming.
+    var onSessionNotice: ((String?) -> Void)?
+
+    // Main-queue-confined, like the watchdog state below.
+    private var sessionNotice: String?
+    private var requestUINote: String?
 
     // `ocbmDidUpdateStats` fires at ~1 Hz from the heartbeat, so ticks ≈ seconds.
     private let establishTicks = 20   // subscribed but no A/V within ~20s -> "waiting for phone"
@@ -91,6 +98,7 @@ final class OCBMSessionCoordinator: OCBMClientDelegate, USBTransportDelegate, @u
         } else {
             // Truthful + immediate (replaces waiting on the 20 s no-A/V watchdog for this case).
             log.info("box: no iPhone on the bus — waiting for plug")
+            LocationFeedService.shared.reset(.phoneAbsent)
             hop {
                 self.phonePresent = false
                 self.setStreaming(false)
@@ -162,6 +170,17 @@ final class OCBMSessionCoordinator: OCBMClientDelegate, USBTransportDelegate, @u
         }
     }
 
+    /// Box `sessionState` notice: a channel of the live session is down (F-24/F-25); nil clears it.
+    func setSessionNotice(_ text: String?) {
+        log.info("session notice: \(text ?? "cleared", privacy: .public)")
+        hop { self.sessionNotice = text; self.publish() }
+    }
+
+    /// The phone sent `requestUI` (F-21); nil clears it (phone session ended).
+    func notePhoneRequestUI(_ text: String?) {
+        hop { self.requestUINote = text; self.publish() }
+    }
+
     /// App-driven SETUP relay state (plan P3). The RTSP/SETUP negotiation is invisible to the user, so
     /// this only logs (diagnostics) and never churns the UI status text — a relay hiccup falls back to
     /// the box's own local response and the session is unaffected.
@@ -216,7 +235,9 @@ final class OCBMSessionCoordinator: OCBMClientDelegate, USBTransportDelegate, @u
         let t = SessionStatusComposer.compose(base: lastBase, snapshot: failures.snapshot,
                                               verdict: ConfigIntegrity.shared.snapshot.verdict)
         onStatus?(t.headline)
-        onStatusDetail?(t.detail)
+        onStatusDetail?(SessionStatusNotice.detail(failureDetail: t.detail, notice: sessionNotice,
+                                                   requestUI: requestUINote))
+        onSessionNotice?(SessionStatusNotice.combined(notice: sessionNotice, requestUI: requestUINote))
     }
 
     private func hop(_ work: @escaping @Sendable () -> Void) { DispatchQueue.main.async(execute: work) }

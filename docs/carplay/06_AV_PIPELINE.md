@@ -83,13 +83,13 @@ define-for-define against the designated copy.
 | 22, 23 | AAC-LC 44.1 / 48 kHz stereo | ✅ both |
 | 24, 25 | AAC-ELD 44.1 / 48 kHz stereo | ✅ both |
 | 26, 27 | AAC-ELD 16 / 24 kHz mono | ✅ both |
-| 28, 29, 30 | Opus 16 / 24 / 48 kHz mono | ✅ all three |
+| 28, 29, 30 | Opus 16 / 24 / 48 kHz mono | ❌ not supported ("Codec vocabulary") |
 | 31, 32 | AAC-ELD 44.1 / 48 kHz mono | ✅ both |
 | 33+ | **do not exist in R14G17** | — see bit 43 below |
 
-**27 real formats** (34 defines − `Invalid` − 6 `Reserved`). This project implements **13 of them**, plus
-one that postdates R14G17. **All 14 unimplemented formats are PCM variants** — every AAC/Opus format in
-Apple's enum is already in the token table.
+**27 real formats** (34 defines − `Invalid` − 6 `Reserved`). This project implements **10 of them**, plus
+one that postdates R14G17. The 17 unimplemented formats are 14 PCM variants and the 3 Opus formats; every
+AAC format in Apple's enum is in the token table.
 
 #### Two findings from diffing against the current SDK
 
@@ -127,6 +127,8 @@ sentences, `wwdc2016-722.txt:80-82`:
 
 > "LPCM is used for wired CarPlay. Wireless CarPlay requires compressed audio. AAC-LC is used for media,
 > and you have a choice between OPUS and AAC-ELD for other audio."
+
+(Opus: not supported here, "Codec vocabulary".)
 
 That matches the enum exactly. The preceding paragraph (`wwdc2016-722.txt:71-73`) states numeric
 *video* requirements (24-bit colour, 60 Hz, a specific H.264 profile, "this is a hard requirement");
@@ -182,8 +184,16 @@ strings do not state what happens on a full session teardown versus a transient 
 
 ### Codec vocabulary (`in`/`out` tokens)
 
-The subset this project implements — every AAC/Opus format Apple defines, plus two PCM variants. Tokens
-map to the CarPlay `audioFormat` bitmask (`receiver::info::audio_format_bit`):
+The subset this project implements — every AAC format Apple defines, plus two PCM variants. Tokens
+map to the CarPlay `audioFormat` bitmask (`receiver::info::audio_format_bit`).
+
+Opus is not supported (CarPlay and Android Auto; supported: PCM, AAC-LC, AAC-ELD). Config apply (`receiver::vehicle_config::parse_format_mask`) refuses every
+`opus_*` token in `in:` and `out:` with `[config] audio format opus_* refused: not supported (PCM/AAC
+only)`; the row keeps its other tokens, and a row left without an output format is dropped (logged).
+`/info` never carries bits 28–30. The app offers no Opus token; an imported or persisted profile row
+with an Opus input gets `none`, a row with an Opus output is dropped, each with a validation note
+(`CarPlayExtensions.AudioFormat.refusingOpus`). Host decoders refuse codec 3 with a log line and drop
+its AUs (macOS `CompressedAudioDecoder`, CarlinkAndroid `AudioDecoders`).
 
 | Token | Bit | Codec / rate / channels | Status |
 |-------|-----|-------------------------|--------|
@@ -198,15 +208,13 @@ map to the CarPlay `audioFormat` bitmask (`receiver::info::audio_format_bit`):
 | `aac_eld_32k_mono` | 1<<43 | AAC-ELD 32 kHz mono | ○ advertisable — **post-R14G17**, see above |
 | `aac_eld_44k_mono` | 1<<31 | AAC-ELD 44.1 kHz mono | ○ advertisable |
 | `aac_eld_48k_mono` | 1<<32 | AAC-ELD 48 kHz mono | ○ advertisable |
-| `opus_16k_mono` | 1<<28 | Opus 16 kHz mono | ○ advertisable |
-| `opus_24k_mono` | 1<<29 | Opus 24 kHz mono | ○ advertisable |
-| `opus_48k_mono` | 1<<30 | Opus 48 kHz mono | ○ advertisable |
 
 **● verified** = proven end-to-end on the box today (PCM wired media, AAC-LC wireless media, AAC-ELD
 wireless mic). **○ advertisable** = the box advertises it and iOS will negotiate it, but on-box
 decode/forward for that exact variant is not yet device-confirmed. Both the box decoder
-(`receiver::info` / `session::decode_audio_format` — PCM, AAC-LC, AAC-ELD, OPUS arms) and the app's
-`AVAudioConverter` path accept the full set; ○ marks what has not been *run*, not a parser limitation.
+(`receiver::info` / `session::decode_audio_format` — PCM, AAC-LC, AAC-ELD arms; bits 28–30 decode to a named
+`AudioCodec::Opus` only, never advertised) and the app's
+`AVAudioConverter` path accept PCM, AAC-LC and AAC-ELD; ○ marks what has not been *run*, not a parser limitation.
 
 **Adding a PCM variant:** the 14 unimplemented bits are all PCM, and `decode_audio_format` already has
 a PCM arm. A new variant needs the mask constant, a token in `audio_format_bit`, and a
@@ -317,7 +325,7 @@ sharing one sink cannot clobber each other:
 
 - `0x00 SEAM_KEY` — `[key 32][scid 8 LE]`
 - `0x02 SEAM_FORMAT` — `[scid 8 LE][codec][rate u32 LE][ch][bits][atype]`, codec `0 PCM · 1 AAC-LC ·
-  2 AAC-ELD · 3 OPUS`, `bits` = 16 for PCM else 0
+  2 AAC-ELD · 3 reserved (Opus, not supported)`, `bits` = 16 for PCM else 0
 - `0x01 SEAM_PKT` — `[scid 8 LE][raw encrypted RTP packet]`
 
 Key + format are **re-handed on every seam (re)connect** (`key_sent` is cleared when a write fails),
@@ -332,8 +340,7 @@ silence.
 - media :9002 — AAC-LC wrapped in a 7-byte ADTS header (`forward::adts_from_aac_lc`); wired PCM
   forwarded **verbatim** (fixed 48k/16/stereo, network-order samples);
 - voice :9003 — every AU tagged `[rate u32 BE][ch u16 BE][atype u8][len u32 BE][AU]`
-  (`forward::tag_voice`), because one socket multiplexes mixed formats. Opus is forwarded tagged, not
-  decoded — the box has no Opus decoder.
+  (`forward::tag_voice`), because one socket multiplexes mixed formats.
   **Voice tag v2 (plan v5.8 V1a, 2026-10-07; receiver feature `voice-tag-v2`, enabled ONLY by the
   gm_ccpa app's `carplay-jni`, so box builds keep v1):** same 11-byte head; an AU frame has
   `atype | 0x80` and `len` = 23 + AU, the 23 bytes being `[scid u64][rx_us u64][seq u16][rtp_ts u32]
@@ -370,7 +377,7 @@ scid-keyed `audioKeys`/`audioFormats` tables), reassemble their seam buffer, and
 - no `SEAM_FORMAT` yet (legacy box build) → treat as wired media PCM 48k/16/2 **big-endian**;
 - `isPCM` → `feedPCM(..., bigEndian: true)` (wire samples are network order);
 - compressed → the per-scid `CompressedAudioDecoder` (AudioToolbox `AVAudioConverter`, AAC-LC /
-  AAC-ELD / Opus), created the moment `SEAM_FORMAT` announces the codec so the converter is warm
+  AAC-ELD; codec 3 refused, "Codec vocabulary"), created the moment `SEAM_FORMAT` announces the codec so the converter is warm
   before the first AU, then `feedPCM(..., bigEndian: false)`. **Prestaged, not live-validated** —
   decode errors log and drop the AU.
 
@@ -418,7 +425,7 @@ The SDK evidence distinguishes `audioInputFormats` from the general
   rate/channel and codec sets. Those tables alone do not prove an iPhone
   will select them for microphone input. The newer Enhanced Siri AuxIn
   path has separate evidence for low-rate mono AAC-ELD, Opus and PCM.
-  It needs its own integration and on-device tests.
+  It needs its own integration and on-device tests (AAC-ELD and PCM variants only; no Opus).
 
   The C2Air AuxIn experiment negotiated Enhanced Siri and a 16 kHz Opus
   preparation buffer. A synchronized trigger reached iOS within 13 ms,
@@ -522,12 +529,11 @@ shape and why that lane is Android Auto only, never CarPlay. Test-green (`AudioS
   `DataStream-Salt<scid>` output key, AAD = RTP 4..12; 20504/20504) and sends each packet three times
   (`redundantAudio 2`). Whether CarPlay MainBuffered uses the same type number and layout is INFERRED, not
   measured. Detail: [../ocbm/02_AIRPLAY_ONLY_MODE.md](../ocbm/02_AIRPLAY_ONLY_MODE.md) §4.5–§4.6.
-- **Compressed decode is prestaged, not device-run.** AAC-LC/ELD/Opus decode exists on the host and
+- **Compressed decode is prestaged, not device-run.** AAC-LC/ELD decode exists on the host and
   the box advertises the formats, but the ○-marked entries in docs/carplay/06_AV_PIPELINE.md have never been through a live
   wireless session on this bench.
 - **No rate-matched ring buffer for long-session clock drift; the behaviour on drift is to DROP.**
 - **`OCBMAudioStreamFormat.bits` is parsed and stored but not used for decode** (it is read only for the rx-telemetry byte arithmetic in `OCBMAVBridge.swift`).
-- **Opus is never decoded on the box** by design; in the legacy on-box mode it is tag-forwarded raw.
 
 ### 8 · Bench levers and evidence
 
@@ -1237,6 +1243,24 @@ Simulator · [SDK] SDK-symbol reference · [I] inferred.
   (`vehicle_config.rs::second_main_view_area`), with `initialViewArea` and a derived `adjacentViewAreas`; cluster
   displays still emit one area. Risk remains if an index is out of range, a value is odd, or a safeArea exceeds
   the panel (see the bench-lever record below).
+- `/info` display extras (`viewAreaStatusBarEdge`, `widthPhysical`/`heightPhysical`): key mapping,
+  validation and refusal logs in `04_CAPABILITIES_AND_CONFIG.md` §3 `physicalDimensions`, §5 `statusBarEdge`.
+  carplayd logs one line per control connection: `[carplayd] session=<n> /info display extras: main
+  viewAreaStatusBarEdge=<e> [area[1]=<e>] main physical=<w>x<h> mm [alt physical=<w>x<h> mm (alt
+  viewAreaStatusBarEdge not emitted)]` (`area[1]` only with two main areas, `alt` only with the alt display declared).
+
+  Device: C2Air V821B, wireless CarPlay, iPhone19,2 iOS 27.3, 2000×720 main panel. Emitted = the
+  non-`[backfill]` `/info display extras` line of each box log. Box logs and frame captures are not archived in the repo.
+
+  | Pushed | Box log:line | Emitted | Phone layout |
+  |---|---|---|---|
+  | `bottom`, LHD | `box-20261207-221217.log:1174` | `viewAreaStatusBarEdge=1` | dock/status bar along the bottom edge (frame capture) |
+  | `driver`, `rightHandDrive: true` | `box-20261207-221421.log:1364` | `viewAreaStatusBarEdge=2` | right edge (frame capture) |
+  | `auto`, LHD | `box-20261207-221729.log:1748` | `viewAreaStatusBarEdge=0` | left edge (frame capture) |
+  | `driver` LHD, `bottom` RHD, `auto` RHD | `-221319.log:1272`, `-221524.log:1505`, `-221627.log:1539` | `2`, `1`, `0` | not inspected |
+  | `physicalDimensions` 150×54 mm, 300×108 mm | `-221831.log:1861`, `-221933.log:1902` | `main physical=150x54 mm`, `300x108 mm` | session streamed (`HEVC format ready — 2000×720`), no lockout card (frame capture); layout not inspected |
+
+  Effect of non-zero `widthPhysical`/`heightPhysical` on the phone's rendering: unverified.
 
 ### 3. Dynamic resizing / runtime view-area switching (DOCUMENT-ONLY here; for the Android port)
 > **Direction (corrected 2026-09-05):** `requestViewArea` and `updateViewArea` are different messages

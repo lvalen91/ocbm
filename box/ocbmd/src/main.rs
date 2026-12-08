@@ -32,6 +32,44 @@ const MIC_INGEST_ADDR: &str = "127.0.0.1:9112";
 /// (`[u32 BE "RTSP"][u32 BE len][msg]`, RS_* ops) is endpoint-to-endpoint — carplayd ↔ host app.
 const RTSP_INGEST_ADDR: &str = "127.0.0.1:9106";
 
+/// CH_IAP_TX loopback seams (docs/ocbm/00_PROTOCOL.md): the daemon that owns the iAP2 link of the
+/// current CarPlay transport. ocbmd relays each CH_IAP_TX payload (`[msg id u16 BE][TLV body]`) as
+/// `[len u16 LE][payload]`, the `:9110` framing. carplayd (`:9116`) owns the AirPlay-tunnel link of a
+/// wireless session; iap2d (`:9117`) owns the `/dev/android_iap2` link of a wired one. The values
+/// mirror `carplay_iap2_core::iap_tx::{SEAM_CARPLAYD, SEAM_IAP2D}` (ocbmd does not link that crate).
+/// The `cfg(test)` ports keep a `cargo test` run on the box away from the live seams.
+#[cfg(not(test))]
+const IAP_TX_CARPLAYD_ADDR: &str = "127.0.0.1:9116";
+#[cfg(test)]
+const IAP_TX_CARPLAYD_ADDR: &str = "127.0.0.1:19116";
+#[cfg(not(test))]
+const IAP_TX_IAP2D_ADDR: &str = "127.0.0.1:9117";
+#[cfg(test)]
+const IAP_TX_IAP2D_ADDR: &str = "127.0.0.1:19117";
+
+/// The CH_IAP_TX seam for a projection owner: wireless CarPlay -> carplayd, wired CarPlay -> iap2d,
+/// anything else (idle, Android Auto) -> none.
+fn iap_tx_route(owner: box_common::flags::ProjectionOwner) -> Option<&'static str> {
+    use box_common::flags::ProjectionOwner as O;
+    match owner {
+        O::WirelessCp => Some(IAP_TX_CARPLAYD_ADDR),
+        O::WiredCp => Some(IAP_TX_IAP2D_ADDR),
+        O::None | O::WiredAa | O::WirelessAa => None,
+    }
+}
+
+/// One complete CH_METADATA seam message carrying an `iapTxResult` refusal authored by ocbmd:
+/// `[u32 BE "META"][u32 BE len][META_JSON][json]`.
+fn iap_tx_refusal_frame(id: u16, why: &str) -> Vec<u8> {
+    let json = format!("{{\"kind\":\"iapTxResult\",\"id\":{id},\"ok\":false,\"why\":\"{why}\"}}");
+    let mut v = Vec::with_capacity(9 + json.len());
+    v.extend_from_slice(&p::META_MAGIC);
+    v.extend_from_slice(&((1 + json.len()) as u32).to_be_bytes());
+    v.push(p::META_JSON);
+    v.extend_from_slice(json.as_bytes());
+    v
+}
+
 /// What a pollfd slot represents, so the poll loop can dispatch after `poll()`.
 #[derive(Clone, Copy)]
 enum Kind {
@@ -585,6 +623,11 @@ struct Daemon {
     present_cleared_at: Option<std::time::Instant>,
     cfg: Vec<u8>, // last host-pushed YAML config — EPHEMERAL, per session, never persisted (docs/carplay/02_SESSION_LIFECYCLE.md)
     input_sock: Option<TcpStream>, // lazy connection to carplayd's HID-input ingest (task #20)
+    /// Lazy connection to the CH_IAP_TX seam of the current CarPlay owner, with the address it was
+    /// opened to (a transport change reconnects to the other daemon).
+    iap_tx_sock: Option<(TcpStream, &'static str)>,
+    iap_tx_fwd: u64,     // CH_IAP_TX messages relayed
+    iap_tx_dropped: u64, // CH_IAP_TX messages dropped by ocbmd (malformed / no CarPlay owner / seam down)
     input_fwd: u64, // count of HID input events relayed (observability)
     input_dropped: u64, // count of HID input events dropped (bad size / no seam / failed send)
     mic_sock: Option<TcpStream>, // lazy bidirectional connection to carplayd's mic-uplink seam (CH_MIC)
@@ -2396,6 +2439,7 @@ impl Daemon {
         self.mic_uplink_on = false; // the host that was gated ON is the one leaving
         self.mic_host_eld_generation = None;
         self.input_sock = None;
+        self.iap_tx_sock = None;
         // Stop streaming the log and drop what was buffered for a host that is no longer there.
         // The file itself keeps being capped — log_tick runs unsubscribed for exactly that reason.
         self.log_reset();
@@ -3485,6 +3529,70 @@ impl Daemon {
         }
     }
 
+    /// Relay one CH_IAP_TX payload (`[msg id u16 BE][TLV body]`) to the daemon that owns the iAP2
+    /// link of `owner`'s transport, as `[len u16 LE][payload]`. That daemon applies the send rules
+    /// and reports `iapTxResult` on the metadata seam. ocbmd itself drops, and reports, a payload
+    /// shorter than the id (`malformed`), a message with no CarPlay owner (`no_carplay_session`), and
+    /// one whose seam is not accepting or failed mid-write (`seam_down`). Any incomplete write drops
+    /// the socket (no resync on this framing — same rule as `forward_input`).
+    fn forward_iap_tx(&mut self, owner: box_common::flags::ProjectionOwner, pl: &[u8]) {
+        let Some((id, _body)) = p::iap_tx_decode(pl) else {
+            return self.iap_tx_drop(0, "malformed", pl.len());
+        };
+        if pl.len() > u16::MAX as usize {
+            return self.iap_tx_drop(id, "malformed", pl.len());
+        }
+        let Some(addr) = iap_tx_route(owner) else {
+            return self.iap_tx_drop(id, "no_carplay_session", pl.len());
+        };
+        if self.iap_tx_sock.as_ref().is_some_and(|(_, a)| *a != addr) {
+            self.iap_tx_sock = None; // the CarPlay transport changed: the other daemon owns the link
+        }
+        if self.iap_tx_sock.is_none() {
+            match connect_seam(addr, Duration::from_millis(500)) {
+                Some(s) => {
+                    let _ = s.set_nodelay(true);
+                    eprintln!("[ocbmd] iap-tx: connected to {addr}");
+                    self.iap_tx_sock = Some((s, addr));
+                }
+                None => return self.iap_tx_drop(id, "seam_down", pl.len()),
+            }
+        }
+        let mut buf = Vec::with_capacity(2 + pl.len());
+        buf.extend_from_slice(&(pl.len() as u16).to_le_bytes());
+        buf.extend_from_slice(pl);
+        match self.iap_tx_sock.as_mut().map(|(s, _)| s.write_all(&buf)) {
+            Some(Ok(())) => {
+                self.iap_tx_fwd = self.iap_tx_fwd.wrapping_add(1);
+                if self.iap_tx_fwd == 1 || self.iap_tx_fwd.is_multiple_of(60) {
+                    eprintln!("[ocbmd] iap-tx: forwarded {} messages (last 0x{id:04X} -> {addr})", self.iap_tx_fwd);
+                }
+            }
+            Some(Err(e)) => {
+                eprintln!("[ocbmd] iap-tx: relay write to {addr} failed ({e})");
+                self.iap_tx_sock = None;
+                self.iap_tx_drop(id, "seam_down", pl.len());
+            }
+            None => {}
+        }
+    }
+
+    /// Drop one CH_IAP_TX message at ocbmd and report it: always a log line; additionally an
+    /// `iapTxResult` record on CH_METADATA when no metadata producer is connected (with a producer
+    /// connected, ocbmd is a byte pipe for that seam and cannot place a message between its
+    /// messages). The record is sent with `F_NEW_SOURCE`, as a new producer's first frame is.
+    fn iap_tx_drop(&mut self, id: u16, why: &str, len: usize) {
+        self.iap_tx_dropped = self.iap_tx_dropped.wrapping_add(1);
+        eprintln!(
+            "[ocbmd] iap-tx: DROPPED 0x{id:04X} ({len} B payload): {why} ({} dropped total)",
+            self.iap_tx_dropped
+        );
+        if !self.av_conns.iter().any(|(_, ch, _)| *ch == p::CH_METADATA) {
+            let frame = iap_tx_refusal_frame(id, why);
+            self.send(p::CH_METADATA, p::F_SOM | p::F_EOM | p::F_NEW_SOURCE, &frame);
+        }
+    }
+
     /// Relay one CH_MIC payload (host mic PCM, S16LE) to carplayd's mic-uplink seam as a length-framed
     /// `mic <len>\n<pcm>` line. Lazy-connects (non-blocking + nodelay so the poll loop never stalls and
     /// tiny 20 ms chunks aren't Nagle-coalesced). A short/errored write drops the socket so the next
@@ -4540,6 +4648,10 @@ impl Daemon {
                 }
             }
             p::CH_INPUT => self.forward_input(pl), // HID input host -> carplayd -> iPhone (task #20)
+            p::CH_IAP_TX => {
+                let owner = box_common::flags::owner();
+                self.forward_iap_tx(owner, pl) // iAP2 accessory message host -> link owner -> iPhone
+            }
             p::CH_MIC => self.forward_mic(flags, pl), // mic audio host -> carplayd/btd -> iPhone
             p::CH_RTSP => self.forward_rtsp(pl), // SETUP-relay bytes host -> carplayd (RS_RESP/RS_ERR)
             p::CH_MGMT => self.handle_mgmt(pl), // box management (the app's adapter/management tab)
@@ -4777,6 +4889,9 @@ fn main() {
         host_replaced: false,
         cfg: Vec::new(),
         input_sock: None,
+        iap_tx_sock: None,
+        iap_tx_fwd: 0,
+        iap_tx_dropped: 0,
         input_fwd: 0,
         input_dropped: 0,
         mic_sock: None,
@@ -5322,6 +5437,9 @@ mod tests {
             host_replaced: false,
             cfg: Vec::new(),
             input_sock: None,
+            iap_tx_sock: None,
+            iap_tx_fwd: 0,
+            iap_tx_dropped: 0,
             input_fwd: 0,
             input_dropped: 0,
             mic_sock: None,
@@ -5802,6 +5920,110 @@ mod tests {
         assert!(!reports.is_empty(), "lines were dropped and never reported");
         assert!(reports.iter().all(|(s, n)| *s == p::LOG_SRC_IAP2D && *n > 0));
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Every CH_METADATA frame queued on the bulk queue, as (flags, payload).
+    fn metadata_sent(d: &mut Daemon) -> Vec<(u8, Vec<u8>)> {
+        let mut r = p::Reassembler::new();
+        r.push(&d.out_lo.buf[d.out_lo.cursor..]);
+        d.out_lo.clear();
+        let mut out = vec![0u8; p::MAX_PAYLOAD];
+        let mut v = Vec::new();
+        while let Some((ch, fl, n)) = r.next(&mut out) {
+            if ch == p::CH_METADATA {
+                v.push((fl, out[..n].to_vec()));
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn iap_tx_routes_by_projection_owner() {
+        use box_common::flags::ProjectionOwner as O;
+        assert_eq!(iap_tx_route(O::WirelessCp), Some(IAP_TX_CARPLAYD_ADDR));
+        assert_eq!(iap_tx_route(O::WiredCp), Some(IAP_TX_IAP2D_ADDR));
+        assert_eq!(iap_tx_route(O::None), None);
+        assert_eq!(iap_tx_route(O::WiredAa), None);
+        assert_eq!(iap_tx_route(O::WirelessAa), None);
+        assert_ne!(IAP_TX_CARPLAYD_ADDR, IAP_TX_IAP2D_ADDR);
+    }
+
+    /// Serialises the tests that bind the CH_IAP_TX test ports.
+    fn iap_tx_port_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn iap_tx_is_relayed_length_prefixed_to_the_owners_seam() {
+        use box_common::flags::ProjectionOwner as O;
+        let _ports = iap_tx_port_lock();
+        let read = |l: &std::net::TcpListener, n: usize| {
+            let (mut s, _) = l.accept().unwrap();
+            let mut b = vec![0u8; n];
+            s.read_exact(&mut b).unwrap();
+            (s, b)
+        };
+        let carplayd = std::net::TcpListener::bind(IAP_TX_CARPLAYD_ADDR).expect("test seam");
+        let iap2d = std::net::TcpListener::bind(IAP_TX_IAP2D_ADDR).expect("test seam");
+        let mut d = td();
+        let pl = p::iap_tx_encode(0xFFFB, &[0, 5, 0, 0, 0x41]);
+
+        // Wireless CarPlay -> carplayd.
+        d.forward_iap_tx(O::WirelessCp, &pl);
+        let (mut keep, got) = read(&carplayd, 2 + pl.len());
+        assert_eq!(&got[..2], &(pl.len() as u16).to_le_bytes());
+        assert_eq!(&got[2..], &pl[..]);
+        // Same owner: the connection is reused.
+        d.forward_iap_tx(O::WirelessCp, &p::iap_tx_encode(0xA101, &[]));
+        let mut b = [0u8; 4];
+        keep.read_exact(&mut b).unwrap();
+        assert_eq!(b, [2, 0, 0xA1, 0x01]);
+
+        // Wired CarPlay -> iap2d (the owner changed: reconnects to the other seam).
+        d.forward_iap_tx(O::WiredCp, &pl);
+        let (_s, got) = read(&iap2d, 2 + pl.len());
+        assert_eq!(&got[2..], &pl[..]);
+        assert_eq!(d.iap_tx_fwd, 3);
+        assert_eq!(d.iap_tx_dropped, 0);
+        assert!(metadata_sent(&mut d).is_empty());
+    }
+
+    /// ocbmd-side drops: nothing is relayed; each is reported as an `iapTxResult` record on
+    /// CH_METADATA while no metadata producer is connected.
+    #[test]
+    fn iap_tx_drops_are_reported() {
+        use box_common::flags::ProjectionOwner as O;
+        let _ports = iap_tx_port_lock(); // no listener on either test port for the whole test
+        let mut d = td();
+        let pl = p::iap_tx_encode(0xFFFB, &[1, 2, 3]);
+        let json = |f: &[u8]| {
+            assert_eq!(&f[..4], &p::META_MAGIC);
+            assert_eq!(u32::from_be_bytes(f[4..8].try_into().unwrap()) as usize, f.len() - 8);
+            assert_eq!(f[8], p::META_JSON);
+            String::from_utf8(f[9..].to_vec()).unwrap()
+        };
+        // No CarPlay owner (idle, Android Auto).
+        for owner in [O::None, O::WiredAa, O::WirelessAa] {
+            d.forward_iap_tx(owner, &pl);
+            let sent = metadata_sent(&mut d);
+            assert_eq!(sent.len(), 1, "{owner:?}");
+            assert_ne!(sent[0].0 & p::F_NEW_SOURCE, 0);
+            assert_eq!(
+                json(&sent[0].1),
+                r#"{"kind":"iapTxResult","id":65531,"ok":false,"why":"no_carplay_session"}"#
+            );
+        }
+        // Shorter than the message id.
+        d.forward_iap_tx(O::WirelessCp, &[0xFF]);
+        let sent = metadata_sent(&mut d);
+        assert_eq!(json(&sent[0].1), r#"{"kind":"iapTxResult","id":0,"ok":false,"why":"malformed"}"#);
+        // The owner's seam is not listening.
+        d.forward_iap_tx(O::WiredCp, &pl);
+        let sent = metadata_sent(&mut d);
+        assert_eq!(json(&sent[0].1), r#"{"kind":"iapTxResult","id":65531,"ok":false,"why":"seam_down"}"#);
+        assert_eq!(d.iap_tx_fwd, 0);
+        assert_eq!(d.iap_tx_dropped, 5);
     }
 
     #[test]

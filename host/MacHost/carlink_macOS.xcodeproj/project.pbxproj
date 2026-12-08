@@ -8,11 +8,25 @@
 
 /* Begin PBXBuildFile section */
 		AA11110000000000000001 /* AAWire.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA11110000000000000002 /* AAWire.swift */; };
+		AA33330000000000000091 /* AAPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA33330000000000000092 /* AAPolicy.swift */; };
+		AA33330000000000000093 /* AALocationSensor.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA33330000000000000094 /* AALocationSensor.swift */; };
+		AA33330000000000000095 /* AAIdentityFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA33330000000000000096 /* AAIdentityFile.swift */; };
 		AA1111000000000000000B /* AAMetadata.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA1111000000000000000C /* AAMetadata.swift */; };
 		AA22220000000000000001 /* AATLS.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA22220000000000000002 /* AATLS.swift */; };
 		AA33330000000000000001 /* AASession.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA33330000000000000002 /* AASession.swift */; };
 		AA55550000000000000011 /* AACapability.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA55550000000000000012 /* AACapability.swift */; };
 		AA66660000000000000011 /* ControlServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA66660000000000000012 /* ControlServer.swift */; };
+		AA66660000000000000021 /* LineSocketServer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA66660000000000000022 /* LineSocketServer.swift */; };
+		AA77770000000000000031 /* InputSequencing.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000032 /* InputSequencing.swift */; };
+		AA77770000000000000051 /* VehicleState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000052 /* VehicleState.swift */; };
+		AA77770000000000000053 /* NMEA.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000054 /* NMEA.swift */; };
+		AA77770000000000000055 /* IAP2Encode.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000056 /* IAP2Encode.swift */; };
+		AA77770000000000000057 /* LocationSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000058 /* LocationSource.swift */; };
+		AA77770000000000000059 /* LocationFeed.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7777000000000000005A /* LocationFeed.swift */; };
+		AA7777000000000000005B /* CoreLocationSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7777000000000000005C /* CoreLocationSource.swift */; };
+		AA7777000000000000005D /* VehicleDataWindow.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA7777000000000000005E /* VehicleDataWindow.swift */; };
+		AA77770000000000000041 /* SessionState.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000042 /* SessionState.swift */; };
+		AA77770000000000000033 /* AudioBacklog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA77770000000000000034 /* AudioBacklog.swift */; };
 		02965402BE5F6E60FC703B02 /* CarPlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 74115D4A5CA17DCB44CF3827 /* CarPlayView.swift */; };
 		04FC203473987235385420FD /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82F8C06EB18B82138343F583 /* AppDelegate.swift */; };
 		28969F3960BFC750D789CF9D /* OCBMClient.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0876A9B25E0763AC0FD2C4BD /* OCBMClient.swift */; };
@@ -77,11 +91,25 @@
 
 /* Begin PBXFileReference section */
 		AA11110000000000000002 /* AAWire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AAWire.swift; sourceTree = "<group>"; };
+		AA33330000000000000092 /* AAPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AAPolicy.swift; sourceTree = "<group>"; };
+		AA33330000000000000094 /* AALocationSensor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AALocationSensor.swift; sourceTree = "<group>"; };
+		AA33330000000000000096 /* AAIdentityFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AAIdentityFile.swift; sourceTree = "<group>"; };
 		AA1111000000000000000C /* AAMetadata.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AAMetadata.swift; sourceTree = "<group>"; };
 		AA22220000000000000002 /* AATLS.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AATLS.swift; sourceTree = "<group>"; };
 		AA33330000000000000002 /* AASession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AASession.swift; sourceTree = "<group>"; };
 		AA55550000000000000012 /* AACapability.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AACapability.swift; sourceTree = "<group>"; };
 		AA66660000000000000012 /* ControlServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlServer.swift; sourceTree = "<group>"; };
+		AA66660000000000000022 /* LineSocketServer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LineSocketServer.swift; sourceTree = "<group>"; };
+		AA77770000000000000032 /* InputSequencing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InputSequencing.swift; sourceTree = "<group>"; };
+		AA77770000000000000052 /* VehicleState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VehicleState.swift; sourceTree = "<group>"; };
+		AA77770000000000000054 /* NMEA.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NMEA.swift; sourceTree = "<group>"; };
+		AA77770000000000000056 /* IAP2Encode.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IAP2Encode.swift; sourceTree = "<group>"; };
+		AA77770000000000000058 /* LocationSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationSource.swift; sourceTree = "<group>"; };
+		AA7777000000000000005A /* LocationFeed.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocationFeed.swift; sourceTree = "<group>"; };
+		AA7777000000000000005C /* CoreLocationSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CoreLocationSource.swift; sourceTree = "<group>"; };
+		AA7777000000000000005E /* VehicleDataWindow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VehicleDataWindow.swift; sourceTree = "<group>"; };
+		AA77770000000000000042 /* SessionState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionState.swift; sourceTree = "<group>"; };
+		AA77770000000000000034 /* AudioBacklog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioBacklog.swift; sourceTree = "<group>"; };
 		01AF7EE4871B090C37E33231 /* IOKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = IOKit.framework; path = System/Library/Frameworks/IOKit.framework; sourceTree = SDKROOT; };
 		0876A9B25E0763AC0FD2C4BD /* OCBMClient.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = OCBMClient.swift; sourceTree = "<group>"; };
 		AA5F9E112F9A000100D517FC /* VehicleConfig.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VehicleConfig.swift; sourceTree = "<group>"; };
@@ -168,6 +196,9 @@
 			isa = PBXGroup;
 			children = (
 				AA11110000000000000002 /* AAWire.swift */,
+				AA33330000000000000092 /* AAPolicy.swift */,
+				AA33330000000000000094 /* AALocationSensor.swift */,
+				AA33330000000000000096 /* AAIdentityFile.swift */,
 				AA1111000000000000000C /* AAMetadata.swift */,
 				AA22220000000000000002 /* AATLS.swift */,
 				AA33330000000000000002 /* AASession.swift */,
@@ -217,11 +248,13 @@
 			children = (
 				82F8C06EB18B82138343F583 /* AppDelegate.swift */,
 				AA66660000000000000012 /* ControlServer.swift */,
+				AA66660000000000000022 /* LineSocketServer.swift */,
 				AA1417953000000001D517FC /* InputTypes.swift */,
 				74115D4A5CA17DCB44CF3827 /* CarPlayView.swift */,
 				D029071089340EC638BF453C /* MainWindowController.swift */,
 				AA5F9E032F99000100D517FC /* AdapterInfoWindow.swift */,
 				AA5F9E052F99AAAA00D517FC /* ControlsWindow.swift */,
+				AA7777000000000000005E /* VehicleDataWindow.swift */,
 				AAB1C0DF2F99CCCC00D517FC /* VideoChromeOverlay.swift */,
 				AAB1C0E12F99DDDD00D517FC /* CornerMask.swift */,
 				AAB1C0E32F99EEEE00D517FC /* ControlPopups.swift */,
@@ -251,6 +284,7 @@
 				D21D5C532BEB88E16FE6FFAB /* ic_phone_projection.png */,
 				592125F2F77AD9CE42339DB6 /* ic_phone_projection_black.png */,
 				30B5817AA1A6FE0E72B98AD4 /* App */,
+				AA77770000000000000050 /* Vehicle */,
 				0CBC19857A44BEB103FED157 /* USB */,
 				06EF325E36113B53B9795BCD /* Video */,
 				AA44440000000000000001 /* AA */,
@@ -258,6 +292,20 @@
 				57F27BD06EB3848212DF2433 /* OCBM */,
 			);
 			path = carlink_macOS;
+			sourceTree = "<group>";
+		};
+		AA77770000000000000050 /* Vehicle */ = {
+			isa = PBXGroup;
+			children = (
+				AA77770000000000000052 /* VehicleState.swift */,
+				AA77770000000000000054 /* NMEA.swift */,
+				AA77770000000000000056 /* IAP2Encode.swift */,
+				AA77770000000000000058 /* LocationSource.swift */,
+				AA7777000000000000005A /* LocationFeed.swift */,
+				AA7777000000000000005C /* CoreLocationSource.swift */,
+			);
+			name = Vehicle;
+			path = Vehicle;
 			sourceTree = "<group>";
 		};
 		57F27BD06EB3848212DF2433 /* OCBM */ = {
@@ -269,6 +317,8 @@
 				AA5F9E312F9B000100D517FC /* ConfigIntegrity.swift */,
 				AA5F9E412F9B000200D517FC /* SessionFailureTracker.swift */,
 				0876A9B25E0763AC0FD2C4BD /* OCBMClient.swift */,
+				AA77770000000000000032 /* InputSequencing.swift */,
+				AA77770000000000000042 /* SessionState.swift */,
 				29A098A6F1EA51CBFAB6817E /* OCBMSessionCoordinator.swift */,
 				AA5F9E132F9A000100D517FC /* OCBMControlRelay.swift */,
 				AA5F9E152F9A000100D517FC /* AirPlaySetupSession.swift */,
@@ -295,6 +345,7 @@
 			isa = PBXGroup;
 			children = (
 				E9B12D9BD7534CCC23E2852D /* AudioPlayer.swift */,
+				AA77770000000000000034 /* AudioBacklog.swift */,
 				8FE2E4DC9A235E80E1497F3F /* MicCapture.swift */,
 				AB170A1ECAC4800000000002 /* HostEldEncoder.swift */,
 				AA1111000000000000011C /* MSBCFramer.swift */,
@@ -419,11 +470,25 @@
 				67E0850F410D04CF1D656D56 /* VideoDecoder.swift in Sources */,
 				AA5F9F012F9A000100D517FC /* AVCCFastPath.swift in Sources */,
 				AA11110000000000000001 /* AAWire.swift in Sources */,
+				AA33330000000000000091 /* AAPolicy.swift in Sources */,
+				AA33330000000000000093 /* AALocationSensor.swift in Sources */,
+				AA33330000000000000095 /* AAIdentityFile.swift in Sources */,
 				AA1111000000000000000B /* AAMetadata.swift in Sources */,
 				AA22220000000000000001 /* AATLS.swift in Sources */,
 				AA33330000000000000001 /* AASession.swift in Sources */,
 				AA55550000000000000011 /* AACapability.swift in Sources */,
 				AA66660000000000000011 /* ControlServer.swift in Sources */,
+				AA66660000000000000021 /* LineSocketServer.swift in Sources */,
+				AA77770000000000000031 /* InputSequencing.swift in Sources */,
+				AA77770000000000000041 /* SessionState.swift in Sources */,
+				AA77770000000000000051 /* VehicleState.swift in Sources */,
+				AA77770000000000000053 /* NMEA.swift in Sources */,
+				AA77770000000000000055 /* IAP2Encode.swift in Sources */,
+				AA77770000000000000057 /* LocationSource.swift in Sources */,
+				AA77770000000000000059 /* LocationFeed.swift in Sources */,
+				AA7777000000000000005B /* CoreLocationSource.swift in Sources */,
+				AA7777000000000000005D /* VehicleDataWindow.swift in Sources */,
+				AA77770000000000000033 /* AudioBacklog.swift in Sources */,
 				AA1417953000000000D517FC /* InputTypes.swift in Sources */,
 				D3BDB0B80244B6170AF3BA73 /* AudioPlayer.swift in Sources */,
 				31CF1885DC32094B4E485BEE /* MicCapture.swift in Sources */,

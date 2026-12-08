@@ -387,9 +387,11 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **`mainBufferedAudio` Phase B (accept + forward the stream) is unbuilt.** Phase A advertise+echo
   landed and is wired-device-proven; SETUP phase 2 still falls through to the "NOT IMPLEMENTED —
-  omitted" arm for MainBuffered/AuxIn/AuxOut, so no buffered audio can arrive. The true
-  `mainBufferedInfo` shape and the MainBuffered stream-type number are still unknown, and the
-  wireless arm was never captured.
+  omitted" arm for MainBuffered/AuxIn/AuxOut, so no buffered audio can arrive. For CarPlay the
+  `mainBufferedInfo` shape and the MainBuffered stream-type number are unmeasured; the same iPhone's
+  plain-AirPlay buffered stream is measured as type 103 with a known packet layout
+  (`docs/carplay/06_AV_PIPELINE.md` `mainBufferedAudio` item, `docs/ocbm/02_AIRPLAY_ONLY_MODE.md` §4.5–§4.6).
+  The wireless CarPlay arm was never captured. Unverified: CarPlay uses the same type and layout.
   Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §5, `docs/ops/04_OPEN_ITEMS.md` step 6. Verified open 2026-08-16:
   `grep -n "Still unimplemented and therefore omitted" -A3 crates/vendor/receiver/src/session.rs`.
 
@@ -476,11 +478,12 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   Source: `docs/ocbm/00_PROTOCOL.md` §"What is genuinely not supported (open item)". Verified open 2026-08-16:
   `grep -n "CH_VIDEO\|CH_ALT_VIDEO" crates/ocbm-proto/src/lib.rs` → exactly two video channels.
 
-- **Accessory-side NMEA/GPS is parse-only.** The box decodes the phone's `StartLocationInformation`
-  selection but nothing ever sends `LocationInformation` (0xFFFB).
-  Source: `docs/host/00_MACOS_HOST_APP.md` Tier 4. Verified open 2026-08-16:
-  `grep -rn "0xFFFB\|MSG_LOCATION_INFORMATION" --include="*.rs" crates ccpa` → the spec table and
-  `crates/vendor/metadata/src/location.rs` (a parser); no emitter.
+- **Accessory-side NMEA/GPS (`location` row): iOS never sent 0xFFFA, so 0xFFFB was never sent.** One
+  AirPlayTunnel run: `location` declared and accepted, no 0xFFFA. Open: the condition under which iOS sends
+  0xFFFA; `location` on the Usb arm. Open questions (hypotheses, no evidence): (a) locationd requests
+  accessory NMEA only when its own fixes are unavailable or poor; (b) the `StartLocation` decision is
+  taken once at the Bluetooth Classic endpoint's connect and not re-evaluated for the tunnel endpoint.
+  Box, host sender, device evidence: `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.9.
 
 - **App-owned CarPlay pairing peer store.** Today `carplayd`'s `DiskPeers`
   (`box/carplayd/src/main.rs`, `struct DiskPeers`) persists `id → Ed25519 LTPK` on box flash, and
@@ -575,12 +578,11 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   plus a `#[test]` in `config.rs`; `grep -n "accessory_name" box/iap2d/src/main.rs` → two
   hardcoded call sites, unchanged.
 
-- **C-4 — `features.rs` structurally cannot express vehicle status, which blocks C-5 (param 21).**
-  `0xA101` is accessory-sourced while `0xA100`/`0xA102` are device-sourced, inverted versus every
-  existing feature, so a naive `Trigger::Subscription` trips the direction-correctness test. The code
-  carries a hard DO-NOT-ENABLE warning, and a `0x1D03` is unrecoverable within a session.
-  Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §4 Mechanism B, `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §3. Verified open 2026-08-16:
-  `grep -rn "0xA100\|0xA101\|0xA102" crates/vendor/iap2-core/src/features.rs` → zero hits.
+- **C-4 — vehicle status (Identify param 21, `0xA100`/`0xA101`/`0xA102`) not declared on a device.** Box
+  half in code (`features.rs` opt-in row `vehicle_status`, `docs/carplay/05_METADATA_AND_CONTROLS.md`
+  §2.1, §5.9). Open: a device run that declares `vehicle_status` only (no data), checking for `0x1D03`,
+  which is unrecoverable within a session.
+  Verified: `grep -n "AccessoryFeed" crates/vendor/iap2-core/src/features.rs`.
 
 - **What flips `CarPlayAppListAvailable` from 0 Unknown to 2 Accepted is still UNDETERMINED, and the
   proposed Simulator experiment was never run.** It needs no box work. Related known difference,
@@ -675,6 +677,9 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `ls crates/vendor/receiver/tests/` → `control.rs net.rs r4_c2_schema.rs setup_stream_130.rs`; no
   Siri or TEARDOWN test and no capture named for either.
 
+- **RCS DataStream DETECT-shaped first frame and BT `0x4E0A`/`0x4E0B`/`0x4E0D` are unhandled.** Required
+  response unknown. Facts: `docs/carplay/05_METADATA_AND_CONTROLS.md` §4 "Unhandled inbound frames".
+
 ---
 
 ### Radios, box identity & bring-up
@@ -737,6 +742,9 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 - **The startup decode transient described in `docs/wireless/01_BT_AND_RADIO.md` §6b is unexplained and unfixed.**
   Source: `docs/wireless/01_BT_AND_RADIO.md` §7. Verified open 2026-08-16: no code carries a fix or a tracking marker —
   `grep -rn "decode transient\|startup transient" crates ccpa` → zero hits.
+
+- **C2Air HFP (`AT+CLIP` failure, no SCO mapping) and restored-bond `AUTH_FAILED` re-pair.** Causes
+  unknown. Facts: `docs/wireless/01_BT_AND_RADIO.md` "C2Air radio tests" (C2Air Bluetooth table).
 
 ---
 
@@ -1160,7 +1168,7 @@ shipped in the current tree. Listed here to retire the stale "open" claims.
   Verified: `grep -n "Partial teardown\|outDone=false" crates/vendor/receiver/src/session.rs`.
 - **The control-channel inactivity watchdog gated on A/V-active flags SHIPPED** — neither the doc nor
   the ledger records it either way. Verified: `grep -rn "av_idle_ms" --include="*.rs" .`.
-- **The 24 kHz mic rate SHIPPED on both ends** — the box negotiates AAC-ELD and OPUS 24 k mono and the
+- **The 24 kHz mic rate SHIPPED on both ends** — the box negotiates AAC-ELD 24 k mono and the
   host takes the box-negotiated rate rather than hardcoding 16 k.
   Verified: `grep -rn "24000" --include="*.rs" crates/vendor/receiver box/carplayd`;
   `grep -rn "startCapture(" host/MacHost/carlink_macOS --include="*.swift"`.
@@ -1188,10 +1196,10 @@ shipped in the current tree. Listed here to retire the stale "open" claims.
 - **focusTransfer's lever and per-view `/info` flag DID land** — docs/carplay/04_CAPABILITIES_AND_CONFIG.md's "no `focustransfer()`
   lever exists / hard-false" is refuted. Only the SETUP echo is still missing (listed above).
   Verified: `grep -n "focus_transfer" crates/vendor/receiver/src/{info,levers}.rs`.
-- **docs/carplay/04_CAPABILITIES_AND_CONFIG.md's "Current status" for Mechanism B is overtaken** — Identify param 20 no longer
-  hardcodes `EngineType=Gasoline` and no longer omits `SupportedChargingConnectors` /
-  `PowerForConnectorType`, and param 21 is emitted when the app pushes a `vehicleStatus:` block. Only
-  "features.rs declares nothing" survives (listed above as C-4). Verified:
+- **docs/carplay/04_CAPABILITIES_AND_CONFIG.md Mechanism B** — wired and AirPlayTunnel Identify param 20
+  carries `EngineType`, `SupportedChargingConnectors` and `PowerForConnectorType` from the pushed
+  `iapConfig.vehicleInfo`; param 21 is emitted when the app pushes a `vehicleStatus:` block;
+  `features.rs` has the opt-in `vehicle_status` row; device run open (C-4). Verified:
   `grep -n "engine_types\|SUPPORTED_CHARGING_CONNECTORS\|status_caps" crates/vendor/iap2-core/src/message.rs`.
 - **docs/carplay/05_METADATA_AND_CONTROLS.md §5 item 5 shipped on both halves** — `viewAreas` IS echoed in the SETUP feature list, and
   `extendedFeatures` was hoisted out of the HEVC block. Verified:

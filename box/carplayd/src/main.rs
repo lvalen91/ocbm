@@ -780,7 +780,11 @@ fn load_device_config() -> (DeviceConfig, u32, bool) {
             // two parsers can fail independently). `arm_pushed_policy` is first-arm-wins, and
             // `iap_tunnel::start` (which builds the tunnel Identify) runs at session start —
             // strictly after this — so the declaration and the subscribes share one snapshot.
-            iap2_core::config::Iap2Config::from_slice(&bytes).arm_metadata_policy();
+            let iap_cfg = iap2_core::config::Iap2Config::from_slice(&bytes);
+            iap_cfg.arm_metadata_policy();
+            // The tunnel Identify (params 20/21/22) is built from the pushed `iapConfig`, as the
+            // wired one is in iap2d. Read by `iap_tunnel` when the session's tunnel is created.
+            receiver::iap_tunnel::set_pushed_identity(iap_cfg.vehicle_identity());
             levers::set_hevc(vc.accessory_config.enables_hevc);
             // (cornerMasks / logTransfer / mainBuffered / appDrivenSetup were armed above the
             // match, from this config alone.)
@@ -958,6 +962,70 @@ static INPUT_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::n
 /// True while this reader is still the newest accepted connection.
 fn input_gen_current(gen: u32) -> bool {
     INPUT_GEN.load(std::sync::atomic::Ordering::Relaxed) == gen
+}
+
+/// CH_IAP_TX ingest: ocbmd relays each host-authored iAP2 accessory message here while wireless
+/// CarPlay owns the projection (`[len u16 LE][msg id u16 BE][TLV body]`, `iap_tx::SEAM_CARPLAYD`).
+/// Each message is offered to the AirPlay-tunnel link (`iap_tunnel::send_accessory_message`), and one
+/// `iapTxResult` record goes back on the `:9004` metadata seam. A newer connection supersedes an
+/// older one (one producer, as on `:9110`).
+static IAP_TX_GEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+fn start_iap_tx_listener() {
+    use iap2_core::iap_tx;
+    std::thread::spawn(|| {
+        let listener = match TcpListener::bind(iap_tx::SEAM_CARPLAYD) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("[carplayd] iAP TX ingest bind {} failed: {e} — CH_IAP_TX unavailable", iap_tx::SEAM_CARPLAYD);
+                return;
+            }
+        };
+        eprintln!("[carplayd] iAP TX ingest on {}", iap_tx::SEAM_CARPLAYD);
+        for mut stream in listener.incoming().flatten() {
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(1)));
+            let gen = IAP_TX_GEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            std::thread::spawn(move || {
+                let mut rd = iap_tx::SeamReader::default();
+                let mut buf = [0u8; 4096];
+                loop {
+                    if IAP_TX_GEN.load(std::sync::atomic::Ordering::Relaxed) != gen {
+                        eprintln!("[iap-tx] ingest connection superseded (was gen {gen})");
+                        return;
+                    }
+                    match stream.read(&mut buf) {
+                        Ok(0) => {
+                            eprintln!("[iap-tx] ingest connection closed");
+                            return;
+                        }
+                        Ok(n) => rd.push(&buf[..n]),
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock || e.kind() == io::ErrorKind::TimedOut => continue,
+                        Err(e) => {
+                            eprintln!("[iap-tx] ingest read failed ({e})");
+                            return;
+                        }
+                    }
+                    while let Some(pl) = rd.next_payload() {
+                        handle_iap_tx(&pl);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// One CH_IAP_TX payload: gate, send over the tunnel, report.
+fn handle_iap_tx(pl: &[u8]) {
+    use iap2_core::iap_tx;
+    let (id, result) = match iap_tx::decode(pl) {
+        Ok((id, body)) => (id, receiver::iap_tunnel::send_accessory_message(id, body).map(|n| (n, body.len()))),
+        Err(r) => (0, Err(r)),
+    };
+    match &result {
+        Ok((n, blen)) => eprintln!("[iap-tx] TX 0x{id:04X} ({blen} B body, {n} B link frame) over the tunnel"),
+        Err(r) => eprintln!("[iap-tx] DROPPED 0x{id:04X} ({} B payload): {}", pl.len(), r.why()),
+    }
+    iap2_core::metadata::emit_json(&iap_tx::result_json(id, result.map(|_| ())));
 }
 
 fn start_input_listener() {
@@ -1563,8 +1631,14 @@ fn run_pairing_server() -> io::Result<()> {
         // built-in default when idle). Per-connection so a SUBSCRIBE-pushed config lands on the next
         // session — the reconnect-consumed class the resolution lever lives in (docs/carplay/06_AV_PIPELINE.md / docs/carplay/04_CAPABILITIES_AND_CONFIG.md).
         // cfg_crc identifies the loaded YAML for the SETUP relay's RS_OPEN (0 = built-in default).
+        // Phone-session number carried by every `sessionState` record of this connection.
+        let phone_session = receiver::session_state::begin();
         let (dev, cfg_crc, mic_host_eld) = load_device_config();
         let info = build_info(&dev);
+        eprintln!(
+            "[carplayd] session={phone_session} {}",
+            receiver::info::display_extras_log(&dev)
+        );
         // 30 s read-timeout = quiet-but-live backstop (resilience #3). TCP keepalive 3/3/3 = fast
         // dead-transport detect (~12 s, resilience #2 / Apple 3/3/3) — arm both; they are independent.
         let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
@@ -1714,6 +1788,7 @@ fn main() {
             }
         );
         start_input_listener(); // HID input ingest (task #20) — process-lifetime, before the accept loop
+        start_iap_tx_listener(); // CH_IAP_TX ingest (host-authored iAP2 accessory messages, wireless arm)
         start_host_present_watcher(); // wireless: keyframe-on-host-subscribe (fn doc)
         // Mic-uplink ingest seam — a DEDICATED port, separate from the :9110 HID seam so the working HID
         // path is untouched. ocbmd relays host mic PCM here as `mic <len>\n<pcm>` and reads the

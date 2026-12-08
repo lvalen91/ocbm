@@ -42,7 +42,9 @@ enum MetaCategory: String, CaseIterable, Identifiable {
     case uiAppearance = "UI / Appearance"
     case siriSpeech = "Siri / Speech"
     case sessionLifecycle = "Session"
+    case carUI = "Car UI Requests"
     case vehicle = "Vehicle / Logs"
+    case vehicleData = "Vehicle data"
     case other = "Other"
 
     var id: String { rawValue }
@@ -64,7 +66,9 @@ enum MetaCategory: String, CaseIterable, Identifiable {
         case .uiAppearance: return "paintbrush.fill"
         case .siriSpeech: return "waveform"
         case .sessionLifecycle: return "bolt.horizontal.fill"
+        case .carUI: return "car.side.fill"
         case .vehicle: return "car.fill"
+        case .vehicleData: return "location.fill"
         case .other: return "ellipsis.circle"
         }
     }
@@ -95,6 +99,8 @@ enum MetaCategory: String, CaseIterable, Identifiable {
             return "Nothing yet. VoiceOver and AssistiveTouch declare accessory capabilities and are off unless the pushed metadata tier (Settings ▸ Configuration ▸ Advanced Capabilities ▸ Metadata declaration) is raised above the default."
         case .siriSpeech:
             return "Not expected. setEnhancedSiriParams only arrives if the accessory declares enhancedSiri, which this project does not (out of scope)."
+        case .carUI:
+            return "No request yet. The iPhone sends requestUI when the user picks the car-maker tile (return to the car's own UI)."
         case .vehicle:
             return "Nothing yet. OEM log configuration and vehicle-information commands appear here."
         default:
@@ -293,7 +299,15 @@ final class MetadataStore: ObservableObject {
 
     /// Seam reassembly runs off the OCBM read queue; only complete messages hop to the main actor.
     nonisolated private let seamLock = NSLock()
-    nonisolated(unsafe) private var seam: [UInt8] = []
+    nonisolated(unsafe) private var seam = MetaSeamDeframer()
+
+    /// A `sessionState` record arrived (docs/carplay/05_METADATA_AND_CONTROLS.md §4.2). Main actor.
+    /// Called BEFORE the record is listed under Session, so a reset it triggers does not erase it.
+    var onSessionState: ((SessionStateRecord) -> Void)?
+    /// The phone sent `requestUI` (return to the car UI); the argument is the status text. Main actor.
+    var onPhoneRequestUI: ((String) -> Void)?
+    /// Last phone `requestUI`, for the Metadata window and `get session`.
+    @Published private(set) var lastRequestUI: (date: Date, text: String)?
 
     // MARK: Android Auto source
     //
@@ -477,37 +491,28 @@ final class MetadataStore: ObservableObject {
         }
     }
 
-    func resetSession() {
+    /// `phoneSessionOnly`: the phone session changed while the OCBM link stays up (`sessionState`).
+    /// The seam buffer is then kept — the byte stream continues and a frame may be half-received.
+    /// `clearCornerMask` is false for a reset raised by the NEXT session's first record: that
+    /// session's corner mask may already have arrived.
+    func resetSession(phoneSessionOnly: Bool = false, clearCornerMask: Bool = true) {
         media = MediaSnapshot(); nav = NavSnapshot(); activeCall = nil
         telephony.removeAll(); events.removeAll(); artworkCache.removeAll()
         power.removeAll(); device.removeAll(); apps.removeAll(); favorites.removeAll()
         callLists.removeAll(); seenKinds.removeAll(); exitInfoSeen = false
+        lastRequestUI = nil
         jsonCount = 0 // per-session numbering, so `#N` and the `<= 3` branch mean what they say
-        seamLock.lock(); seam.removeAll(); seamLock.unlock()
-        CarPlayCornerMask.clearSessionCorner() // next session starts from the bundled fallback until its mask arrives
+        if !phoneSessionOnly { seamLock.lock(); seam.removeAll(); seamLock.unlock() }
+        if clearCornerMask { CarPlayCornerMask.clearSessionCorner() } // next session starts from the bundled fallback until its mask arrives
         // Call history deliberately survives — it IS the history.
     }
 
     /// Feed raw CH_METADATA payload bytes. Called on the OCBM read queue (nonisolated).
     nonisolated func ingest(_ chunk: [UInt8]) {
-        var msgs: [(UInt8, [UInt8])] = []
+        // Seam framing v2 (audit Fix #17): [u32 BE MAGIC "META"][u32 BE len][marker][payload]; the
+        // deframer resyncs on the magic after a truncated frame (`MetaSeamDeframer`).
         seamLock.lock()
-        seam.append(contentsOf: chunk)
-        // Seam framing v2 (audit Fix #17): [u32 BE MAGIC "META"][u32 BE len][marker][payload]. The magic
-        // lets us deterministically resync to the next frame after a truncated one (a partial write on the
-        // box, or an OCBM cap-clear dropping a metadata chunk) — dropping one byte at a time until the
-        // magic re-appears, instead of the old length-only heuristic that could swallow real frames.
-        while seam.count >= 8 {
-            if seam[0] != 0x4D || seam[1] != 0x45 || seam[2] != 0x54 || seam[3] != 0x41 {
-                seam.removeFirst(1); continue // not at a frame boundary — scan forward for the magic
-            }
-            let mlen = (Int(seam[4]) << 24) | (Int(seam[5]) << 16) | (Int(seam[6]) << 8) | Int(seam[7])
-            if mlen == 0 || mlen > 16 << 20 { seam.removeFirst(1); continue } // coincidental magic → resync
-            if seam.count < 8 + mlen { break } // full frame not here yet
-            let msg = Array(seam[8..<8 + mlen])
-            seam.removeFirst(8 + mlen)
-            if let m = msg.first, msg.count > 1 { msgs.append((m, Array(msg[1...]))) }
-        }
+        let msgs = seam.push(chunk)
         seamLock.unlock()
         guard !msgs.isEmpty else { return }
         // FIFO-preserving main-actor hop (mirrors OCBMClient.deliver): an unstructured `Task {
@@ -559,6 +564,32 @@ final class MetadataStore: ObservableObject {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let kind = obj["kind"] as? String else {
             log.error("undecodable metadata JSON (\(data.count) B)")
+            return
+        }
+        // Box session-state record, not iAP2 metadata: dispatch, then list it under Session.
+        if kind == SessionStateRecord.kind {
+            guard let record = SessionStateRecord.parse(object: obj) else {
+                log.error("malformed sessionState record: \(String(decoding: data, as: UTF8.self), privacy: .public)")
+                return
+            }
+            log.info("sessionState session=\(record.session, privacy: .public) event=\(record.rawEvent, privacy: .public)")
+            onSessionState?(record)
+            append(.sessionLifecycle, MetaEvent(date: Date(), title: "sessionState \(record.rawEvent)",
+                                                body: "session: \(record.session)\nevent: \(record.rawEvent)"))
+            return
+        }
+        // Accessory-feed records (docs/carplay/05_METADATA_AND_CONTROLS.md §5.9): device Start/Stop
+        // of a host-authored feed and the box's verdict on each CH_IAP_TX message. Dispatched to the
+        // location feed; listed under "Vehicle data" except successful results (one per sentence sent).
+        if IapFeedRecord.kinds.contains(kind) {
+            guard let record = IapFeedRecord.parse(object: obj) else {
+                log.error("malformed \(kind, privacy: .public) record: \(String(decoding: data, as: UTF8.self), privacy: .public)")
+                return
+            }
+            LocationFeedService.shared.apply(record)
+            if case .txResult(_, true, _) = record { return }
+            log.info("iAP feed record: \(String(decoding: data, as: UTF8.self), privacy: .public)")
+            append(.vehicleData, MetaEvent(date: Date(), title: kind, body: pretty(obj)))
             return
         }
         jsonCount += 1
@@ -844,7 +875,17 @@ final class MetadataStore: ObservableObject {
               let dict = obj as? [String: Any] else { return }
         let type = dict["type"] as? String ?? "?"
         append(Self.category(forCommand: type), MetaEvent(date: Date(), title: type, body: pretty(dict)))
+        if let command = PhoneAudioCommand.parse(dict) { onPhoneAudioCommand?(command) }
+        if let text = PhoneRequestUI.statusText(forCommand: dict) {
+            lastRequestUI = (Date(), text)
+            log.info("phone requestUI: \(text, privacy: .public)")
+            onPhoneRequestUI?(text)
+        }
     }
+
+    /// Phone duckAudio / unduckAudio / flushAudio / setVolume, parsed. Set by the session owner; the
+    /// handler runs on the main actor and must not block.
+    var onPhoneAudioCommand: ((PhoneAudioCommand) -> Void)?
 
     private func append(_ cat: MetaCategory, _ ev: MetaEvent) {
         events[cat, default: []].append(ev)
@@ -853,6 +894,7 @@ final class MetadataStore: ObservableObject {
 
     static func category(forCommand t: String) -> MetaCategory {
         switch t {
+        case "requestUI": return .carUI
         case "modesChanged", "deviceOfferFocus", "requestViewArea": return .modesFocus
         case "duckAudio", "unduckAudio", "flushAudio", "setVolume": return .audioControl
         case "showUI", "stopUI", "changeUIContext", "setNightMode", "uiAppearanceUpdate",
@@ -1267,6 +1309,12 @@ struct MetadataRootView: View {
                                          pairs: store.favorites,
                                          raw: store.events[.favorites] ?? [])
                         }.padding(20)
+                    }
+                case .vehicleData:
+                    VStack(spacing: 0) {
+                        VehicleDataPanel(showsSourceEditor: false)
+                        let evs = store.events[.vehicleData] ?? []
+                        if !evs.isEmpty { Divider(); EventsPane(events: evs).frame(maxHeight: 220) }
                     }
                 default:
                     let evs = store.events[selection ?? .other] ?? []

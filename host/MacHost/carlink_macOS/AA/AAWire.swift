@@ -336,6 +336,8 @@ enum AAWire {
     static func audioFocusNotification(_ state: UInt64) -> Data {
         var o = Data(); putVarintField(&o, 1, state); putVarintField(&o, 2, 0); return o
     }
+    /// PingRequest { timestamp }.
+    static func pingRequest(_ ts: UInt64) -> Data { var o = Data(); putVarintField(&o, 1, ts); return o }
     /// PingResponse { timestamp }.
     static func pingResponse(_ ts: UInt64) -> Data { var o = Data(); putVarintField(&o, 1, ts); return o }
     /// ByeByeRequest { reason=USER_SELECTION(1) }.
@@ -426,7 +428,8 @@ enum AAWire {
                                              driverPosition: UInt64 = AACapability.driverPositionLeft,
                                              metadata: AACapability.MetadataServices = .none,
                                              hevc: Bool = false,
-                                             touchscreen: Bool = true) -> Data {
+                                             touchscreen: Bool = true,
+                                             extraSensorTypes: [UInt64] = []) -> Data {
         // video sink id=3
         var vc = Data()
         putVarintField(&vc, 1, UInt64(resolution)); putVarintField(&vc, 2, UInt64(fps))
@@ -463,6 +466,11 @@ enum AAWire {
         var sss = Data()
         var sDrive = Data(); putVarintField(&sDrive, 1, 13); putLenField(&sss, 1, sDrive)
         var sNight = Data(); putVarintField(&sNight, 1, 10); putLenField(&sss, 1, sNight)
+        // Profile option `androidAuto.provideLocation` (AALocationSensor.swift): empty by default,
+        // which leaves the two entries above as the whole service.
+        for t in extraSensorTypes {
+            var s = Data(); putVarintField(&s, 1, t); putLenField(&sss, 1, s)
+        }
         var scSensor = Data(); putVarintField(&scSensor, 1, 1); putLenField(&scSensor, 2, sss)
 
         // audio sinks (media/guidance/system) — from the SAME table AASession plays them back

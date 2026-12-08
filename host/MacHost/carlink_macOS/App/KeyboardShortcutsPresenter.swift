@@ -57,8 +57,8 @@ enum KeyboardShortcutsPresenter {
     //
     // Honesty sweep (2026-07-31): only shortcuts that actually work are listed. Removed the dead
     // ⇧⌘R "Start session capture" (no such menu item), the ⏯⏭⏮ hardware media-key halves (no
-    // MPRemoteCommandCenter — only the letter keys work), and the two-finger-scroll / pinch trackpad
-    // rows (their didMultiTouchTwo sink is an empty no-op over OCBM).
+    // MPRemoteCommandCenter — only the letter keys work). Two-finger scroll / pinch are not listed:
+    // they reach the phone only when the pushed config enables touchScreenSupportsMultiTouch.
     private static let sections: [Section] = [
         Section(title: "Navigation", items: [
             Shortcut(keys: "←  →  ↑  ↓", action: "D-Pad"),

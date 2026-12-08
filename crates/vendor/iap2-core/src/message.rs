@@ -310,13 +310,14 @@ pub fn build_ident_info_excluding(
 ) -> Vec<u8> {
     // Forward the ambient metadata policy + process-cached skip into the injection form (audit Fix #25).
     // Byte-identical to reading them inline; the seam lets a test pin them (see the _with_policy form).
-    build_ident_info_excluding_with_policy(
+    build_ident_info_full(
         name,
         transport,
         declare_wired,
         exclude,
         crate::features::Policy::active(),
         &crate::features::ambient_skip(),
+        &crate::features::ambient_add(),
         &crate::config::VehicleIdentity::baseline(),
     )
 }
@@ -350,13 +351,14 @@ pub fn build_ident_info_excluding_with(
     exclude: &[u16],
     identity: &crate::config::VehicleIdentity,
 ) -> Vec<u8> {
-    build_ident_info_excluding_with_policy(
+    build_ident_info_full(
         name,
         transport,
         declare_wired,
         exclude,
         crate::features::Policy::active(),
         &crate::features::ambient_skip(),
+        &crate::features::ambient_add(),
         identity,
     )
 }
@@ -364,6 +366,7 @@ pub fn build_ident_info_excluding_with(
 /// Injection form of [`build_ident_info_excluding`]: builds with an EXPLICIT metadata `policy` + `skip`
 /// rather than the process-cached ambient ones, so a test pins the proven baseline regardless of a dev
 /// box's `/tmp/carplay_metadata` (audit Fix #25). Production callers use `build_ident_info_excluding`.
+#[cfg(test)]
 pub(crate) fn build_ident_info_excluding_with_policy(
     name: &str,
     transport: TransportComponent,
@@ -371,6 +374,93 @@ pub(crate) fn build_ident_info_excluding_with_policy(
     exclude: &[u16],
     policy: crate::features::Policy,
     skip: &[&str],
+    identity: &crate::config::VehicleIdentity,
+) -> Vec<u8> {
+    build_ident_info_full(name, transport, declare_wired, exclude, policy, skip, &[], identity)
+}
+
+/// The opt-in rows of `add` that this Identify declares: the row's arm mask must include this
+/// transport's arm (the BT-time `Wireless` arm has none), and a row tied to an Identify component
+/// ([`crate::features::Feature::component`]) is declared only when `identity` carries that
+/// component and `exclude` does not strip it. Each dropped name is logged.
+fn effective_add<'a>(
+    transport: TransportComponent,
+    add: &[&'a str],
+    exclude: &[u16],
+    identity: &crate::config::VehicleIdentity,
+) -> Vec<&'a str> {
+    let Some(arm) = arm_of(transport) else {
+        return Vec::new();
+    };
+    let table = crate::features::table(Vec::new, Vec::new);
+    add.iter()
+        .copied()
+        .filter(|name| {
+            let Some(f) = table.iter().find(|f| f.opt_in && f.name == *name) else {
+                eprintln!("[ident] metadata.add '{name}' is not an opt-in feature — not declared");
+                return false;
+            };
+            if !f.arms.contains(&arm) {
+                eprintln!("[ident] metadata.add '{name}' is not declared on {arm:?}");
+                return false;
+            }
+            match f.component {
+                Some(c) if exclude.contains(&c) => {
+                    eprintln!("[ident] metadata.add '{name}' dropped — Identify param {c} is excluded");
+                    false
+                }
+                Some(c) if !identity.has_component(c) => {
+                    eprintln!(
+                        "[ident] metadata.add '{name}' REFUSED — the pushed iapConfig carries no content for Identify param {c}"
+                    );
+                    false
+                }
+                _ => true,
+            }
+        })
+        .collect()
+}
+
+/// The table-driven arm of a transport; `None` for the BT-time `Wireless` arm.
+fn arm_of(transport: TransportComponent) -> Option<crate::features::Arm> {
+    match transport {
+        TransportComponent::Usb { .. } => Some(crate::features::Arm::Usb),
+        TransportComponent::AirPlayTunnel { .. } => Some(crate::features::Arm::AirPlayTunnel),
+        TransportComponent::Wireless { .. } => None,
+    }
+}
+
+/// The message ids an Identify body declares in param 6 (`MessagesSentByAccessory`), in wire order.
+/// Empty when the body carries no well-formed param 6.
+pub fn declared_sent_ids(ident_body: &[u8]) -> Vec<u16> {
+    let mut i = 0usize;
+    while i + 4 <= ident_body.len() {
+        let glen = u16::from_be_bytes([ident_body[i], ident_body[i + 1]]) as usize;
+        let pid = u16::from_be_bytes([ident_body[i + 2], ident_body[i + 3]]);
+        if glen < 4 || i + glen > ident_body.len() {
+            break;
+        }
+        if pid == spec::ident::MESSAGES_SENT_BY_ACCESSORY {
+            return ident_body[i + 4..i + glen]
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                .collect();
+        }
+        i += glen;
+    }
+    Vec::new()
+}
+
+/// The innermost Identify builder: explicit metadata `policy`, `skip` and pushed `add` list.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_ident_info_full(
+    name: &str,
+    transport: TransportComponent,
+    declare_wired: bool,
+    exclude: &[u16],
+    policy: crate::features::Policy,
+    skip: &[&str],
+    add: &[&str],
     identity: &crate::config::VehicleIdentity,
 ) -> Vec<u8> {
     let mut out: Vec<u8> = Vec::new();
@@ -387,6 +477,9 @@ pub(crate) fn build_ident_info_excluding_with_policy(
         .filter(|id| !REQUIRED_IDENT_PARAMS.contains(id))
         .collect();
     let exclude: &[u16] = &exclude_owned;
+    // Opt-in rows (pushed `metadata.add`) this Identify declares; always empty on the BT-time arm.
+    let add_owned = effective_add(transport, add, exclude, identity);
+    let add: &[&str] = &add_owned;
 
     // Each top-level param is built into a scratch `Tlv` and then conditionally appended, so that an
     // empty `exclude` reproduces the exact historical byte stream while a non-empty one drops whole
@@ -547,9 +640,10 @@ pub(crate) fn build_ident_info_excluding_with_policy(
         let p = policy;
         let np = crate::metadata::start_now_playing;
         let rg = crate::metadata::start_route_guidance;
+        let arm = crate::features::Arm::AirPlayTunnel;
         (
-            be16_list(&crate::features::sent_ids(&crate::features::active_with_skip(p.sent, np, rg, skip))),
-            be16_list(&crate::features::received_ids(&crate::features::active_with_skip(p.recv, np, rg, skip))),
+            be16_list(&crate::features::sent_ids(&crate::features::active_for(p.sent, np, rg, skip, add, arm))),
+            be16_list(&crate::features::received_ids(&crate::features::active_for(p.recv, np, rg, skip, add, arm))),
         )
     } else {
         // The wired-proven floor, unioned with the feature table (docs/carplay/05_METADATA_AND_CONTROLS.md). The floor is kept
@@ -558,8 +652,9 @@ pub(crate) fn build_ident_info_excluding_with_policy(
         let p = policy;
         let np = crate::metadata::start_now_playing;
         let rg = crate::metadata::start_route_guidance;
-        let sf = crate::features::active_with_skip(p.sent, np, rg, skip);
-        let rf = crate::features::active_with_skip(p.recv, np, rg, skip);
+        let arm = crate::features::Arm::Usb;
+        let sf = crate::features::active_for(p.sent, np, rg, skip, add, arm);
+        let rf = crate::features::active_for(p.recv, np, rg, skip, add, arm);
         let mut s = be16_list(&union(SENT_MSG_IDS, &crate::features::sent_ids(&sf)));
         let mut r = be16_list(&union(RCV_MSG_IDS, &crate::features::received_ids(&rf)));
         if declare_wired {
@@ -650,7 +745,8 @@ pub(crate) fn build_ident_info_excluding_with_policy(
     // the DEFAULT `identity` is `VehicleIdentity::baseline()` — EngineType=Gasoline and nothing else,
     // i.e. byte-for-byte the historical emission when no identity is pushed. iap2d passes the
     // app-pushed identity (C-3, see `build_ident_info_with` call sites in `box/iap2d/src/main.rs`);
-    // the tunnel and BT drivers still pass the baseline. `baseline_param20_is_byte_pinned` is the
+    // the tunnel passes the identity carplayd installed (`receiver::iap_tunnel::set_pushed_identity`);
+    // the BT driver passes the baseline. `baseline_param20_is_byte_pinned` is the
     // golden fixture guarding the baseline path.
     //
     // Full spec surface (see `spec::ident::vehicle_info`): OPTIONAL subs 8 MapsDisplayName and
@@ -723,6 +819,25 @@ pub(crate) fn build_ident_info_excluding_with_policy(
             push(exclude, spec::ident::VEHICLE_STATUS_COMPONENT, &|t| {
                 t.bytes(spec::ident::VEHICLE_STATUS_COMPONENT, &g21)
             }); // param 21
+        }
+
+        // Param 22 — LocationInformationComponent, emitted ONLY when the pushed `metadata.add`
+        // names `location` AND the pushed `iapConfig.location` resolved at least one sentence
+        // (`effective_add`), so the component and its 0xFFFA/0xFFFB/0xFFFC ids are declared
+        // together or not at all. Never on the wireless arm (`effective_add` is empty there).
+        // Identifier 4: unique against 16 (1), 20 (1/2), 21 (3), 24 (2), 30 (42).
+        if add.contains(&"location") {
+            if let Some(caps) = identity.location_caps.as_ref() {
+                let mut g22 = Tlv::new();
+                g22.u16v(location_info::IDENTIFIER, 4); // sub 0
+                g22.str(location_info::NAME, name); // sub 1
+                for &cap in caps {
+                    g22.none(cap);
+                }
+                push(exclude, spec::ident::LOCATION_INFORMATION_COMPONENT, &|t| {
+                    t.bytes(spec::ident::LOCATION_INFORMATION_COMPONENT, &g22.0)
+                }); // param 22
+            }
         }
     }
 
@@ -930,28 +1045,23 @@ pub fn build_end_call() -> Vec<u8> {
 // SESSION-CRITICAL, OPT-IN identify components (params 21 & 22) — NOT emitted by default.
 // ============================================================================================
 //
-// ⚠️ `build_ident_info` — the DEFAULT emission — still does not reach either component: it passes
-// `VehicleIdentity::baseline()`, whose `status_caps` is `None`, so param 21 is absent exactly as
-// before. Adding a never-wire-verified capability group to the 0x1D01 body has previously broken the
-// ENTIRE session (see the INCIDENT 2026-07-06 note on param 6).
+// `build_ident_info` (the default emission) reaches neither component: it passes
+// `VehicleIdentity::baseline()`, whose `status_caps` and `location_caps` are `None`.
 //
-// UPDATED 2026-08-10 (C-1): param 21 is now reachable, but ONLY through `build_ident_info_with` with
-// an identity whose `status_caps` is `Some` — i.e. only when the app pushes a `vehicleStatus:` block,
-// and only on a non-wireless arm. Param 22 remains unreachable (no caller at all).
+// Param 21 is emitted only through an identity whose `status_caps` is `Some` (a pushed
+// `iapConfig.vehicleStatus` block), on the Usb and AirPlayTunnel arms. Its messages
+// 0xA100/0xA101/0xA102 are declared only when the pushed `metadata.add` names `vehicle_status`
+// (`features.rs`); the two are independent keys, and `effective_add` refuses the row when the
+// component is absent. Param 21 pushed WITHOUT the row declares a component whose messages params
+// 6/7 do not carry; whether iOS rejects that shape is not established on hardware.
 //
-// ⚠️ DO NOT ENABLE `vehicleStatus:` ON HARDWARE YET. `features.rs` declares NONE of 0xA100 /
-// 0xA101 / 0xA102 in any tier, so emitting param 21 today advertises a VehicleStatusComponent whose
-// messages params 6/7 never declare. That is the SAME SHAPE AS the
-// `OptionalMsgNotValidWithoutRequiredMsgs` rule (docs/carplay/05_METADATA_AND_CONTROLS.md §5.6 rule 2) — note the analogy: rule 2 is
-// device-proven for params 6/7 INTERNAL consistency (a receive declared without its send), and
-// extending it to "a component declared in param 21 without its messages in 6/7" is well-reasoned
-// inference, NOT a proven rule. It is precisely the "declaring a capability we never service" case
-// this block warns about. The companion declaration is workstream C-4 and MUST land first; plan_C's
-// claim that C-4 and C-5 are order-swappable is retracted (docs/carplay/04_CAPABILITIES_AND_CONFIG.md, C row).
+// Param 22 is emitted only when the pushed `metadata.add` names `location` AND the pushed
+// `iapConfig.location.sentences` resolved at least one sentence, together with 0xFFFA/0xFFFB/0xFFFC,
+// on the Usb and AirPlayTunnel arms.
 //
-// Treat emitting either as a SESSION-CRITICAL opt-in: deploy the declaration ALONE, restart, replug,
-// confirm the baseline session still establishes, THEN wire a data path. Names/ids are
-// Apple-authoritative (iap2messages.json, IdentificationInformation 0x1D01).
+// Neither declaration has run on hardware. First deployment of each is declaration-only with an
+// accessoryd capture (docs/carplay/05_METADATA_AND_CONTROLS.md §6.5); a `0x1D03` is unrecoverable
+// within the session. Sub ids: `tools/i2mspec_dump.py --message 0x1D01 --text`.
 
 /// Sub-parameter ids of IdentificationInformation param 21 (`VehicleStatusComponent`), Apple's
 /// authoritative names (iap2messages.json 0x1D01 §21). Not (yet) mirrored in `spec.rs` — see the
@@ -1734,6 +1844,7 @@ mod tests {
                 (sub::SUPPORTED_CHARGING_CONNECTORS_NACS_DC_, None),
             ],
             color_hex: Some("#1A2B3C".into()),
+            location_caps: None,
             status_caps: Some(vec![
                 vehicle_status::RANGE,
                 vehicle_status::RANGE_ELECTRIC,
@@ -2253,5 +2364,204 @@ mod tests {
             "expected param 6 with the named message id, got {desc:?}"
         );
     }
-}
 
+    // ---- pushed `metadata.add` (opt-in rows) ----
+
+    fn pol(t: crate::features::Tier) -> crate::features::Policy {
+        crate::features::Policy { sent: t, recv: t, subscribe: t }
+    }
+
+    fn ident_with_add(
+        transport: TransportComponent,
+        tier: crate::features::Tier,
+        add: &[&str],
+        exclude: &[u16],
+        identity: &crate::config::VehicleIdentity,
+    ) -> Vec<u8> {
+        build_ident_info_full("CarLink", transport, false, exclude, pol(tier), &[], add, identity)
+    }
+
+    fn identity_with_location() -> crate::config::VehicleIdentity {
+        let mut id = maximal_ev_identity();
+        id.location_caps = Some(vec![
+            location_info::GLOBAL_POSITIONING_SYSTEM_FIX_DATA,
+            location_info::RECOMMENDED_MINIMUM_SPECIFIC_GPS_TRANSIT_DATA,
+        ]);
+        id
+    }
+
+    const ARMS: [TransportComponent; 3] = [
+        TransportComponent::Usb { cp_iface: 1 },
+        TransportComponent::AirPlayTunnel { bt_mac: [0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33] },
+        TransportComponent::Wireless { bt_mac: [0xAA, 0xBB, 0xCC, 0x11, 0x22, 0x33] },
+    ];
+
+    fn u16s(v: &[u8]) -> Vec<u16> {
+        v.chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect()
+    }
+
+    /// Default (no `add`): the Identify is byte-identical on every arm and tier to the pre-`add`
+    /// builder, whatever location content the identity carries.
+    #[test]
+    fn no_add_is_byte_identical_on_every_arm() {
+        use crate::features::Tier;
+        for transport in ARMS {
+            for tier in [Tier::Proven, Tier::Extended, Tier::Capability] {
+                for identity in [crate::config::VehicleIdentity::baseline(), maximal_ev_identity()] {
+                    let before = build_ident_info_excluding_with_policy(
+                        "CarLink", transport, false, &[], pol(tier), &[], &identity,
+                    );
+                    let mut with_loc = identity.clone();
+                    with_loc.location_caps = Some(vec![location_info::VEHICLE_SPEED_DATA]);
+                    let after = ident_with_add(transport, tier, &[], &[], &with_loc);
+                    assert_eq!(after, before, "{transport:?} {tier:?}");
+                    let ids = top_level_param_ids(&after);
+                    assert!(!ids.contains(&spec::ident::LOCATION_INFORMATION_COMPONENT));
+                    for feed in [0xFFFBu16, 0xA101] {
+                        assert!(!declared_sent_ids(&after).contains(&feed));
+                    }
+                }
+            }
+        }
+    }
+
+    /// The BT-time Identify is byte-identical with any `add` list and any pushed identity.
+    #[test]
+    fn add_never_reaches_the_bt_time_identify() {
+        let transport = ARMS[2];
+        let base = proven_ident_body("CarLink", transport);
+        let got = ident_with_add(
+            transport,
+            crate::features::Tier::Capability,
+            &["location", "vehicle_status"],
+            &[],
+            &identity_with_location(),
+        );
+        assert_eq!(got, base);
+    }
+
+    /// `add: [location]` on the Usb and AirPlayTunnel arms: 0xFFFB joins param 6, 0xFFFA/0xFFFC
+    /// join param 7, param 22 follows param 21, and nothing else changes.
+    #[test]
+    fn add_location_declares_ids_and_param22_together() {
+        let id = identity_with_location();
+        for transport in [ARMS[0], ARMS[1]] {
+            let base = ident_with_add(transport, crate::features::Tier::Proven, &[], &[], &id);
+            let got = ident_with_add(transport, crate::features::Tier::Proven, &["location"], &[], &id);
+            let (b6, g6) = (declared_sent_ids(&base), declared_sent_ids(&got));
+            let mut want6 = b6.clone();
+            want6.push(0xFFFB);
+            assert_eq!(g6, want6, "{transport:?}");
+            let b7 = u16s(&top_level_param_value(&base, 7).unwrap());
+            let g7 = u16s(&top_level_param_value(&got, 7).unwrap());
+            let mut want7 = b7.clone();
+            want7.extend([0xFFFA, 0xFFFC]);
+            assert_eq!(g7, want7, "{transport:?}");
+            let ids = top_level_param_ids(&got);
+            let p21 = ids.iter().position(|&p| p == spec::ident::VEHICLE_STATUS_COMPONENT).unwrap();
+            assert_eq!(ids[p21 + 1], spec::ident::LOCATION_INFORMATION_COMPONENT);
+            let standalone = build_location_information_component(
+                4,
+                "CarLink",
+                &[
+                    location_info::GLOBAL_POSITIONING_SYSTEM_FIX_DATA,
+                    location_info::RECOMMENDED_MINIMUM_SPECIFIC_GPS_TRANSIT_DATA,
+                ],
+            );
+            assert_eq!(top_level_param_value(&got, 22).unwrap(), standalone[4..].to_vec());
+            // Every other top-level param is unchanged.
+            let mut rest = ids.clone();
+            rest.retain(|&p| p != 22);
+            assert_eq!(rest, top_level_param_ids(&base));
+            for p in rest {
+                if p != 6 && p != 7 {
+                    assert_eq!(top_level_param_value(&got, p), top_level_param_value(&base, p), "param {p}");
+                }
+            }
+        }
+    }
+
+    /// A row whose Identify component has no pushed content is refused: bytes equal the no-add body.
+    #[test]
+    fn add_without_its_component_content_is_refused() {
+        let no_loc = maximal_ev_identity(); // status_caps Some, location_caps None
+        let baseline = crate::config::VehicleIdentity::baseline(); // neither
+        for transport in [ARMS[0], ARMS[1]] {
+            let t = crate::features::Tier::Extended;
+            assert_eq!(
+                ident_with_add(transport, t, &["location"], &[], &no_loc),
+                ident_with_add(transport, t, &[], &[], &no_loc)
+            );
+            assert_eq!(
+                ident_with_add(transport, t, &["location", "vehicle_status", "bogus"], &[], &baseline),
+                ident_with_add(transport, t, &[], &[], &baseline)
+            );
+            let mut empty = baseline.clone();
+            empty.location_caps = Some(Vec::new());
+            assert_eq!(
+                ident_with_add(transport, t, &["location"], &[], &empty),
+                ident_with_add(transport, t, &[], &[], &baseline)
+            );
+        }
+    }
+
+    /// `add: [vehicle_status]` with a pushed `vehicleStatus` block: 0xA101 in param 6,
+    /// 0xA100/0xA102 in param 7, param 21 unchanged, no param 22.
+    #[test]
+    fn add_vehicle_status_declares_the_feed_ids() {
+        let id = maximal_ev_identity();
+        for transport in [ARMS[0], ARMS[1]] {
+            let base = ident_with_add(transport, crate::features::Tier::Proven, &[], &[], &id);
+            let got = ident_with_add(transport, crate::features::Tier::Proven, &["vehicle_status"], &[], &id);
+            assert_eq!(declared_sent_ids(&got).last(), Some(&0xA101));
+            let g7 = u16s(&top_level_param_value(&got, 7).unwrap());
+            assert_eq!(&g7[g7.len() - 2..], &[0xA100, 0xA102]);
+            assert_eq!(top_level_param_ids(&got), top_level_param_ids(&base));
+            assert_eq!(top_level_param_value(&got, 21), top_level_param_value(&base, 21));
+        }
+    }
+
+    /// A `0x1D03` retry that strips param 22 (or 21) also drops that row's ids from params 6/7.
+    #[test]
+    fn excluding_a_component_drops_its_row() {
+        let id = identity_with_location();
+        let transport = ARMS[0];
+        let t = crate::features::Tier::Proven;
+        let add = ["location", "vehicle_status"];
+        let got = ident_with_add(transport, t, &add, &[22], &id);
+        assert!(!top_level_param_ids(&got).contains(&22));
+        assert!(!declared_sent_ids(&got).contains(&0xFFFB));
+        assert!(declared_sent_ids(&got).contains(&0xA101));
+        let r7 = u16s(&top_level_param_value(&got, 7).unwrap());
+        assert!(!r7.contains(&0xFFFA) && !r7.contains(&0xFFFC) && r7.contains(&0xA100));
+        let got = ident_with_add(transport, t, &add, &[21], &id);
+        assert!(!declared_sent_ids(&got).contains(&0xA101));
+        assert!(declared_sent_ids(&got).contains(&0xFFFB));
+    }
+
+    /// The subscribe sequence does not depend on `add`: opt-in rows carry no subscribe.
+    #[test]
+    fn add_does_not_change_the_subscribe_sequence() {
+        use crate::features::{active_for, active_with_skip, Arm, Tier};
+        let np = crate::metadata::start_now_playing;
+        let rg = crate::metadata::start_route_guidance;
+        for tier in [Tier::Proven, Tier::Extended, Tier::Capability] {
+            let subs = |f: Vec<crate::features::Feature>| -> Vec<(u16, Vec<u8>)> {
+                f.iter().filter_map(|x| x.start().map(|s| (s, x.build_body()))).collect()
+            };
+            let base = subs(active_with_skip(tier, np, rg, &[]));
+            for arm in [Arm::Usb, Arm::AirPlayTunnel] {
+                let with = subs(active_for(tier, np, rg, &[], &["location", "vehicle_status"], arm));
+                assert_eq!(with, base, "{tier:?} {arm:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn declared_sent_ids_reads_param6() {
+        let body = proven_ident_body("CarLink", ARMS[1]);
+        assert_eq!(declared_sent_ids(&body), vec![0x5000, 0x5002, 0x5200, 0x5203, 0x4154]);
+        assert!(declared_sent_ids(&[]).is_empty());
+        assert!(declared_sent_ids(&[0x00, 0x09, 0x00, 0x06, 0x50]).is_empty()); // truncated group
+    }
+}

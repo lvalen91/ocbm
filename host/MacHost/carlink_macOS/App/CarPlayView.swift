@@ -34,6 +34,11 @@ final class CarPlayView: NSView {
     /// frame is centre-cropped to it on both axes (gearhead splits margins evenly), and touch is
     /// mapped bounds-relative — i.e. straight into the visible rect the phone laid its UI out in.
     var aaMarginCrop = false
+    /// P-04: where the visible rect sits inside the codec frame. Centred = the device-verified
+    /// `.resizeAspectFill` path; any other placement positions the layer explicitly (`AACropMath`).
+    var aaCropPlacement = AACropPlacement.centered { didSet { needsLayout = true } }
+    /// Codec and visible sizes of the running margin-cropped AA session (for `AACropMath`).
+    var aaCropGeometry: (codecW: Int, codecH: Int, visibleW: Int, visibleH: Int)?
 
     /// AA MOVE throttle — 17ms interval matching AutoKit (~60fps)
     private static let aaTouchThrottleNs: UInt64 = 17_000_000
@@ -218,7 +223,7 @@ final class CarPlayView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        videoLayer.frame = bounds
+        videoLayer.frame = aaAnchoredLayerFrame() ?? bounds
         statusOverlay.frame = bounds
         if let l = layer { CarPlayCornerMask.apply(to: l, bounds: bounds) }
         updateAAVideoGravity()
@@ -486,7 +491,20 @@ final class CarPlayView: NSView {
         videoAspect = width / height
     }
 
+    /// Layer frame for a non-centred margin crop; nil = centred (or not a margin-cropped AA session).
+    private func aaAnchoredLayerFrame() -> CGRect? {
+        guard isAndroidAuto, aaMarginCrop, !aaCropPlacement.isCentered, let g = aaCropGeometry,
+              bounds.width > 0, bounds.height > 0 else { return nil }
+        let f = AACropMath.layerFrame(boundsW: Double(bounds.width), boundsH: Double(bounds.height),
+                                      codecW: Double(g.codecW), codecH: Double(g.codecH),
+                                      visibleW: Double(g.visibleW), visibleH: Double(g.visibleH),
+                                      placement: aaCropPlacement)
+        return CGRect(x: f.x, y: f.y, width: f.w, height: f.h)
+    }
+
     func clearAndroidAutoVideoMode() {
+        aaCropPlacement = .centered
+        aaCropGeometry = nil
         videoLayer.videoGravity = .resizeAspect
         videoAspect = VehicleConfigModel.persistedMainAspect()
     }
@@ -495,7 +513,16 @@ final class CarPlayView: NSView {
     /// Called on layout() to handle window resize.
     private func updateAAVideoGravity() {
         guard isAndroidAuto, bounds.height > 0 else { return }
-        if aaMarginCrop { videoLayer.videoGravity = .resizeAspectFill; return }
+        if aaMarginCrop {
+            // Non-centred placement: the layer is larger than the view and positioned by layout().
+            if aaAnchoredLayerFrame() != nil {
+                videoLayer.videoGravity = .resize
+                layer?.masksToBounds = true
+            } else {
+                videoLayer.videoGravity = .resizeAspectFill
+            }
+            return
+        }
         let viewAspect = bounds.width / bounds.height
         if viewAspect > videoAspect {
             // Window wider than video — crop top/bottom black bars
@@ -537,6 +564,18 @@ final class CarPlayView: NSView {
     /// Conversely, a drag that started outside the video never sends events.
     private var touchActive = false
 
+    /// The phone session ended or changed: no pointer touch or synthesized two-finger gesture of the
+    /// previous session is in progress any more. State only — the caller lifts fingers on the wire
+    /// (`OCBMClient.releaseAllTouches`).
+    func resetInputState() {
+        touchActive = false
+        scrollGestureActive = false
+        wheelEndWork?.cancel()
+        wheelEndWork = nil
+        wheelGestureActive = false
+        pinchActive = false
+    }
+
     override func mouseDown(with event: NSEvent) {
         // ⌘-drag moves the borderless window (there is no title bar). A plain drag stays a CarPlay
         // touch, so the video surface is never sacrificed for window movement.
@@ -547,6 +586,7 @@ final class CarPlayView: NSView {
         if isAndroidAuto {
             sendAATouch(event: event, action: .down)
         } else {
+            endWheelGesture()   // the click's finger 0 must not join a wheel drag still held down
             sendTouch(event: event, action: .down)
         }
     }
@@ -631,6 +671,22 @@ final class CarPlayView: NSView {
     private var scrollGestureActive = false
     private var scrollCenter: (Float32, Float32) = (0.5, 0.5)
 
+    /// Mouse-wheel drag in progress (see `scrollWheel`), its current centre and its pending UP.
+    private var wheelGestureActive = false
+    private var wheelCenter: (Float32, Float32) = (0.5, 0.5)
+    private var wheelEndWork: DispatchWorkItem?
+    private static let wheelIdleSeconds = 0.12
+
+    /// Lift both fingers of a mouse-wheel drag. No-op when none is in progress.
+    private func endWheelGesture() {
+        wheelEndWork?.cancel()
+        wheelEndWork = nil
+        guard wheelGestureActive else { return }
+        wheelGestureActive = false
+        let (lo, hi) = clampedPair(center: wheelCenter.0, separation: 0.05)
+        delegate?.carPlayView(self, didMultiTouchTwo: [(.up, lo, wheelCenter.1, 0), (.up, hi, wheelCenter.1, 1)])
+    }
+
     /// Shifts a synthesized two-finger pair inward so both points stay in
     /// 0...1 while preserving their separation — out-of-range normalized
     /// coordinates can desynchronize the gesture on the phone.
@@ -674,26 +730,35 @@ final class CarPlayView: NSView {
         // Finger separation for two-finger scroll (fixed 5% apart)
         let sep: Float32 = 0.05
 
-        // A physical mouse wheel reports no gesture phases (phases are
-        // trackpad-only) — synthesize a complete short two-finger drag per
-        // wheel tick so mouse scrolling works at all.
+        // A physical mouse wheel reports no gesture phases (phases are trackpad-only). Its ticks
+        // become ONE two-finger drag: DOWN on the first tick, a MOVE per tick, and UP once no tick
+        // has arrived for `wheelIdleSeconds`.
         if event.phase == [] && event.momentumPhase == [] {
+            guard !scrollGestureActive, !pinchActive else { return }
             let vRect = videoRect
             guard vRect.width > 0, vRect.height > 0 else { return }
             let dx = Float32(event.scrollingDeltaX / Double(vRect.width)) * (event.hasPreciseScrollingDeltas ? 1.0 : 10.0)
             let dy = Float32(-event.scrollingDeltaY / Double(vRect.height)) * (event.hasPreciseScrollingDeltas ? 1.0 : 10.0)
             guard dx != 0 || dy != 0 else { return }
-            let tx = max(0, min(1, cx + dx))
-            let ty = max(0, min(1, cy + dy))
-            let (dLo, dHi) = clampedPair(center: cx, separation: sep)
-            let (mLo, mHi) = clampedPair(center: tx, separation: sep)
-            delegate?.carPlayView(self, didMultiTouchTwo: [(.down, dLo, cy, 0), (.down, dHi, cy, 1)])
-            delegate?.carPlayView(self, didMultiTouchTwo: [(.move, mLo, ty, 0), (.move, mHi, ty, 1)])
-            delegate?.carPlayView(self, didMultiTouchTwo: [(.up, mLo, ty, 0), (.up, mHi, ty, 1)])
+            if !wheelGestureActive {
+                wheelGestureActive = true
+                wheelCenter = (cx, cy)
+                let (lo, hi) = clampedPair(center: cx, separation: sep)
+                delegate?.carPlayView(self, didMultiTouchTwo: [(.down, lo, cy, 0), (.down, hi, cy, 1)])
+            }
+            wheelCenter.0 = max(0, min(1, wheelCenter.0 + dx))
+            wheelCenter.1 = max(0, min(1, wheelCenter.1 + dy))
+            let (lo, hi) = clampedPair(center: wheelCenter.0, separation: sep)
+            delegate?.carPlayView(self, didMultiTouchTwo: [(.move, lo, wheelCenter.1, 0), (.move, hi, wheelCenter.1, 1)])
+            wheelEndWork?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.endWheelGesture() }
+            wheelEndWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.wheelIdleSeconds, execute: work)
             return
         }
 
         if event.phase == .began {
+            endWheelGesture()
             scrollGestureActive = true
             scrollCenter = (cx, cy)
             // DOWN both fingers
@@ -752,6 +817,7 @@ final class CarPlayView: NSView {
         guard let (cx, cy) = normalizePoint(locationInView) else { return }
 
         if event.phase == .began {
+            endWheelGesture()
             pinchActive = true
             pinchCenter = (cx, cy)
             pinchSpread = 0.1

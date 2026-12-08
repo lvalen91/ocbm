@@ -44,19 +44,40 @@ xcrun swiftc \
     carlink_macOS/OCBM/ConfigIntegrity.swift \
     carlink_macOS/OCBM/SessionFailureTracker.swift \
     carlink_macOS/OCBM/StreamMetrics.swift \
+    carlink_macOS/OCBM/InputSequencing.swift \
+    carlink_macOS/OCBM/SessionState.swift \
     carlink_macOS/OCBM/OCBMClient.swift \
     carlink_macOS/OCBM/OCBMControlRelay.swift \
     carlink_macOS/OCBM/AirPlaySetupSession.swift \
     carlink_macOS/Video/AVCCFastPath.swift \
+    carlink_macOS/Audio/AudioBacklog.swift \
     carlink_macOS/Audio/HostEldEncoder.swift \
     carlink_macOS/Audio/MSBCCodec.swift \
     carlink_macOS/Audio/MSBCFramer.swift \
     carlink_macOS/AA/AACapability.swift \
     carlink_macOS/AA/AAWire.swift \
+    carlink_macOS/AA/AAPolicy.swift \
     carlink_macOS/App/Settings/VehicleProfile.swift \
     carlink_macOS/App/Settings/FeatureMatrix.swift \
     carlink_macOS/AA/AACapability+Profile.swift \
     carlink_macOS/App/Settings/ProfileDocumentIO.swift \
+    carlink_macOS/App/FileLogger.swift \
+    carlink_macOS/App/BoxLogStore.swift \
+    carlink_macOS/App/LineSocketServer.swift \
+    carlink_macOS/Vehicle/VehicleState.swift \
+    carlink_macOS/Vehicle/NMEA.swift \
+    carlink_macOS/Vehicle/IAP2Encode.swift \
+    carlink_macOS/Vehicle/LocationSource.swift \
+    carlink_macOS/Vehicle/LocationFeed.swift \
+    carlink_macOS/AA/AALocationSensor.swift \
+    carlink_macOS/AA/AAIdentityFile.swift \
+    tests/SyntheticOCBMBox.swift \
+    tests/Phase0Tests.swift \
+    tests/Phase2Tests.swift \
+    tests/Phase1Tests.swift \
+    tests/L10Tests.swift \
+    tests/Phase3Tests.swift \
+    tests/AALocationTests.swift \
     tests/SettingsTests.swift \
     tests/main.swift \
     -o "$OUT"

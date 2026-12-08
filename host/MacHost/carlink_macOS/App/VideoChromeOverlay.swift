@@ -196,6 +196,15 @@ struct ControlBoxView: View {
                 keyframeButton
                 limitedUIButton
                 iconButton("gearshape", "Settings") { SettingsWindowController.shared.show() }
+                // Channel loss of the live session / phone requestUI (box sessionState, F-21/F-24/F-25).
+                if let notice = bridge.sessionNotice {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.orange)
+                        .frame(width: 22, height: 22)
+                        .help(notice)
+                        .accessibilityLabel(notice)
+                }
             case .alt:
                 appearanceButton(alt: true, tip: "Nav display Light / Dark")
                 zoomControl
@@ -312,9 +321,13 @@ struct ControlBoxView: View {
                 .frame(width: 22, height: 22)
                 .foregroundStyle(bridge.limitedUIOn ? Color.orange : Color.primary)
         }
+        // F-18: no limitedUI element declared in the pushed config ⇒ the command restricts nothing.
+        // Disabled (unless it is ON and can be released), with the reason as the tooltip.
+        .disabled(bridge.limitedUIUnavailableReason != nil && !bridge.limitedUIOn)
         .help(bridge.limitedUIOn
               ? "Limited UI ON (Drive) — keyboard, phone keypad and long lists are restricted. Click to release."
-              : "Limited UI (Drive) — restrict CarPlay as if the vehicle is in Drive.")
+              : (bridge.limitedUIUnavailableReason
+                 ?? "Limited UI (Drive) — restrict CarPlay as if the vehicle is in Drive."))
     }
 
     private func appearanceButton(alt: Bool, tip: String) -> some View {

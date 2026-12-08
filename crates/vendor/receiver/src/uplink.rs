@@ -374,9 +374,10 @@ pub fn configure(
                 return;
             }
         },
-        // Opus is never a MIC-input codec (mic uplink is PCM, or AAC-ELD with the fdk feature) — bail.
+        // Opus is not supported (PCM/AAC only) and is never advertised in /info; this arm only
+        // keeps the match exhaustive over the phone-selected `audioFormat` decode.
         AudioCodec::Opus => {
-            eprintln!("[uplink] Opus is not a supported mic-uplink input codec — uplink disabled");
+            eprintln!("[uplink] audio format Opus refused: not supported (PCM/AAC only) — uplink disabled");
             clear_host_eld();
             return;
         }

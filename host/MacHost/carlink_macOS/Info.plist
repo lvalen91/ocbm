@@ -21,13 +21,17 @@
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>10</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>27.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>CarLink needs microphone access for Siri and phone calls via CarPlay.</string>
+	<key>NSLocationUsageDescription</key>
+	<string>CarLink can send this Mac's position to the iPhone as app-generated GPS data when "Provide GPS to the phone" is on and CoreLocation is the selected source.</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>CarLink can send this Mac's position to the iPhone as app-generated GPS data when "Provide GPS to the phone" is on and CoreLocation is the selected source.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 	<key>CFBundleURLTypes</key>

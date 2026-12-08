@@ -25,6 +25,8 @@ targets:
         group: Shared
       - path: ../carlink_macOS/OCBM/OCBMClient.swift
         group: Shared
+      - path: ../carlink_macOS/OCBM/InputSequencing.swift
+        group: Shared
       - path: ../carlink_macOS/OCBM/OCBMAVDecrypt.swift
         group: Shared
       - path: ../carlink_macOS/OCBM/ConfigIntegrity.swift
@@ -42,6 +44,8 @@ targets:
       - path: ../carlink_macOS/Video/AVCCFastPath.swift
         group: Shared
       - path: ../carlink_macOS/Audio/AudioPlayer.swift
+        group: Shared
+      - path: ../carlink_macOS/Audio/AudioBacklog.swift
         group: Shared
       - path: ../carlink_macOS/USB/USBDeviceManager.swift
         group: Shared

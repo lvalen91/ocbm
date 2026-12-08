@@ -120,7 +120,7 @@ This data is captured as a body record in the message stream; the 128-byte heade
 
 **Note:** The device info blob is encrypted by the adapter firmware. Decryption requires vendor-specific keys and is outside the scope of this tool. The record is stored verbatim for later vendor-support diagnostics.
 
-The full `vendorSessionInfo` (0xA3) payload is a body record in the stream, not in the header. `AdapterProtocol` also cached the last-seen payload and decoded the adapter vendor's diagnostic info record with the documented AES-128-CBC diagnostic parameters (key `W2EC1X1NbZ58TXtn`, IV = first 16 bytes of the base64-decoded payload), only to display firmware/model info in the Help > Adapter Info panel.
+The full `vendorSessionInfo` (0xA3) payload is a body record in the stream, not in the header. `AdapterProtocol` also cached the last-seen payload and decoded the adapter vendor's diagnostic info record with the documented AES-128-CBC diagnostic parameters (key `<VENDOR_DIAG_AES_KEY>`, IV = first 16 bytes of the base64-decoded payload), only to display firmware/model info in the Help > Adapter Info panel.
 
 Decoders should read the blob from the body record and ignore the header slot at `0x5C` (reserved for future use).
 

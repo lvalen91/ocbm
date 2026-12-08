@@ -610,7 +610,6 @@ enum AudioLabels {
             .replacingOccurrences(of: "aac_lc", with: "AAC-LC")
             .replacingOccurrences(of: "aac_eld", with: "AAC-ELD")
             .replacingOccurrences(of: "pcm", with: "PCM")
-            .replacingOccurrences(of: "opus", with: "Opus")
             .replacingOccurrences(of: "_", with: " ")
     }
     static func stream(_ t: Int) -> String {
@@ -1257,6 +1256,14 @@ private struct DisplaySection: View {
             GateReveal(feature: .panelGeometry, projection: .androidAuto, isOn: true) {
                 InfoToggle(title: "Fit a non-tier panel with margins", key: "aaFitPanelWithMargins",
                            isOn: $model.aaFitPanelWithMargins)
+                if model.aaFitPanelWithMargins {
+                    Picker("Margin crop anchor", selection: $model.aaMarginAnchor) {
+                        Text("Auto (detect)").tag("auto")
+                        Text("Center").tag("center")
+                        Text("Top / left").tag("top")
+                    }
+                    .help(FieldInfo.text["aaMarginAnchor"] ?? "")
+                }
             }
         }
     }
@@ -1407,6 +1414,26 @@ private struct DisplaySection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+
+        FeatureBlock(feature: .physicalSize) {
+            PhysicalSizeRow(title: "Width × height", key: "physicalDimensions",
+                            widthMm: $model.mainPhysicalWidthMm, heightMm: $model.mainPhysicalHeightMm,
+                            diagonalInches: model.diagonalInches,
+                            pixelWidth: model.mainWidth, pixelHeight: model.mainHeight)
+        }
+
+        FeatureBlock(feature: .statusBarEdge, showsHeading: false) {
+            Picker(selection: $model.statusBarEdge) {
+                Text("Automatic").tag(StatusBarEdge.auto.rawValue)
+                Text("Bottom").tag(StatusBarEdge.bottom.rawValue)
+                Text("Driver side").tag(StatusBarEdge.driver.rawValue)
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    InfoLabel(title: "Status bar / Dock edge", key: "statusBarEdge")
+                    FeatureBadgeStrip(feature: .statusBarEdge)
+                }
+            }
+        }
     }
 
     // MARK: Second display
@@ -1445,6 +1472,14 @@ private struct DisplaySection: View {
                     }
                 }
                 FrameRatePicker(title: "Frame rate", fps: $model.altFPS)
+                // `displayPanelsConfig.altDisplayPanels[0].physicalDimensions`. The second display
+                // has no diagonal field, so there is nothing to derive from.
+                GateReveal(feature: .altDisplay, projection: .carPlay, isOn: true, caption: "physical size") {
+                    PhysicalSizeRow(title: "Physical size", key: "altPhysicalDimensions",
+                                    widthMm: $model.altPhysicalWidthMm, heightMm: $model.altPhysicalHeightMm,
+                                    diagonalInches: 0,
+                                    pixelWidth: model.altWidth, pixelHeight: model.altHeight)
+                }
             }
         } extras: {
             ClampNotesReadout(model: model, prefix: "Alt display")
@@ -1498,7 +1533,7 @@ private struct AppearanceSection: View {
             }
 
             FeatureBlock(feature: .statusBar) {
-                InfoLabel(title: "Elements the car draws itself", key: "statusBar")
+                InfoLabel(title: "Elements the car draws itself (hide on the phone)", key: "statusBar")
                 Toggle("Hide clock", isOn: $model.hideClock)
                 Toggle("Hide signal strength", isOn: $model.hideSignal)
                 Toggle("Hide battery", isOn: $model.hideBattery)
@@ -1511,6 +1546,64 @@ private struct AppearanceSection: View {
             // without inventing a new collapsible container for a non-`Feature.Section` block.
             LiveAppearanceSection(bridge: ControlsBridge.shared)
         }
+    }
+}
+
+/// `physicalDimensions` editor for one panel: width and height in mm (0 = unset), a "Derive from
+/// diagonal" button (`PhysicalSize.derive`, enabled when a diagonal is given), and a one-line state.
+private struct PhysicalSizeRow: View {
+    let title: String
+    let key: String
+    @Binding var widthMm: Int
+    @Binding var heightMm: Int
+    /// 0 = no diagonal: the derive button is hidden.
+    let diagonalInches: Double
+    let pixelWidth: Int
+    let pixelHeight: Int
+
+    private var derived: (widthMm: Int, heightMm: Int)? {
+        PhysicalSize.derive(diagonalInches: diagonalInches, width: pixelWidth, height: pixelHeight)
+    }
+
+    var body: some View {
+        LabeledContent {
+            HStack(spacing: 4) {
+                TextField("", value: $widthMm, format: .number)
+                    .frame(width: 56).multilineTextAlignment(.trailing)
+                    .accessibilityLabel("\(title) width in millimetres")
+                Text("×").foregroundStyle(.tertiary)
+                TextField("", value: $heightMm, format: .number)
+                    .frame(width: 56).multilineTextAlignment(.trailing)
+                    .accessibilityLabel("\(title) height in millimetres")
+                Text("mm").foregroundStyle(.tertiary).font(.caption)
+            }
+            .textFieldStyle(.bordered)
+            .textInputBorderShape(.roundedRectangle)
+        } label: { InfoLabel(title: title, key: key) }
+        HStack(spacing: 8) {
+            if diagonalInches > 0 {
+                Button("Derive from diagonal") {
+                    if let d = derived { widthMm = d.widthMm; heightMm = d.heightMm }
+                }
+                .disabled(derived == nil)
+            }
+            Button("Clear") { widthMm = 0; heightMm = 0 }
+                .disabled(widthMm == 0 && heightMm == 0)
+            Text(verbatim: stateText).font(.caption)
+                .foregroundStyle(isOneSided ? Color.orange : Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var isOneSided: Bool {
+        (widthMm != 0 || heightMm != 0)
+            && PhysicalSize.emittable(widthMm: widthMm, heightMm: heightMm) == nil
+    }
+
+    private var stateText: String {
+        if widthMm == 0 && heightMm == 0 { return "Unset — nothing sent." }
+        if isOneSided { return "Not sent — both sides must be 1–2000 mm." }
+        return "Sent as \(widthMm) × \(heightMm) mm."
     }
 }
 
@@ -1708,7 +1801,68 @@ private struct VehicleSection: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                // exclusiveKeys(.powertrain, on: .carPlay) also carries "provideGPS", "gpsSentences"
+                // (plan L10, decision D16): default off; the reveal holds the sentence checkboxes.
+                Toggle(isOn: $model.provideGPS) {
+                    ExclusiveControlLabel(title: "Provide GPS to the phone", key: "provideGPS",
+                                          projection: .carPlay)
+                }
+                GateReveal(feature: .powertrain, projection: .carPlay, isOn: model.provideGPS, caption: "simulated GPS") {
+                    Text("⚠️ SIMULATED — every NMEA sentence is generated by this app (Window ▸ Vehicle Data). Declares iAP2 LocationInformation at the next iAP2 link; not verified on hardware, and iOS can reject the whole identification for the connection.")
+                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    InfoLabel(title: "NMEA sentences", key: "gpsSentences")
+                    ForEach(YamlEmit.locationSentenceNames, id: \.self) { name in
+                        Toggle(name.uppercased(), isOn: Binding(
+                            get: { model.gpsSentences.contains(name) },
+                            set: { on in
+                                if on { model.gpsSentences.insert(name) } else { model.gpsSentences.remove(name) }
+                            }))
+                    }
+                    if model.gpsSentences.isDisjoint(with: YamlEmit.locationSentenceNames) {
+                        Text("No sentence selected — nothing is declared.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                // exclusiveKeys(.powertrain, on: .androidAuto) == ["aaProvideLocation"] (decision D16):
+                // default off; SIMULATED badge while the location source is a fixed point or a file.
+                AALocationSensorControl(model: model)
             }
+        }
+    }
+}
+
+/// "Provide vehicle location to Android Auto" (`androidAuto.provideLocation`).
+private struct AALocationSensorControl: View {
+    @ObservedObject var model: VehicleConfigModel
+    @ObservedObject private var vehicleData = VehicleDataController.shared
+
+    private var kind: LocationSourceKind? { vehicleData.snapshot.sourceKind }
+
+    var body: some View {
+        Toggle(isOn: $model.aaProvideLocation) {
+            HStack(spacing: 6) {
+                InfoLabel(title: "Provide vehicle location to Android Auto", key: "aaProvideLocation")
+                if AASensorFeed.isSimulated(kind) { SimulatedBadge() }
+                Spacer(minLength: 6)
+                ProjectionBadge(projection: .androidAuto).help("Android Auto only")
+            }
+        }
+        GateReveal(feature: .powertrain, projection: .androidAuto, isOn: model.aaProvideLocation,
+                   caption: "location sensor") {
+            Text(sourceLine)
+                .font(.caption)
+                .foregroundStyle(AASensorFeed.isSimulated(kind) || kind == nil ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var sourceLine: String {
+        let tail = " Declares the LOCATION and SPEED sensors at the next Android Auto session; not verified on a phone."
+        switch kind {
+        case .fixed?: return "⚠️ SIMULATED — the position is a fixed point authored in Window ▸ Vehicle Data." + tail
+        case .file?: return "⚠️ SIMULATED — the position is a file replay selected in Window ▸ Vehicle Data." + tail
+        case .coreLocation?: return "Position source: this Mac (CoreLocation)." + tail
+        case nil: return "No location source selected (Window ▸ Vehicle Data) — the sensors are declared and nothing is sent." + tail
         }
     }
 }

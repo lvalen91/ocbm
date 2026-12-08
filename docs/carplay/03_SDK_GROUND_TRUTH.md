@@ -760,7 +760,6 @@ subscribe but is only declared at `extended`/`all`), as are communications, call
 
 - `modes.resources[].transferType = 1` (Take) vs genuine wire `2` — both sustain the session; align to 2 to byte-match.
 - Alt-display `maxFPS 60` vs capture `30`, physical dims `0/0` vs `304/76` — inert extra keys.
-- ~~Rust receiver `AudioCodec` enum lacks OPUS (bit 28-30 misdecodes to AAC-ELD)~~ — **FIXED; noted 2026-08-16.** `session.rs`'s `AudioCodec` has an `Opus` variant and `decode_audio_format` maps bits 28/29/30 to Opus 16k/24k/48k mono; `info.rs` carries the matching `opus_16k_mono`/`opus_24k_mono`/`opus_48k_mono` tokens (docs/carplay/06_AV_PIPELINE.md). Still only reachable on wireless; PCM-only on the wired path remains correct.
 - `send_request_siri_action` sends **2/3** (`box/carplayd/src/main.rs`, the `CMD_SIRI_DOWN`/`CMD_SIRI_UP` arms),
   changed deliberately on 2026-07-31 from 1/2: R14G17 `AirPlayCommon.h:1366-1369` gives 0 n/a · 1 prewarm ·
   2 buttondown · 3 buttonup, and a device log records `Siri Action - 2` then `- 3` on a real

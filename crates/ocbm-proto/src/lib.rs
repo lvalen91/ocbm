@@ -77,6 +77,16 @@ pub const CH_INPUT: u16 = 0x0030; // host->box: HID input (touch/buttons); ocbmd
 pub const CH_MIC: u16 = 0x0031; // host->box: mic uplink PCM (S16LE, negotiated rate/ch). ocbmd relays each
                                 // payload to carplayd's mic-ingest seam; carplayd RTP-uplinks it to the iPhone
                                 // on the active type-100 `input=true` MainAudio SETUP (Siri/telephony).
+// CH_IAP_TX — host->box: one iAP2 accessory message authored by the host app.
+//   payload = [msg id u16 BE][TLV body]   (see `iap_tx_encode` / `iap_tx_decode`)
+// ocbmd relays it by projection owner: wireless CarPlay -> carplayd (127.0.0.1:9116, the AirPlay-
+// tunnel iAP2 link), wired CarPlay -> iap2d (127.0.0.1:9117, the /dev/android_iap2 link); loopback
+// seam framing [len u16 LE][payload]. The link owner frames it (`Link::build_msg`) and sends it only
+// when (a) the id is in the param-6 list its Identify declared, (b) the framed length fits the link's
+// maximum packet length, (c) for a Start/Stop-governed id a device Start is active. Every message
+// gets one CH_METADATA META_JSON record {"kind":"iapTxResult","id":n,"ok":bool,"why":"..."}; the
+// device's feed Start/Stop arrive as {"kind":"iapStart",...} / {"kind":"iapStop",...}.
+pub const CH_IAP_TX: u16 = 0x0032; // host->box: iAP2 accessory message [msg id u16 BE][TLV body]
 pub const CH_LOG: u16 = 0x0042; // box->host ONLY: the box's universal log (/tmp/box.log), streamed live.
                                 // Payload = one or more back-to-back entries, each
                                 // [source u8][flags u8][seq u16 LE][unix_ms u64 LE][len u16 LE][text len B]
@@ -806,8 +816,9 @@ pub const APPEARANCE_MODE_DARK: u8 = 0x01;
 // and falls back to the legacy `[u32 BE len][marker][...]` framing (macOS
 // `OCBMAVDecrypt.nextAudioMessage`, Android `AudioSeam.drain`).
 // The host keeps per-scid key+format tables and pre-warms a playback path per format. Wired streams
-// are all PCM at various rates; the codec byte is the WIRELESS prestage hook (AAC-LC/ELD/OPUS ride
-// the identical wire — the box forwards encrypted RTP untouched either way).
+// are all PCM at various rates; the codec byte is the WIRELESS prestage hook (AAC-LC/ELD ride the
+// identical wire — the box forwards encrypted RTP untouched either way). Opus is not supported: the box
+// never advertises it; code 3 is reserved and hosts refuse it.
 // Wire values (consumers parse these as raw byte literals):
 //   SEAM_MAGIC: 0x53 0x45 0x41 0x56 ("SEAV") — identical to the video seam's
 //   markers: 0x00 SEAM_KEY, 0x01 SEAM_PKT, 0x02 SEAM_FORMAT, 0x03 SEAM_PKT_PLAIN
@@ -828,6 +839,7 @@ pub const SEAM_FORMAT: u8 = 0x02;
 pub const SEAM_CODEC_PCM: u8 = 0;
 pub const SEAM_CODEC_AAC_LC: u8 = 1;
 pub const SEAM_CODEC_AAC_ELD: u8 = 2;
+/// Reserved: Opus is not supported (PCM/AAC only); hosts refuse a stream tagged with it.
 pub const SEAM_CODEC_OPUS: u8 = 3;
 /// `SEAM_FORMAT` codec for a stream whose SETUP named a codec this table has no value for (AirPlay-only
 /// mode: `ct` other than 1/4/8). The raw `ct`/`audioFormat` are in the stream event on CH_METADATA.
@@ -1236,6 +1248,22 @@ impl Reassembler {
 
 pub mod seam;
 
+/// Build a `CH_IAP_TX` payload: `[msg id u16 BE][TLV body]`.
+pub fn iap_tx_encode(msg_id: u16, body: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(2 + body.len());
+    v.extend_from_slice(&msg_id.to_be_bytes());
+    v.extend_from_slice(body);
+    v
+}
+
+/// Split a `CH_IAP_TX` payload into `(msg id, TLV body)`. `None` when shorter than the id.
+pub fn iap_tx_decode(payload: &[u8]) -> Option<(u16, &[u8])> {
+    if payload.len() < 2 {
+        return None;
+    }
+    Some((u16::from_be_bytes([payload[0], payload[1]]), &payload[2..]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1442,6 +1470,37 @@ mod tests {
         assert_eq!(log_source_name(LOG_SRC_CARPLAY_WIRELESS), "wl");
         // An unknown id must render, not panic — a newer box may follow sources this build lacks.
         assert_eq!(log_source_name(200), "?");
+    }
+
+    #[test]
+    fn ch_iap_tx_value_and_codec() {
+        assert_eq!(CH_IAP_TX, 0x0032);
+        for ch in [
+            CH_CTRL, CH_MFI, CH_CONSOLE, CH_IP, CH_FILE, CH_ETH, CH_VIDEO, CH_MEDIA_AUDIO,
+            CH_ALT_AUDIO, CH_METADATA, CH_ALT_VIDEO, CH_INPUT, CH_MIC, CH_MGMT, CH_RTSP, CH_LOG,
+            CH_ECHO, CH_DISCARD,
+        ] {
+            assert_ne!(CH_IAP_TX, ch);
+        }
+        // [id BE][body]
+        let pl = iap_tx_encode(0xFFFB, &[0x00, 0x05, 0x00, 0x00, 0x41]);
+        assert_eq!(pl, vec![0xFF, 0xFB, 0x00, 0x05, 0x00, 0x00, 0x41]);
+        assert_eq!(iap_tx_decode(&pl), Some((0xFFFB, &[0x00u8, 0x05, 0x00, 0x00, 0x41][..])));
+        // Empty body is legal (a message with no parameters).
+        assert_eq!(iap_tx_encode(0xA101, &[]), vec![0xA1, 0x01]);
+        assert_eq!(iap_tx_decode(&[0xA1, 0x01]), Some((0xA101, &[][..])));
+        // Shorter than the id: refused.
+        assert_eq!(iap_tx_decode(&[0xA1]), None);
+        assert_eq!(iap_tx_decode(&[]), None);
+        // Round-trips through an OCBM frame.
+        let mut buf = vec![0u8; HDR_LEN + pl.len()];
+        let n = frame(&mut buf, CH_IAP_TX, F_SOM | F_EOM, 7, &pl);
+        let mut r = Reassembler::new();
+        r.push(&buf[..n]);
+        let mut out = vec![0u8; MAX_PAYLOAD];
+        let (ch, _flags, len) = r.next(&mut out).expect("one frame");
+        assert_eq!(ch, CH_IAP_TX);
+        assert_eq!(iap_tx_decode(&out[..len]), Some((0xFFFB, &pl[2..])));
     }
 
     #[test]

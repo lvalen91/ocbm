@@ -1040,9 +1040,108 @@ pub fn dispatch(msg_id: u16, body: &[u8]) -> bool {
         MSG_MEDIA_LIBRARY_INFORMATION | MSG_MEDIA_LIBRARY_UPDATE => {
             emit_json(&media_library(msg_id, body))
         }
+        // Device-sourced Start/Stop of the accessory feeds (`features::Trigger::AccessoryFeed`).
+        MSG_START_LOCATION_INFORMATION | MSG_START_VEHICLE_STATUS_UPDATES => {
+            emit_json(&iap_start(msg_id, body))
+        }
+        MSG_STOP_LOCATION_INFORMATION | MSG_STOP_VEHICLE_STATUS_UPDATES => {
+            emit_json(&iap_stop(msg_id))
+        }
         _ => return false,
     }
     true
+}
+
+/// The `feed` token of an accessory-feed Start/Stop id: the `features` row name.
+fn feed_name(msg_id: u16) -> &'static str {
+    match msg_id {
+        crate::spec::MSG_START_LOCATION_INFORMATION | crate::spec::MSG_STOP_LOCATION_INFORMATION => {
+            "location"
+        }
+        _ => "vehicle_status",
+    }
+}
+
+/// `0xFFFA StartLocationInformation` / `0xA100 StartVehicleStatusUpdates` (device-sourced) as
+/// `{"kind":"iapStart","id":<n>,"feed":"<row>","selectors":[<param ids>],"intervalMinMs":{"<param id>":<ms>}}`.
+///
+/// `selectors` = the presence-only param ids the device sent (0xFFFA: 1-7; 0xA100: 3-6, 9-20),
+/// ascending. `intervalMinMs` (0xFFFA only) = the `NMEASentence*IntervalMin` params 32768-32775
+/// that were present, keyed by param id. Decoded by `carplay_metadata::location` /
+/// `carplay_metadata::vehicle`; param ids per `tools/i2mspec_dump.py --message 0xFFFA|0xA100 --text`.
+pub fn iap_start(msg_id: u16, body: &[u8]) -> String {
+    let mut selectors: Vec<u16> = Vec::new();
+    let mut intervals: Vec<(u16, u32)> = Vec::new();
+    if msg_id == crate::spec::MSG_START_LOCATION_INFORMATION {
+        let s = carplay_metadata::location::parse_start_location_information(body);
+        for (on, id) in [
+            (s.gps_fix_data, 1u16),
+            (s.recommended_minimum_gps_transit, 2),
+            (s.gps_satellites_in_view, 3),
+            (s.vehicle_speed_data, 4),
+            (s.vehicle_gyro_data, 5),
+            (s.vehicle_accelerometer_data, 6),
+            (s.vehicle_heading_data, 7),
+        ] {
+            if on {
+                selectors.push(id);
+            }
+        }
+        for (v, id) in [
+            (s.rsvd_interval_min_ms, 32768u16),
+            (s.gpgga_interval_min_ms, 32769),
+            (s.gprmc_interval_min_ms, 32770),
+            (s.gpgsv_interval_min_ms, 32771),
+            (s.pascd_interval_min_ms, 32772),
+            (s.pagcd_interval_min_ms, 32773),
+            (s.paacd_interval_min_ms, 32774),
+            (s.gphdt_interval_min_ms, 32775),
+        ] {
+            if let Some(ms) = v {
+                intervals.push((id, ms));
+            }
+        }
+    } else {
+        let s = carplay_metadata::vehicle::parse_start_vehicle_status_updates(body);
+        for (on, id) in [
+            (s.range, 3u16),
+            (s.outside_temperature, 4),
+            (s.inside_temperature, 5),
+            (s.range_warning, 6),
+            (s.range_gasoline, 9),
+            (s.range_diesel, 10),
+            (s.range_electric, 11),
+            (s.range_cng, 12),
+            (s.range_warning_gasoline, 13),
+            (s.range_warning_diesel, 14),
+            (s.range_warning_electric, 15),
+            (s.range_warning_cng, 16),
+            (s.wiper_status, 17),
+            (s.barometric_pressure, 18),
+            (s.alerts, 19),
+            (s.passenger_seat_status, 20),
+        ] {
+            if on {
+                selectors.push(id);
+            }
+        }
+    }
+    let sel = selectors.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let iv = intervals
+        .iter()
+        .map(|(id, ms)| format!("\"{id}\":{ms}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!(
+        "{{\"kind\":\"iapStart\",\"id\":{msg_id},\"feed\":\"{}\",\"selectors\":[{sel}],\"intervalMinMs\":{{{iv}}}}}",
+        feed_name(msg_id)
+    )
+}
+
+/// `0xFFFC StopLocationInformation` / `0xA102 StopVehicleStatusUpdates` (device-sourced, no
+/// params) as `{"kind":"iapStop","id":<n>,"feed":"<row>"}`.
+pub fn iap_stop(msg_id: u16) -> String {
+    format!("{{\"kind\":\"iapStop\",\"id\":{msg_id},\"feed\":\"{}\"}}", feed_name(msg_id))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1887,6 +1986,48 @@ mod tests {
                 "0x{id:04X} is declared receivable but `dispatch` does not handle it"
             );
         }
+        // ...and the device-sourced Start/Stop of every opt-in accessory feed.
+        let all = crate::features::active_for(
+            crate::features::Tier::Capability,
+            start_now_playing,
+            start_route_guidance,
+            &[],
+            &crate::features::opt_in_names(),
+            crate::features::Arm::Usb,
+        );
+        let recv = crate::features::received_ids(&all);
+        for id in [0xFFFAu16, 0xFFFC, 0xA100, 0xA102] {
+            assert!(recv.contains(&id));
+            assert!(dispatch(id, &[]), "0x{id:04X} not dispatched");
+        }
+    }
+
+    /// iapStart/iapStop records: selectors and intervals come from the existing typed parsers.
+    #[test]
+    fn iap_start_and_stop_records() {
+        // 0xFFFA: selectors 1 (GGA) and 2 (RMC); GPGGA interval 32769 = 1000 ms, GPRMC 32770 = 250 ms.
+        let mut b = tlv(1, &[]);
+        b.extend(tlv(2, &[]));
+        b.extend(tlv(32769, &1000u32.to_be_bytes()));
+        b.extend(tlv(32770, &250u32.to_be_bytes()));
+        assert_eq!(
+            iap_start(0xFFFA, &b),
+            r#"{"kind":"iapStart","id":65530,"feed":"location","selectors":[1,2],"intervalMinMs":{"32769":1000,"32770":250}}"#
+        );
+        assert_eq!(
+            iap_start(0xFFFA, &[]),
+            r#"{"kind":"iapStart","id":65530,"feed":"location","selectors":[],"intervalMinMs":{}}"#
+        );
+        // 0xA100: selectors 3 (Range), 11 (RangeElectric), 20 (PassengerSeatStatus).
+        let mut v = tlv(3, &[]);
+        v.extend(tlv(11, &[]));
+        v.extend(tlv(20, &[]));
+        assert_eq!(
+            iap_start(0xA100, &v),
+            r#"{"kind":"iapStart","id":41216,"feed":"vehicle_status","selectors":[3,11,20],"intervalMinMs":{}}"#
+        );
+        assert_eq!(iap_stop(0xFFFC), r#"{"kind":"iapStop","id":65532,"feed":"location"}"#);
+        assert_eq!(iap_stop(0xA102), r#"{"kind":"iapStop","id":41218,"feed":"vehicle_status"}"#);
     }
 
     /// Every JSON key the metadata plane emits, with the message that produces it.

@@ -146,6 +146,7 @@ extension AACapability {
                   hevcAllowed: profile.video.hevcAllowed,
                   preferHEVC: profile.androidAuto.preferHEVC,
                   fitPanelWithMargins: profile.androidAuto.fitPanelWithMargins,
+                  marginAnchor: profile.androidAuto.marginAnchor,
                   drivingMask: mask,
                   voiceRateHz: profile.audio.voiceRateHz,
                   telephonySink: profile.audio.telephonyOverProjection,
@@ -153,6 +154,7 @@ extension AACapability {
                                              navigationStatus: profile.metadata.navigation,
                                              phoneStatus: profile.metadata.telephony),
                   touchscreen: touchscreen,
+                  provideLocation: profile.androidAuto.provideLocation,
                   notes: notes, warn: warn)
     }
 }

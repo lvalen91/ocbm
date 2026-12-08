@@ -17,6 +17,8 @@ pub mod features;
 /// Reader for the app-pushed `VehicleConfig` YAML — the iAP2 side's slice of it (metadata tier
 /// today; vehicle identity next). See docs/carplay/04_CAPABILITIES_AND_CONFIG.md.
 pub mod config;
+/// Gate for host-authored accessory messages (OCBM `CH_IAP_TX`): allowlist, MTU, Start/Stop state.
+pub mod iap_tx;
 pub mod link;
 pub mod message;
 /// iAP2 metadata plane: NowPlaying / route-guidance / maneuver / call-state / communications / list

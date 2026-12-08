@@ -110,7 +110,10 @@ extension VehicleConfigModel {
 
         // Main display. `diagonalInches == 0` is the model's "unknown" (UserDefaults has no nil).
         v.display.panel = PanelGeometry(width: mainWidth, height: mainHeight, maxFPS: maxFPS, dpi: dpi,
-                                        diagonalInches: diagonalInches > 0 ? diagonalInches : nil)
+                                        diagonalInches: diagonalInches > 0 ? diagonalInches : nil,
+                                        physicalWidthMm: mainPhysicalWidthMm > 0 ? mainPhysicalWidthMm : nil,
+                                        physicalHeightMm: mainPhysicalHeightMm > 0 ? mainPhysicalHeightMm : nil)
+        v.display.statusBarEdge = StatusBarEdge(rawValue: statusBarEdge) ?? .auto
         v.display.insets = PanelInsets(left: mainSafeLeft, top: mainSafeTop, right: mainSafeRight, bottom: mainSafeBottom)
         v.display.drawUIOutsideInsets = mainDrawOutsideSafe
 
@@ -118,7 +121,9 @@ extension VehicleConfigModel {
         // carries `PanelGeometry`'s defaults for both (160 / nil). Nothing on either wire reads them
         // for the cluster today, so nothing is lost on the wire — only in the document.
         v.altDisplay.enabled = altVideoEnabled
-        v.altDisplay.panel = PanelGeometry(width: altWidth, height: altHeight, maxFPS: altFPS)
+        v.altDisplay.panel = PanelGeometry(width: altWidth, height: altHeight, maxFPS: altFPS,
+                                           physicalWidthMm: altPhysicalWidthMm > 0 ? altPhysicalWidthMm : nil,
+                                           physicalHeightMm: altPhysicalHeightMm > 0 ? altPhysicalHeightMm : nil)
         v.altDisplay.insets = PanelInsets(left: altSafeLeft, top: altSafeTop, right: altSafeRight, bottom: altSafeBottom)
         v.altDisplay.drawUIOutsideInsets = altDrawOutsideSafe
 
@@ -186,7 +191,9 @@ extension VehicleConfigModel {
         v.metadata = MetadataFeeds(nowPlaying: metadataNowPlaying, navigation: metadataNavigation, telephony: metadataTelephony)
 
         v.carPlay = carPlayExtensions
-        v.androidAuto = AndroidAutoExtensions(fitPanelWithMargins: aaFitPanelWithMargins, preferHEVC: aaPreferHEVC)
+        v.androidAuto = AndroidAutoExtensions(fitPanelWithMargins: aaFitPanelWithMargins, preferHEVC: aaPreferHEVC,
+                                              marginAnchor: AAMarginAnchor(rawValue: aaMarginAnchor) ?? .auto,
+                                              provideLocation: aaProvideLocation)
         return v
     }
 
@@ -206,6 +213,8 @@ extension VehicleConfigModel {
         cp.metadataSkip = metadataSkip
         cp.vehicleStatusEnabled = vehicleStatusEnabled
         cp.vehicleStatusCaps = vehicleStatusCaps.sorted()
+        cp.provideGPS = provideGPS
+        cp.gpsSentences = YamlEmit.locationSentenceNames.filter { gpsSentences.contains($0) }
         for row in Self.accessoryFlagFields {
             cp.accessoryFlags[keyPath: row.flag] = self[keyPath: row.field]
         }
@@ -293,6 +302,9 @@ extension VehicleConfigModel {
         maxFPS = v.display.panel.maxFPS
         dpi = v.display.panel.dpi
         diagonalInches = v.display.panel.diagonalInches ?? 0
+        mainPhysicalWidthMm = v.display.panel.physicalWidthMm ?? 0
+        mainPhysicalHeightMm = v.display.panel.physicalHeightMm ?? 0
+        statusBarEdge = v.display.statusBarEdge.rawValue
         mainSafeLeft = v.display.insets.left
         mainSafeTop = v.display.insets.top
         mainSafeRight = v.display.insets.right
@@ -303,6 +315,8 @@ extension VehicleConfigModel {
         altWidth = v.altDisplay.panel.width
         altHeight = v.altDisplay.panel.height
         altFPS = v.altDisplay.panel.maxFPS
+        altPhysicalWidthMm = v.altDisplay.panel.physicalWidthMm ?? 0
+        altPhysicalHeightMm = v.altDisplay.panel.physicalHeightMm ?? 0
         // (alt panel dpi / diagonal: no model field — see `profile`)
         altSafeLeft = v.altDisplay.insets.left
         altSafeTop = v.altDisplay.insets.top
@@ -385,7 +399,11 @@ extension VehicleConfigModel {
         // back to its built-in defaults for resolution, HEVC, audio AND metadata — the same failure
         // class as the B3 unescaped-quote incident. An unknown spelling falls back to the shipped
         // default row value rather than reaching the emitter.
-        audioFormats = cp.audioFormats.map { row in
+        // Opus tokens are refused first (not supported; PCM/AAC only); the notes surface through
+        // `clampInPlace()` below into `clampNotes`.
+        let opus = CarPlayExtensions.AudioFormat.refusingOpus(cp.audioFormats)
+        pendingAudioNotes = opus.notes
+        audioFormats = opus.rows.map { row in
             let v = row.validated()   // see AudioFormat.validated() — guards the YAML emitter
             return AudioFormatRow(streamType: v.streamType, audioType: v.audioType,
                                   input: v.input, output: v.output)
@@ -394,6 +412,9 @@ extension VehicleConfigModel {
         metadataSkip = cp.metadataSkip
         vehicleStatusEnabled = cp.vehicleStatusEnabled
         vehicleStatusCaps = Set(cp.vehicleStatusCaps)
+        provideGPS = cp.provideGPS
+        // Filtered to the emitter's vocabulary: the names are interpolated into a YAML flow sequence.
+        gpsSentences = Set(cp.gpsSentences.map { $0.lowercased() }.filter { YamlEmit.locationSentenceNames.contains($0) })
         for row in Self.accessoryFlagFields {
             self[keyPath: row.field] = cp.accessoryFlags[keyPath: row.flag]
         }
@@ -407,6 +428,8 @@ extension VehicleConfigModel {
         // ---- Android Auto-exclusive block ----
         aaFitPanelWithMargins = v.androidAuto.fitPanelWithMargins
         aaPreferHEVC = v.androidAuto.preferHEVC
+        aaMarginAnchor = v.androidAuto.marginAnchor.rawValue
+        aaProvideLocation = v.androidAuto.provideLocation
 
         // Same guard `init` and `save()` apply: resolution bounds, the 30/60 fps vocabulary, and the
         // ≥16 px safe box. Runs AFTER every write so the inset check sees the new width/height.

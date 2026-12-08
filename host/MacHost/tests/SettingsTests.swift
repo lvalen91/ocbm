@@ -444,7 +444,7 @@ private func settingsFeatureMatrixTests() {
     section("Settings — FeatureMatrix completeness (§9.5)")
 
     let features = Feature.allCases
-    check(features.count == 22, "22 features (got \(features.count))")
+    check(features.count == 24, "24 features (got \(features.count))")
     check(Feature.Section.allCases.count == 9, "9 sections (got \(Feature.Section.allCases.count))")
     check(Projection.allCases == [.carPlay, .androidAuto], "two projections, CarPlay first")
     check(Projection.carPlay.displayName == "CarPlay" && Projection.androidAuto.displayName == "Android Auto", "projection display names")
@@ -977,8 +977,32 @@ private func settingsAudioVocabularyTests() {
     for row in Row.defaultCustomFormats {
         check(row.validated() == row, "a shipped default row survives validation unchanged (\(row.audioType))")
     }
-    let legit = Row(streamType: 100, audioType: "speechRecognition", input: "aac_eld_16k_mono", output: "opus_48k_mono")
+    let legit = Row(streamType: 100, audioType: "speechRecognition", input: "aac_eld_16k_mono", output: "aac_eld_24k_mono")
     check(legit.validated() == legit, "a valid non-default row is passed through untouched")
+
+    // Opus is not supported (PCM/AAC only): not offered, and refused on import.
+    check(!Row.codecs.contains { $0.hasPrefix("opus") }, "the advertised vocabulary offers no Opus token")
+    let imported = [
+        Row(streamType: 102, audioType: "media", input: "none", output: "opus_48k_mono"),
+        Row(streamType: 100, audioType: "telephony", input: "opus_24k_mono", output: "aac_eld_16k_mono"),
+        Row(streamType: 101, audioType: "alert", input: "none", output: "aac_eld_48k_stereo"),
+    ]
+    let refused = Row.refusingOpus(imported)
+    check(refused.rows == [
+        Row(streamType: 100, audioType: "telephony", input: "none", output: "aac_eld_16k_mono"),
+        Row(streamType: 101, audioType: "alert", input: "none", output: "aac_eld_48k_stereo"),
+    ], "an Opus output drops the row; an Opus input becomes none; other rows untouched")
+    check(refused.notes.count == 2 && refused.notes.allSatisfy { $0.contains("Opus not supported") },
+          "one validation note per refused Opus token")
+    check(Row.refusingOpus(Row.defaultCustomFormats).rows == Row.defaultCustomFormats
+          && Row.refusingOpus(Row.defaultCustomFormats).notes.isEmpty,
+          "the shipped default rows pass the Opus refusal unchanged with no note")
+    var doc = VehicleProfile.default
+    doc.carPlay.audioFormats = imported
+    let back = try? JSONDecoder().decode(VehicleProfile.self, from: JSONEncoder().encode(doc))
+    let sanitized = back.map { Row.refusingOpus($0.carPlay.audioFormats).rows.map { $0.validated() } } ?? []
+    check(sanitized.count == 2 && !sanitized.contains { $0.input.hasPrefix("opus") || $0.output.hasPrefix("opus") },
+          "an imported profile document carrying Opus tokens sanitizes to Opus-free rows")
     check(Row(streamType: 101, audioType: "", input: "none", output: "pcm_48k_stereo").validated().audioType == "",
           "the empty audioType is a REAL vocabulary member (the wired PCM catch-all), not an unknown")
 }

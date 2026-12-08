@@ -21,6 +21,7 @@ pub mod portstat;
 pub mod relay;
 pub mod server;
 pub mod session;
+pub mod session_state;
 pub mod stream;
 pub mod vehicle_config;
 #[cfg(feature = "mic-uplink")]

@@ -147,7 +147,9 @@ final class USBDeviceManager: @unchecked Sendable {
     /// Called before startScanning() on each launch, and again by
     /// reinitializeAdapterSession (resolution changes) to force the attached
     /// adapter back through enumeration mid-run.
-    func resetDevicesOnLaunch() {
+    /// Returns whether any legacy device was re-enumerated (it then re-attaches on its own).
+    @discardableResult
+    func resetDevicesOnLaunch() -> Bool {
         // 07-M2: legacy riddlebox PIDs only — see kLegacyReEnumeratePIDs.
         var didReset = false
         for deviceID in kSupportedDevices where kLegacyReEnumeratePIDs.contains(deviceID) {
@@ -209,6 +211,7 @@ final class USBDeviceManager: @unchecked Sendable {
         if didReset {
             Thread.sleep(forTimeInterval: 3.0)
         }
+        return didReset
     }
 
     // MARK: - Scanning
@@ -280,16 +283,28 @@ final class USBDeviceManager: @unchecked Sendable {
         Self.logger.info("Scanning for CPC200-CCPA adapters...")
     }
 
-    func stopScanning() {
+    /// Drops the held device and re-arms the notifications in one step on `notifyQueue`, so every
+    /// attached supported device is delivered to the delegate again. Used to re-claim a box that
+    /// stayed on the bus after its session was torn down (no IOKit attach event follows).
+    func restartScanning() {
         notifyQueue.sync {
-            for iter in matchIterators { IOObjectRelease(iter) }
-            matchIterators.removeAll()
-            for iter in removeIterators { IOObjectRelease(iter) }
-            removeIterators.removeAll()
-            if let port = notifyPort { IONotificationPortDestroy(port); notifyPort = nil }
-            if currentDeviceService != 0 { IOObjectRelease(currentDeviceService); currentDeviceService = 0 }
-            pendingDelivery = false
+            stopScanningLocked()
+            startScanningLocked()
         }
+    }
+
+    func stopScanning() {
+        notifyQueue.sync { stopScanningLocked() }
+    }
+
+    private func stopScanningLocked() {
+        for iter in matchIterators { IOObjectRelease(iter) }
+        matchIterators.removeAll()
+        for iter in removeIterators { IOObjectRelease(iter) }
+        removeIterators.removeAll()
+        if let port = notifyPort { IONotificationPortDestroy(port); notifyPort = nil }
+        if currentDeviceService != 0 { IOObjectRelease(currentDeviceService); currentDeviceService = 0 }
+        pendingDelivery = false
     }
 
     // MARK: - Notification Handlers

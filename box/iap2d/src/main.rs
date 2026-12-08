@@ -306,6 +306,126 @@ fn tx<W: Write>(w: &mut W, data: &[u8]) -> bool {
     true
 }
 
+/// `MaxRcvPacketLength` of [`link::SYN_PARAMS`], the fallback when the peer's SYN-ACK carries no
+/// readable parameter block.
+const WIRED_MAX_PACKET: usize = 0x1000;
+
+/// Largest link packet the peer accepts (its SYN-ACK `MaxRcvPacketLength`).
+static PEER_MAX_PACKET: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(WIRED_MAX_PACKET);
+
+/// The `CH_IAP_TX` gate of this link: rebuilt from each Identify body sent, fed every received
+/// message id (feed Start/Stop tracking). `None` before the first Identify.
+static TX_GATE: std::sync::Mutex<Option<carplay_iap2_core::iap_tx::TxGate>> =
+    std::sync::Mutex::new(None);
+
+fn arm_tx_gate(ident_body: &[u8]) {
+    let gate = carplay_iap2_core::iap_tx::TxGate::new(
+        ident_body,
+        PEER_MAX_PACKET.load(Ordering::Relaxed),
+    );
+    *TX_GATE.lock().unwrap_or_else(|e| e.into_inner()) = Some(gate);
+}
+
+/// The `CH_IAP_TX` ingest seam (`iap_tx::SEAM_IAP2D`): ocbmd relays host-authored iAP2 accessory
+/// messages here while wired CarPlay owns the projection. Non-blocking; polled from the main loop.
+struct IapTxSeam {
+    listener: Option<std::net::TcpListener>,
+    conn: Option<std::net::TcpStream>,
+    reader: carplay_iap2_core::iap_tx::SeamReader,
+}
+
+impl IapTxSeam {
+    fn bind() -> Self {
+        let addr = carplay_iap2_core::iap_tx::SEAM_IAP2D;
+        let listener = match std::net::TcpListener::bind(addr) {
+            Ok(l) if l.set_nonblocking(true).is_ok() => {
+                log(&format!("iAP TX ingest on {addr}"));
+                Some(l)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                log(&format!("iAP TX ingest bind {addr} failed: {e} — CH_IAP_TX unavailable"));
+                None
+            }
+        };
+        Self { listener, conn: None, reader: Default::default() }
+    }
+
+    /// Accept a new producer (superseding the old one) and return every complete payload read.
+    fn poll(&mut self) -> Vec<Vec<u8>> {
+        if let Some(l) = self.listener.as_ref() {
+            while let Ok((s, _)) = l.accept() {
+                if s.set_nonblocking(true).is_ok() {
+                    self.conn = Some(s);
+                    self.reader = Default::default();
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let mut dead = false;
+        if let Some(c) = self.conn.as_mut() {
+            let mut buf = [0u8; 4096];
+            loop {
+                match c.read(&mut buf) {
+                    Ok(0) => {
+                        dead = true;
+                        break;
+                    }
+                    Ok(n) => self.reader.push(&buf[..n]),
+                    Err(e) if e.kind() == ErrorKind::WouldBlock => break,
+                    Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                    Err(_) => {
+                        dead = true;
+                        break;
+                    }
+                }
+            }
+            while let Some(pl) = self.reader.next_payload() {
+                out.push(pl);
+            }
+        }
+        if dead {
+            self.conn = None;
+        }
+        out
+    }
+}
+
+/// One `CH_IAP_TX` payload on the wired link: gate, frame, send, report (`iapTxResult` on the
+/// `:9004` metadata seam).
+fn handle_iap_tx<W: Write>(pl: &[u8], identified: bool, link: &mut Link, iap: &mut W) {
+    use carplay_iap2_core::iap_tx::{self, Refusal};
+    let (id, result) = match iap_tx::decode(pl) {
+        Err(r) => (0, Err(r)),
+        Ok((id, body)) => {
+            let checked = if !identified {
+                Err(Refusal::NoLink)
+            } else {
+                TX_GATE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .ok_or(Refusal::NoLink)
+                    .and_then(|g| g.check(id, body.len()))
+            };
+            let sent = checked.and_then(|()| {
+                if tx(iap, &link.build_msg(1, id, body)) {
+                    Ok(())
+                } else {
+                    Err(Refusal::SendFailed)
+                }
+            });
+            (id, sent)
+        }
+    };
+    match result {
+        Ok(()) => log(&format!("TX 0x{id:04X} ({} B body) from CH_IAP_TX", pl.len().saturating_sub(2))),
+        Err(r) => log(&format!("CH_IAP_TX DROPPED 0x{id:04X} ({} B payload): {}", pl.len(), r.why())),
+    }
+    metadata::emit_json(&iap_tx::result_json(id, result));
+}
+
 enum ExecResult {
     Commit,
     NoCommit,
@@ -374,6 +494,7 @@ fn execute(action: Action, link: &mut Link, iap: &mut File) -> ExecResult {
                 false, // declare_wired=false: CarPlay A/V rides AirPlay-over-NCM, not wired iAP2
                 vehicle_identity_from(&cfg),
             );
+            arm_tx_gate(&ib);
             if !tx(
                 iap,
                 &link.build_msg(1, spec::MSG_IDENTIFICATION_INFORMATION, &ib),
@@ -397,6 +518,7 @@ fn execute(action: Action, link: &mut Link, iap: &mut File) -> ExecResult {
                 &excluded,
                 vehicle_identity(),
             );
+            arm_tx_gate(&ib);
             if !tx(
                 iap,
                 &link.build_msg(1, spec::MSG_IDENTIFICATION_INFORMATION, &ib),
@@ -446,6 +568,10 @@ fn process(
     if rx.is_syn_ack() {
         log("SYN-ACK — link up");
         *link_up = true;
+        PEER_MAX_PACKET.store(
+            carplay_iap2_core::iap_tx::peer_max_packet(&rx.payload, WIRED_MAX_PACKET),
+            Ordering::Relaxed,
+        );
         return !tx(iap, &link.build_ack());
     }
     if rx.payload.is_empty() {
@@ -483,6 +609,12 @@ fn process(
     // Bench lever (off by default): raw hex of 0x5201/0x5202/0x5204 bodies when
     // `/tmp/carplay_rg_hex` exists or `CARPLAY_RG_HEX` is set (`metadata::RG_HEX_FILE`).
     metadata::log_route_guidance_hex("iap2", msg_id, body);
+    // Feed Start/Stop state for the CH_IAP_TX gate (0xFFFA/0xFFFC, 0xA100/0xA102).
+    if let Some(g) = TX_GATE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        if g.on_device_message(msg_id) {
+            log(&format!("RX 0x{msg_id:04X} ({} B body) feed control", body.len()));
+        }
+    }
     metadata::dispatch(msg_id, body);
     // opt #5: NowPlaying (0x5001) / RouteGuidance (0x5201) / Maneuver (0x5202) are display-only —
     // metadata::dispatch above already parsed the TLV and forwarded it to the :9004 seam (the app shows
@@ -671,9 +803,14 @@ fn main() {
     // host-gone daemon exits instead of spinning forever behind the 1 Hz sysfs poll. 25 * 200 ms = 5 s,
     // comparable to `tx()`'s 6 s bound.
     let mut read_errs = 0u32;
+    let mut iap_tx_seam = IapTxSeam::bind();
 
     loop {
         let identified = st >= State::Identified;
+        // CH_IAP_TX: host-authored accessory messages relayed by ocbmd (wired owner).
+        for pl in iap_tx_seam.poll() {
+            handle_iap_tx(&pl, identified, &mut link, &mut iap);
+        }
         if !identified && start.elapsed() >= Duration::from_secs(120) {
             log("handshake budget expired before Identify");
             break;
@@ -803,4 +940,100 @@ fn main() {
     }
     log(&format!("exit state={st:?}"));
     std::process::exit(if st >= State::Authenticated { 0 } else { 5 });
+}
+
+#[cfg(test)]
+mod iap_tx_tests {
+    use super::*;
+    use carplay_iap2_core::{config::Iap2Config, features, iap_tx};
+
+    fn gate<R>(f: impl FnOnce(&mut Option<iap_tx::TxGate>) -> R) -> R {
+        f(&mut TX_GATE.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// One test: `TX_GATE` and the pushed policy are process-wide.
+    #[test]
+    fn wired_iap_tx_gate_rules() {
+        let mut link = Link::new();
+        let mut wire: Vec<u8> = Vec::new();
+        let body = [0x00u8, 0x06, 0x00, 0x00, 0x41, 0x00]; // 0xFFFB param 0 NMEASentence "A\0"
+        let pl = iap_tx::seam_frame(&[&[0xFF, 0xFB][..], &body[..]].concat()).unwrap();
+        let pl = &pl[2..];
+
+        // Not identified, and no Identify sent yet: nothing reaches the link.
+        handle_iap_tx(pl, false, &mut link, &mut wire);
+        handle_iap_tx(pl, true, &mut link, &mut wire);
+        assert!(wire.is_empty());
+
+        // The Identify this link "sent": pushed tier proven + add [location] + iapConfig.location.
+        let cfg = Iap2Config::from_slice(
+            b"metadata:\n  tier: proven\n  add: [location, bogus]\niapConfig:\n  location:\n    sentences: [gga, rmc]\n",
+        );
+        assert!(cfg.arm_metadata_policy());
+        assert_eq!(features::ambient_add(), vec!["location"]);
+        let ib = message::build_ident_info_with(
+            "CarLink",
+            message::TransportComponent::Usb { cp_iface: 1 },
+            false,
+            &cfg.vehicle_identity(),
+        );
+        assert!(message::declared_sent_ids(&ib).contains(&0xFFFB));
+        arm_tx_gate(&ib);
+
+        // (c) declared but no Start active.
+        handle_iap_tx(pl, true, &mut link, &mut wire);
+        assert!(wire.is_empty());
+        // (a) not declared (vehicle_status was not added).
+        handle_iap_tx(&[0xA1, 0x01, 0, 6, 0, 3, 0, 9], true, &mut link, &mut wire);
+        assert!(wire.is_empty());
+        // Malformed (shorter than the id).
+        handle_iap_tx(&[0xFF], true, &mut link, &mut wire);
+        assert!(wire.is_empty());
+
+        // Device Start: the message is framed and written.
+        gate(|g| assert!(g.as_mut().unwrap().on_device_message(0xFFFA)));
+        handle_iap_tx(pl, true, &mut link, &mut wire);
+        let mut rx_link = Link::new();
+        let rx = rx_link.parse(&wire).expect("one link frame");
+        assert_eq!(rx.sess, 1);
+        assert_eq!(link::parse_msg_id(&rx.payload), Some(0xFFFB));
+        assert_eq!(&rx.payload[6..rx.payload.len() - 1], &body);
+        assert_eq!(wire.len(), body.len() + iap_tx::FRAME_OVERHEAD);
+
+        // (b) past the link MTU (0x1000 on the wired link).
+        wire.clear();
+        let mut big = vec![0xFF, 0xFB];
+        big.extend(std::iter::repeat(0u8).take(WIRED_MAX_PACKET));
+        handle_iap_tx(&big, true, &mut link, &mut wire);
+        assert!(wire.is_empty());
+
+        // Device Stop: refused again.
+        gate(|g| assert!(g.as_mut().unwrap().on_device_message(0xFFFC)));
+        handle_iap_tx(pl, true, &mut link, &mut wire);
+        assert!(wire.is_empty());
+    }
+
+    /// The seam reader: accepts ocbmd, reassembles `[len u16 LE][payload]` across writes, and a new
+    /// connection supersedes the old one.
+    #[test]
+    fn seam_poll_yields_complete_payloads() {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
+        let addr = l.local_addr().unwrap();
+        let mut seam = IapTxSeam { listener: Some(l), conn: None, reader: Default::default() };
+        assert!(seam.poll().is_empty());
+        let mut c = std::net::TcpStream::connect(addr).unwrap();
+        let f = iap_tx::seam_frame(&[0xFF, 0xFB, 1, 2, 3]).unwrap();
+        c.write_all(&f[..3]).unwrap();
+        sleep(Duration::from_millis(50));
+        assert!(seam.poll().is_empty());
+        c.write_all(&f[3..]).unwrap();
+        c.write_all(&iap_tx::seam_frame(&[0xA1, 0x01]).unwrap()).unwrap();
+        sleep(Duration::from_millis(50));
+        assert_eq!(seam.poll(), vec![vec![0xFF, 0xFB, 1, 2, 3], vec![0xA1, 0x01]]);
+        drop(c);
+        sleep(Duration::from_millis(50));
+        assert!(seam.poll().is_empty());
+        assert!(seam.conn.is_none());
+    }
 }
