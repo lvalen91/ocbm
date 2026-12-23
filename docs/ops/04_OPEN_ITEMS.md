@@ -4,6 +4,22 @@
 
 Every known-open item in one place, plus the ordered roadmap. An item leaves this file only when it is closed with evidence.
 
+## Wireless bring-up can be skipped for a whole host session (IW416 CCPA, revision 14, 2026-12-22)
+
+Seen once, cause not found. Boot of 02:11:19 UTC (boot default `ocbm`, overlay `20261223T0046Z af54f4b`):
+1. At uptime ~65 s a host session pushed its config and sent `CT_STOP` at once; the supervisor then logged
+   `host PRESENT + wireless enabled -> CLEAN bring-up` and the detached bring-up exited with no log line
+   (`projection_config_ready || exit 0` in `tools/session_supervisor.sh`, because the host-present flag was 0).
+2. A second host session (02:13:15-02:16:00) logged `host_config_committed` and `session: host PRESENT`, but the
+   supervisor logged no bring-up. No SDIO device, no `mlan0`/`uap0`, no `btd` and no bring-up wrapper process were
+   seen; the box was not in the Bluetooth list. `MGMT_RESTART_WIRELESS` (verb 5, acked) did not change it.
+3. After a power cycle the same app brought the whole stack up and wireless CarPlay worked.
+
+The `wireless_running` guard is not the cause (no process held `/usr/sbin/btd` in its argv). To do: find why a
+host-present edge after a cancelled bring-up does not start a new one; reproduce with connect + immediate close +
+reconnect; make the silent exit log a reason; consider making `MGMT_RESTART_WIRELESS` restart the whole stack.
+A user sees "no Bluetooth" with a power cycle as the only fix.
+
 ## Wired CarPlay does not work on any baseline CCPA (known gap, 2026-11-30)
 
 A box on the mainline baseline (`baseline/`, revision 10 at this date) is wireless-only for CarPlay at run time.
