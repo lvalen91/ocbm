@@ -742,6 +742,14 @@ impl SessionDelegate for RemoteSession {
         self.inner.set_resolution(w, h, fps);
     }
 
+    fn flush(&mut self, rtp_info: Option<&str>, body: &[u8]) {
+        self.inner.flush(rtp_info, body);
+    }
+
+    fn feedback(&mut self) -> Option<Vec<u8>> {
+        self.inner.feedback()
+    }
+
     fn setup(&mut self, request_plist: &[u8]) -> Result<Vec<u8>, SetupError> {
         // Pre-bind + oracle: the box session runs FIRST (binds, spawns, side effects) and its answer
         // is what we relay AND what we fall back to. Phase 1 vs phase 2 needs no distinguishing here

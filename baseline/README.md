@@ -11,8 +11,8 @@ changed where listed below. Based on LIVI by Lasse Heitgres (https://github.com/
 
 **Boards.** `build.sh BOARD=<dir>`: `arm-imx6ul` (CCPA, the default; everything below unless marked) and
 `riscv-v821b` (C2Air, Allwinner V821B riscv32). Both share `common/` (recovery `initramfs/`, rootfs skeleton and
-helpers, `shared/`, recipes, the one kernel pin in `versions.env`, Linux 7.2.15) and the CCPA's MTD names and
-numbers. C2Air status (2026-11-30): runs this structure with the complete OCBM set (kernel build id `f8d638fe91ce`
+helpers, `shared/`, recipes, the one kernel pin in `versions.env`, Linux 7.3.10) and the CCPA's MTD names and
+numbers. C2Air status (2026-11-30, on Linux 7.2.15; the 7.3.10 kernel is built and QEMU-tested, not flashed): runs this structure with the complete OCBM set (kernel build id `f8d638fe91ce`
 with the musb OUT fix `patches-ours/0016`, rootfs `c2air-baseline nousb`, no USB host port so `RECOVERY_USB=0`);
 wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/README.md`,
 `../docs/boards/05_C2AIR_BASELINE.md`.

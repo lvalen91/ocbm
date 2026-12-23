@@ -210,6 +210,12 @@ final class CCPABridge: ObservableObject {
         // Deadline: without it a box that never replies left "Querying adapter…" latched forever.
         armTimeout()
     }
+    /// `refresh()` on transport (re)attach and projection start, skipped while a user action waits
+    /// for its ACK (`refresh` would clear that busy state).
+    func refreshIfIdle() {
+        guard !busy, client != nil else { return }
+        refresh()
+    }
     func receiveInfo(_ info: CCPAInfo?) {
         clearBusy()
         if let info {

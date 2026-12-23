@@ -1,5 +1,43 @@
 import Foundation
 
+/// Serialises a reply object to one JSON line. `JSONSerialization` raises an Objective-C exception
+/// (not a Swift error) on a non-finite number or a non-JSON value, which `try?` does not catch; every
+/// value is therefore sanitised first.
+enum JSONLine {
+    static let failure = "ERR could not serialise"
+
+    /// `value` with every non-finite floating-point number replaced by null, dictionary keys made
+    /// strings, and any value JSON cannot carry replaced by its description.
+    static func sanitized(_ value: Any) -> Any {
+        switch value {
+        case let d as [String: Any]:
+            return d.mapValues { sanitized($0) }
+        case let d as [AnyHashable: Any]:
+            var out: [String: Any] = [:]
+            for (k, v) in d { out["\(k.base)"] = sanitized(v) }
+            return out
+        case let a as [Any]:
+            return a.map { sanitized($0) }
+        case is NSNull, is String:
+            return value
+        case let n as NSNumber:
+            // Booleans and integers have a finite doubleValue; only Double/Float can be NaN or infinite.
+            return n.doubleValue.isFinite ? n : NSNull()
+        default:
+            return String(describing: value)
+        }
+    }
+
+    /// One line, keys sorted so repeated polls diff cleanly.
+    static func encode(_ obj: [String: Any]) -> String {
+        let clean = sanitized(obj)
+        guard JSONSerialization.isValidJSONObject(clean),
+              let d = try? JSONSerialization.data(withJSONObject: clean, options: [.sortedKeys]),
+              let s = String(data: d, encoding: .utf8) else { return failure }
+        return s
+    }
+}
+
 /// Loopback TCP server for a line protocol: one request per `\n`-terminated line, one reply line.
 ///
 /// Bound to 127.0.0.1 only. Each client is served on its own thread, so a client that holds its

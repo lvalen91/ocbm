@@ -38,6 +38,12 @@ final class AirPlaySetupSession {
     enum Mode { case author, echo }
 
     private(set) var state: State = .idle
+    /// The `features` array of the last phase-1 SETUP request (CarPlay Ultra step D1); nil before
+    /// the first one and when the request carried no `features` array.
+    private(set) var lastProposedFeatures: [String]?
+    /// Called once per phase-1 SETUP request with the proposed list (nil = no `features` array).
+    /// Prod wires it to `UltraProbeTracker` (ControlServer `get session`).
+    var onProposedFeatures: (([String]?) -> Void)?
     let mode: Mode
     /// Resolved on every access rather than captured once at init (10-M3): a `let config` snapshot
     /// meant the SETUP author kept using the connect-time config even after a mid-session Settings
@@ -73,7 +79,13 @@ final class AirPlaySetupSession {
             return mode == .echo ? local : Self.authorPhase2(local: local, req: req)
         } else {
             state = .phase1Done
-            return mode == .echo ? local : Self.authorPhase1(local: local, config: config)
+            // Step D1: the phone's proposed feature list, verbatim, once per phase-1 request — in
+            // both modes, before anything is authored.
+            let proposed = Self.proposedFeatures(req)
+            lastProposedFeatures = proposed
+            log?(SetupProposal.logLine(proposed))
+            onProposedFeatures?(proposed)
+            return mode == .echo ? local : Self.authorPhase1(local: local, config: config, proposed: proposed)
         }
     }
 
@@ -100,7 +112,13 @@ final class AirPlaySetupSession {
     /// response that is not in this set is box-owned and must be PRESERVED, not overwritten — see
     /// `authorPhase1`.
     static let hostAuthorableFeatures: Set<String> =
-        ["hevc", "altScreen", "viewAreas", "cornerMasks", "logTransfer", "mainBuffered"]
+        ["hevc", "altScreen", "viewAreas", "cornerMasks", "logTransfer", "mainBuffered",
+         "vehicleStateProtocol", "uiSync", "fileTransfer"]
+
+    /// The phase-1 request's proposed `features` (step D1); nil when it has no `features` array.
+    static func proposedFeatures(_ req: [UInt8]) -> [String]? {
+        parseDict(req).flatMap { SetupProposal.features(inRequest: $0) }
+    }
 
     /// Phase-1 authoring: copy every non-`enabledFeatures` key through from the relayed `local` response
     /// (the box-owned control ports timingPort/eventPort/keepAlivePort and anything else the box put
@@ -113,14 +131,21 @@ final class AirPlaySetupSession {
     /// `iAPChannelInfo` AND this echo must carry the token, or iOS never binds a handler and 400s every
     /// `iAPSendMessage` (device-observed 3/3). The iAP2 tunnel's DETECT+SYN rides exactly that command,
     /// so overwriting the list would silently kill the tunnel on every wireless session.
-    static func authorPhase1(local: [UInt8], config: VehicleConfig) -> [UInt8] {
+    ///
+    /// `proposed` is the request's `features` list: `vehicleStateProtocol` is authored only when the
+    /// phone proposed it and the config's Ultra probe is on (`VehicleConfig.enabledFeatures(proposed:)`),
+    /// so with the probe off the authored list is what it was before the probe existed.
+    static func authorPhase1(local: [UInt8], config: VehicleConfig, proposed: [String]? = nil) -> [UInt8] {
         var d = parseDict(local) ?? [:]
         // Appending AFTER the authored six reproduces the box's own order (session.rs emits the two
         // box-only tokens last), which matters because both oracles compare ORDERED sequences. A
         // future box-only token emitted mid-list would need slotting, not appending, or it WARNs.
         let boxOnly = ((d["enabledFeatures"] as? [String]) ?? [])
             .filter { !hostAuthorableFeatures.contains($0) }
-        d["enabledFeatures"] = config.enabledFeatures() + boxOnly
+        // The box's fallback echo also carries the pushed `if_proposed` tokens; a token is answered
+        // once (first occurrence kept, order preserved).
+        var seen = Set<String>()
+        d["enabledFeatures"] = (config.enabledFeatures(proposed: proposed) + boxOnly).filter { seen.insert($0).inserted }
         return toBinary(d)
     }
 

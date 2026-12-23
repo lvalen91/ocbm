@@ -59,13 +59,24 @@ extension AACapability {
         }
 
         // ── Display ─────────────────────────────────────────────────────────────────────────────
-        // Insets: AA's `contentinsets`/`stablecontentinsets` are the safe-area analogue, but the
-        // SDR field is unconfirmed (DESIGN.md §10 — and AA `margins`, which ARE sent, are a
-        // different mechanism: codec pixels cropped to fit a non-tier panel, derived below).
+        // Insets: `androidAuto.contentInsetsSource` selects none, the panel safe area (scaled to
+        // visible pixels in `AAInsetsRule.plan`, as the Android host does) or authored values.
+        // AA `margins` are a different mechanism: codec pixels cropped to fit a non-tier panel.
         let ins = profile.display.insets
-        if !ins.isZero {
-            note("panel insets L\(ins.left) T\(ins.top) R\(ins.right) B\(ins.bottom) recorded — not sent "
-                 + "to Android Auto until the content-insets field is confirmed")
+        let aa = profile.androidAuto
+        let contentRequest: AAInsetsRequest
+        switch aa.contentInsetsSource {
+        case .off:
+            contentRequest = .off
+            if !ins.isZero {
+                note("panel insets L\(ins.left) T\(ins.top) R\(ins.right) B\(ins.bottom) not sent to Android Auto "
+                     + "(content insets are off)")
+            }
+        case .panel:
+            contentRequest = .panel(left: ins.left, top: ins.top, right: ins.right, bottom: ins.bottom,
+                                    panelW: profile.display.panel.width, panelH: profile.display.panel.height)
+        case .custom:
+            contentRequest = .custom(aa.contentInsets)
         }
         if profile.altDisplay.enabled {
             note("secondary display is not expressed to Android Auto (single video sink)")
@@ -139,6 +150,17 @@ extension AACapability {
                  + "idle until it is enabled")
         }
 
+        // ── Cluster display (plan A04) ──────────────────────────────────────────────────────────
+        var clusterPanel: ClusterPanel?
+        if profile.androidAuto.clusterDisplay {
+            if profile.altDisplay.enabled {
+                let ap = profile.altDisplay.panel
+                clusterPanel = ClusterPanel(width: ap.width, height: ap.height, maxFPS: ap.maxFPS, dpi: ap.dpi)
+            } else {
+                note("Android Auto cluster display is on but the second display is disabled — no cluster sink declared")
+            }
+        }
+
         let panel = profile.display.panel
         self.init(mainWidth: panel.width, mainHeight: panel.height, maxFPS: panel.maxFPS, dpi: panel.dpi,
                   name: profile.identity.headUnitName,
@@ -147,6 +169,8 @@ extension AACapability {
                   preferHEVC: profile.androidAuto.preferHEVC,
                   fitPanelWithMargins: profile.androidAuto.fitPanelWithMargins,
                   marginAnchor: profile.androidAuto.marginAnchor,
+                  contentInsets: contentRequest,
+                  stableContentInsets: aa.stableContentInsetsEnabled ? aa.stableContentInsets : nil,
                   drivingMask: mask,
                   voiceRateHz: profile.audio.voiceRateHz,
                   telephonySink: profile.audio.telephonyOverProjection,
@@ -155,6 +179,10 @@ extension AACapability {
                                              phoneStatus: profile.metadata.telephony),
                   touchscreen: touchscreen,
                   provideLocation: profile.androidAuto.provideLocation,
+                  shareEVData: profile.androidAuto.shareEVData,
+                  powertrain: profile.powertrain,
+                  clusterPanel: clusterPanel,
+                  multiTouch: profile.input.touchscreen?.multiTouch ?? false,
                   notes: notes, warn: warn)
     }
 }

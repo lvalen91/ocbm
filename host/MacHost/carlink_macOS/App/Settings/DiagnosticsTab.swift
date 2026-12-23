@@ -53,6 +53,8 @@ final class BoxLogSettings: ObservableObject {
 
 struct DiagnosticsTab: View {
     @ObservedObject var settings = BoxLogSettings.shared
+    @AppStorage("feedbackPlayoutReport") private var feedbackPlayoutReport = false
+    @AppStorage(FocusClickPolicy.defaultsKey) private var passActivatingClick = true
 
     var body: some View {
         Form {
@@ -73,6 +75,22 @@ struct DiagnosticsTab: View {
             // section above — it reads the OCBM decrypt layer's per-stream counters at ~1 Hz. Moved
             // from the Adapter tab 2026-09-09 (owner ask); see header comment.
             StreamPerfSection()
+            Section {
+                // App setting (`FocusClickPolicy`), not in the pushed YAML. Default on.
+                Toggle("Pass window-activating click to the phone", isOn: $passActivatingClick)
+            } header: {
+                Text("Input")
+            } footer: {
+                Text("Off: the click that activates the CarLink window is not a touch.").font(.caption)
+            }
+            Section {
+                // L14: off by default — the box keeps its empty /feedback reply until a host reports.
+                Toggle("Report audio playout position to the box", isOn: $feedbackPlayoutReport)
+            } header: {
+                Text("Audio Timing (experimental)")
+            } footer: {
+                Text("Feeds the phone's /feedback reply. Reply schema unverified.").font(.caption)
+            }
         }
         .formStyle(.grouped)
     }

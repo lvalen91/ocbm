@@ -340,7 +340,9 @@ pub enum Trigger {
     /// `start` and the next `stop`.
     AccessoryFeed { data: u16, start: u16, stop: u16 },
     /// One accessory-sourced id with no device-side Start/Stop and no update. Param 6 only.
-    SendOnly { id: u16 },
+    /// `rides`: the row whose declaration this one depends on (dropped with it, like
+    /// [`Trigger::RidesOn`]); `None` = independent.
+    SendOnly { id: u16, rides: Option<&'static str> },
 }
 
 impl Trigger {
@@ -367,7 +369,7 @@ impl Trigger {
     pub fn sent_ids(&self) -> Vec<u16> {
         match self {
             Trigger::AccessoryFeed { data, .. } => vec![*data],
-            Trigger::SendOnly { id } => vec![*id],
+            Trigger::SendOnly { id, .. } => vec![*id],
             Trigger::Unsolicited | Trigger::RidesOn(_) => Vec::new(),
             Trigger::UnpairedStart { start, .. } => vec![*start],
             Trigger::Subscription { start, stop, also } => {
@@ -382,6 +384,7 @@ impl Trigger {
     pub fn owner(&self) -> Option<&'static str> {
         match self {
             Trigger::RidesOn(o) => Some(o),
+            Trigger::SendOnly { rides, .. } => *rides,
             _ => None,
         }
     }
@@ -700,6 +703,37 @@ pub fn table(now_playing_body: fn() -> Vec<u8>, route_guidance_body: fn() -> Vec
             arms: ARMS_ALL,
             opt_in: true,
             component: Some(crate::spec::ident::VEHICLE_STATUS_COMPONENT),
+        },
+        // `tools/i2mspec_dump.py --message 0x5003 --text`: 0x5003 SetNowPlayingInformation
+        // (accessory): 0 ElapsedTime u32, 1 PlaybackQueueIndex u32, 2 PlaybackQueueListContent-
+        // TransferStartIndex u32. Apple's note on param 0: "Only effective if NowPlayingUpdate message
+        // PlaybackSetElapsedTimeAvailable parameter is True" (0x5001 group 1 sub 13). Rides on
+        // `now_playing`: dropped when that row is not declared. With this row the 0x5000 subscribe
+        // also selects group 1 sub 13 (`metadata::now_playing_body_for`).
+        Feature {
+            name: "now_playing_set",
+            tier: Tier::Proven, // not consulted: `opt_in`
+            trigger: Trigger::SendOnly { id: 0x5003, rides: Some("now_playing") },
+            updates: &[],
+            body: Body::None,
+            arms: ARMS_ALL,
+            opt_in: true,
+            component: None,
+        },
+        // `tools/i2mspec_dump.py --message 0xAE03 --text`: 0xAE03 PowerSourceUpdate (accessory):
+        // 0 AvailableCurrentForDevice u16 (mA; 0/500/1000/1500/2100/2400/3000), 1 DeviceBattery-
+        // ShouldChargeIfPowerIsPresent bool, 3 SiphoningCurrent u16, 4 RequiredReserveCurrent u16,
+        // 5 MaxNonSiphoningCurrentExceeded none. USB arm only: the phone draws power over the wired
+        // link only. Values are app-authored (decision D5).
+        Feature {
+            name: "power_source",
+            tier: Tier::Proven, // not consulted: `opt_in`
+            trigger: Trigger::SendOnly { id: 0xAE03, rides: None },
+            updates: &[],
+            body: Body::None,
+            arms: &[Arm::Usb],
+            opt_in: true,
+            component: None,
         },
     ]
 }
@@ -1162,7 +1196,7 @@ mod tests {
     fn opt_in_rows_are_declared_only_by_add() {
         let np = crate::metadata::start_now_playing;
         let rg = crate::metadata::start_route_guidance;
-        assert_eq!(opt_in_names(), vec!["location", "vehicle_status"]);
+        assert_eq!(opt_in_names(), vec!["location", "vehicle_status", "now_playing_set", "power_source"]);
         for tier in [Tier::Proven, Tier::Extended, Tier::Capability] {
             let base = active_with_skip(tier, np, rg, &[]);
             assert!(base.iter().all(|f| !f.opt_in));
@@ -1190,7 +1224,7 @@ mod tests {
         let usb_only = Feature {
             name: "x",
             tier: Tier::Proven,
-            trigger: Trigger::SendOnly { id: 0x5003 },
+            trigger: Trigger::SendOnly { id: 0x5003, rides: None },
             updates: &[],
             body: Body::None,
             arms: &[Arm::Usb],
@@ -1209,7 +1243,7 @@ mod tests {
     #[test]
     fn send_only_contributes_one_param6_id() {
         // 0x5003 SetNowPlayingInformation — Accessory (`spec::IAP2_MESSAGES`).
-        let tr = Trigger::SendOnly { id: 0x5003 };
+        let tr = Trigger::SendOnly { id: 0x5003, rides: None };
         assert_eq!(tr.sent_ids(), vec![0x5003]);
         assert!(tr.received_ids().is_empty());
         assert_eq!(tr.start(), None);
@@ -1224,8 +1258,52 @@ mod tests {
         assert_eq!(resolve_add(&v(&["location", "bogus", "power", "location"])), v(&["location"]));
         assert_eq!(resolve_add(&v(&[" vehicle_status ", "location"])), v(&["vehicle_status", "location"]));
         assert!(resolve_add(&v(&["Location", ""])).is_empty());
+        // Every row name the macOS emitter can write (`YamlEmit.metadataAddRows`).
+        let app = v(&["location", "vehicle_status", "now_playing_set", "power_source"]);
+        assert_eq!(resolve_add(&app), app);
         // The bench levers and the compiled default carry no add list.
         assert!(resolve(Some("all"), None, None, Vec::new()).add.is_empty());
+    }
+
+    /// L08 / L09 rows: `now_playing_set` adds exactly 0x5003 to param 6 on both arms and rides on
+    /// `now_playing`; `power_source` adds exactly 0xAE03 to param 6 on the USB arm only. Neither
+    /// adds a param-7 id or a subscribe. Ids per `tools/i2mspec_dump.py --message 0x5003|0xAE03`.
+    #[test]
+    fn send_only_rows_now_playing_set_and_power_source() {
+        let np = crate::metadata::start_now_playing;
+        let rg = crate::metadata::start_route_guidance;
+        assert_eq!(spec::source_of(0x5003), Some(Source::Accessory));
+        assert_eq!(spec::source_of(0xAE03), Some(Source::Accessory));
+        for tier in [Tier::Proven, Tier::Extended, Tier::Capability] {
+            for arm in [Arm::Usb, Arm::AirPlayTunnel] {
+                let base = active_for(tier, np, rg, &[], &[], arm);
+                let subs = |f: &[Feature]| -> Vec<u16> { f.iter().filter_map(|x| x.start()).collect() };
+                // now_playing_set: +0x5003 in param 6, nothing else.
+                let with = active_for(tier, np, rg, &[], &["now_playing_set"], arm);
+                let mut want = sent_ids(&base);
+                want.push(0x5003);
+                assert_eq!(sent_ids(&with), want, "{tier:?} {arm:?}");
+                assert_eq!(received_ids(&with), received_ids(&base));
+                assert_eq!(subs(&with), subs(&base));
+                // Rides on now_playing: skipping the owner drops it.
+                let orphan = active_for(tier, np, rg, &["now_playing"], &["now_playing_set"], arm);
+                assert!(!sent_ids(&orphan).contains(&0x5003), "{tier:?} {arm:?}");
+                // power_source: USB arm only.
+                let pw = active_for(tier, np, rg, &[], &["power_source"], arm);
+                if arm == Arm::Usb {
+                    let mut want = sent_ids(&base);
+                    want.push(0xAE03);
+                    assert_eq!(sent_ids(&pw), want);
+                } else {
+                    assert_eq!(sent_ids(&pw), sent_ids(&base), "power_source must not reach the tunnel arm");
+                }
+                assert_eq!(received_ids(&pw), received_ids(&base));
+                assert_eq!(subs(&pw), subs(&base));
+            }
+        }
+        // Neither id is Start/Stop-governed: the CH_IAP_TX gate needs no Start for them.
+        assert_eq!(feed_for_data(0x5003), None);
+        assert_eq!(feed_for_data(0xAE03), None);
     }
 
     /// Start/Stop governance lookups used by the CH_IAP_TX gate.

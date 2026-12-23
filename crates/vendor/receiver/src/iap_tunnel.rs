@@ -183,19 +183,52 @@ fn pushed_identity() -> iap2_core::config::VehicleIdentity {
     crate::plock(&PUSHED_IDENTITY).clone().unwrap_or_default()
 }
 
-/// The tunnel `0x1D01` body: the AirPlayTunnel arm built from `identity`, minus `exclude`.
+/// Whether the tunnel Identify declares `TransportSupportsThemeAssets` (sub 5 of param 24
+/// `WirelessCarPlayTransportComponent`): the pushed `carplay_start_session` block with both
+/// `wireless` and `theme_assets` on, the same condition as the Bluetooth Identify. Set by the
+/// embedder from the pushed config; default off.
+static PUSHED_THEME_ASSETS: AtomicBool = AtomicBool::new(false);
+
+/// Install the `TransportSupportsThemeAssets` declaration of the tunnel Identify from the pushed
+/// `carplay_start_session` lever. Read when each tunnel Identify is built.
+pub fn set_pushed_start_session(lever: &iap2_core::config::StartSessionLever) {
+    PUSHED_THEME_ASSETS.store(lever_declares_theme_assets(lever), Ordering::Relaxed);
+}
+
+/// `wireless` and `theme_assets` both on (the Bluetooth arm's `declares_theme_assets` rule).
+fn lever_declares_theme_assets(lever: &iap2_core::config::StartSessionLever) -> bool {
+    lever.wireless && lever.theme_assets
+}
+
+/// The tunnel `0x1D01` body as sent: [`tunnel_ident_body_with`] under the pushed lever.
 fn tunnel_ident_body(
     bt_mac: [u8; 6],
     identity: &iap2_core::config::VehicleIdentity,
     exclude: &[u16],
 ) -> Vec<u8> {
-    message::build_ident_info_excluding_with(
+    tunnel_ident_body_with(bt_mac, identity, exclude, PUSHED_THEME_ASSETS.load(Ordering::Relaxed))
+}
+
+/// The tunnel `0x1D01` body: the AirPlayTunnel arm built from `identity`, minus `exclude`; with
+/// `theme_assets`, param 24 also carries sub 5 `TransportSupportsThemeAssets`.
+fn tunnel_ident_body_with(
+    bt_mac: [u8; 6],
+    identity: &iap2_core::config::VehicleIdentity,
+    exclude: &[u16],
+    theme_assets: bool,
+) -> Vec<u8> {
+    let body = message::build_ident_info_excluding_with(
         "CarLink",
         message::TransportComponent::AirPlayTunnel { bt_mac },
         false,
         exclude,
         identity,
-    )
+    );
+    if theme_assets {
+        message::declare_transport_theme_assets(&body)
+    } else {
+        body
+    }
 }
 
 /// The `CH_IAP_TX` gate of the current tunnel link: built from each Identify body sent, fed every
@@ -1000,6 +1033,15 @@ fn execute(
                 // `link` is borrowed under the SESSION lock we are currently inside, and pre-building
                 // would stamp stale seq/ack fields into frames sent up to 250 ms later).
                 crate::events::send_wireless_metadata_subscriptions();
+                // Plan L09/L08: tell the host which ids CH_IAP_TX may carry on this link. Emitted off
+                // this thread: `emit_json` can block on the seam connect, and SESSION is held here.
+                let declared = crate::plock(&TX_GATE)
+                    .as_ref()
+                    .map(|g| g.declared().to_vec())
+                    .unwrap_or_default();
+                std::thread::spawn(move || {
+                    iap2_core::metadata::emit_json(&iap2_core::iap_tx::identified_json("tunnel", &declared));
+                });
             }
             ExecOutcome::Commit
         }
@@ -1199,6 +1241,52 @@ mod pushed_identity_tests {
             tunnel_ident_body(MAC, &VehicleIdentity::default(), &[30]),
             message::build_ident_info_excluding("CarLink", transport, false, &[30])
         );
+    }
+
+    /// `carplay_start_session` {wireless, theme_assets}: param 24 of the tunnel Identify gains
+    /// sub 5 `TransportSupportsThemeAssets` (4 bytes, `00 04 00 05`) and nothing else changes.
+    /// Lever off, or either flag alone = the baseline bytes.
+    #[test]
+    fn theme_assets_lever_adds_sub_5_to_param_24_of_the_tunnel_identify() {
+        use iap2_core::config::StartSessionLever;
+        let id = VehicleIdentity::default();
+        let off = tunnel_ident_body_with(MAC, &id, &[], false);
+        let on = tunnel_ident_body_with(MAC, &id, &[], true);
+        assert_eq!(on.len(), off.len() + 4);
+        // Locate param 24 in both bodies.
+        let group = |b: &[u8]| -> (usize, Vec<u8>) {
+            let mut i = 0;
+            while i + 4 <= b.len() {
+                let l = u16::from_be_bytes([b[i], b[i + 1]]) as usize;
+                if u16::from_be_bytes([b[i + 2], b[i + 3]]) == 24 {
+                    return (i, b[i + 4..i + l].to_vec());
+                }
+                i += l;
+            }
+            panic!("no param 24");
+        };
+        let (at_off, v_off) = group(&off);
+        let (at_on, v_on) = group(&on);
+        assert_eq!(at_off, at_on);
+        assert_eq!(on[..at_on], off[..at_off], "bytes before param 24 unchanged");
+        assert_eq!(v_on[..v_off.len()], v_off[..], "existing sub-parameters unchanged");
+        assert_eq!(v_on[v_off.len()..], [0x00, 0x04, 0x00, 0x05]);
+        assert_eq!(on[at_on + 4 + v_on.len()..], off[at_off + 4 + v_off.len()..], "bytes after param 24 unchanged");
+        // The 0x1D03 retry form keeps the declaration.
+        let retry = tunnel_ident_body_with(MAC, &id, &[30], true);
+        assert_eq!(group(&retry).1, v_on);
+
+        // The pushed lever: both `wireless` and `theme_assets`, as on the Bluetooth Identify.
+        let lever = |wireless, theme_assets| StartSessionLever { wireless, theme_assets, ..Default::default() };
+        // (The process-wide lever is not written here: other tests build the default Identify.)
+        for (w, t, want) in [(false, false, &off), (true, false, &off), (false, true, &off), (true, true, &on)] {
+            let declared = lever_declares_theme_assets(&lever(w, t));
+            assert_eq!(&tunnel_ident_body_with(MAC, &id, &[], declared), want, "wireless={w} theme_assets={t}");
+        }
+        assert!(!lever_declares_theme_assets(&StartSessionLever::default()));
+        // Nothing pushed: the Identify as sent is the baseline.
+        assert_eq!(tunnel_ident_body(MAC, &id, &[]), off);
+        assert_eq!(off, message::build_ident_info("CarLink", message::TransportComponent::AirPlayTunnel { bt_mac: MAC }, false));
     }
 
     /// A pushed `iapConfig` reaches the tunnel Identify exactly as it reaches the wired one.

@@ -322,6 +322,41 @@ each is a candidate for the next stream-130-class discovery), `stale connection 
   errors here is not evidence of health). Regression-tested at
   `crates/vendor/receiver/tests/setup_stream_130.rs`; history in docs/carplay/05_METADATA_AND_CONTROLS.md §8.
 
+### Vehicle data / DataStream relay — automated tests
+
+Box side, `crates/vendor/receiver` (run by the `receiver` lines of `tools/run_tests.sh`):
+
+| Test | Covers |
+|---|---|
+| `tests/ds_relay_setup.rs` | through `AvSession`: SETUP `enabledFeatures` echo of `setup_features.if_proposed` only when proposed; type-130 admission of listed client types only; the proposed-features log line. Own binary (process-global lists, `CARPLAY_WIRELESS_METADATA`) |
+| `tests/ds_relay_stream.rs` | real sockets phone ⇄ relay ⇄ seam host: recorded device messages (`fixtures_vdp/*.bin`) reach the host byte for byte; host messages framed with the given envelope fields |
+| `src/ds_relay.rs`, `src/info_ext.rs`, `src/vehicle_config.rs`, `src/info.rs` unit tests | block parsing and whole-block refusal, seam layout and resync, `DS_ERR` codes, `/info` merge, `/info` byte-identical when nothing is pushed |
+| `tests/fixtures_vdp/info_extensions_navigation.yaml` | the `info_extensions` block the macOS app emits; parsed by `info_ext.rs` tests and compared byte for byte with `VDPInfo.infoExtensionsYAML` by the Swift tests |
+
+macOS app, `host/MacHost/tests/run_tests.sh`: `VDPTests.swift` (OPACK tag table, round trip, captured
+frames, fragments; Navigation accessory model; advertised tree and pushed configuration; responder requests,
+write echo with the phone's bytes, refusals; `VDPService` values, saved values, reset; `CH_DATASTREAM` seam codec; end to end through `SyntheticOCBMBox.swift`); `main.swift`
+(proposed SETUP features: parse, log line, tracker; setting → `VehicleConfig` → YAML and SETUP
+echo; VDP stream records from the relay).
+
+### Route guidance, iAP2 feeds, AA session, box robustness — automated tests
+
+Unit tests below. Device results (wireless CarPlay, C2Air) are in each feature's owning doc; Android Auto
+features and wired-only paths are not tested on device. Rust, by the named `tools/run_tests.sh` line:
+
+| Line | Tests | Covers |
+|---|---|---|
+| `iap2-core` | `metadata.rs` `route_guidance_current_list_distinguishes_empty_from_absent`, `now_playing_subscribe_selects_set_elapsed_only_with_now_playing_set`, `now_playing_forwards_set_elapsed_available`; `message.rs` `default_usb_and_tunnel_identify_match_the_pre_phase4_golden`, `add_now_playing_set_and_power_source_change_only_param6`, `param30_limits_from_pushed_config`; `config.rs` `route_guidance_display_limits_resolve_to_param30_subs`; `features.rs` `send_only_rows_now_playing_set_and_power_source`; `iap_tx.rs` `identified_record_lists_the_declared_ids`; `link.rs` `ack_watch_*`, `note_acks_walks_coalesced_packets_without_touching_peer_seq` | `metadata.rs` route guidance / now playing; `message.rs` Identify (byte-identical to the pinned golden Identify with nothing pushed); `config.rs`; `features.rs`; `iap_tx.rs`; `link.rs` `AckWatch` |
+| `receiver`, `receiver (mic-uplink)` | `session.rs` `short_opcode0_bodies_are_skipped_without_a_counter_advance`, `key_reissue_is_seen_once_per_bump_by_each_thread`; `server.rs` `flush_is_forwarded_and_answered_unchanged_and_feedback_is_delegate_owned`; `playout.rs` (6 tests: FLUSH forward, default empty reply, host report vs box rx, `INPUT_PLAYOUT` decode, NTP64); `uplink.rs` `counter_memory_resumes_only_the_same_key`, `rearm_with_the_same_key_never_reuses_a_nonce` (`mic-uplink` line only) | short screen bodies; A/V key re-issue; FLUSH → `flushAudio`; `/feedback`; uplink nonce continuity |
+| `wireless` | `main.rs` `listener_gate_waits_bounded_and_reports_each_case`, `ch4_connect_during_a_live_pump_session_is_hold_only`; `reconnect.rs` `the_endpoint_listener_is_detected_by_its_listen_row_only` | `:5288` listener wait; hold-only on a live pump session |
+| `aa-wireless` | `lib.rs` `version_request_lever_is_off_unless_well_formed`; `proto.rs` `version_request_default_is_empty_and_opt_in_encodes_fields_1_2_4`, `channel_numbers_map_to_centre_frequencies`; `wpp.rs` `opening_version_request_is_empty_unless_fields_are_configured` | `AAW_VERSION_REQUEST` default field-less |
+
+macOS app, `host/MacHost/tests/run_tests.sh`: `GuidanceTests.swift` (`JSONLine`; bench
+gestures; `RouteGuidanceModel.swift`; artwork ids; `VehicleProfile.swift` `in:` refusal; Phones model);
+`Phase4FeedTests.swift` (`Vehicle/AccessoryFeeds.swift`, 0xA101 / 0xAE03 / 0x5003 encoders);
+`AASessionFeatureTests.swift` (`AAMultiTouch`, `AACodecConfigTracker`, `AALinkWatchdog`, cluster sink; cluster off =
+byte-identical service discovery); `Phase3Tests.swift` additions (`INPUT_PLAYOUT` encoding, `RTPFlushGate`).
+
 ### Session ordering
 
 Do not disable Bluetooth: the WiFi handoff is delivered over the BT iAP2 link, so there is no session

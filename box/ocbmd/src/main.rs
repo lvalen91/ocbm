@@ -70,6 +70,17 @@ fn iap_tx_refusal_frame(id: u16, why: &str) -> Vec<u8> {
     v
 }
 
+/// carplayd's DataStream relay seam (`receiver::ds_relay::SEAM_ADDR`; ocbmd does not link that
+/// crate). ocbmd is a DUMB BYTE PIPE for CH_DATASTREAM, exactly as for CH_RTSP: box→host it chunks
+/// whatever carplayd writes into ≤64 KiB OCBM frames; host→box it writes CH_DATASTREAM payloads
+/// back verbatim. All message framing (`[u32 BE "DSTR"][u32 BE len][msg]`, DS_* ops) is endpoint
+/// to endpoint — carplayd ↔ host app. The `cfg(test)` port keeps a `cargo test` run on the box
+/// away from the live seam.
+#[cfg(not(test))]
+const DS_INGEST_ADDR: &str = "127.0.0.1:9118";
+#[cfg(test)]
+const DS_INGEST_ADDR: &str = "127.0.0.1:19118";
+
 /// What a pollfd slot represents, so the poll loop can dispatch after `poll()`.
 #[derive(Clone, Copy)]
 enum Kind {
@@ -79,6 +90,7 @@ enum Kind {
     Eth,
     Mic,             // the mic-uplink seam to carplayd (readable: `uplink on/off` back-channel)
     Rtsp,            // the SETUP-relay seam to carplayd (readable: box→host RS_OPEN/RS_REQ/RS_CLOSE bytes)
+    Ds,              // the DataStream relay seam to carplayd (readable: box→host DS_* bytes)
     AvListen(usize), // a local A/V seam listener (index into av_listeners)
     AvConn(usize),   // an accepted A/V seam connection (index into av_conns)
 }
@@ -628,6 +640,9 @@ struct Daemon {
     iap_tx_sock: Option<(TcpStream, &'static str)>,
     iap_tx_fwd: u64,     // CH_IAP_TX messages relayed
     iap_tx_dropped: u64, // CH_IAP_TX messages dropped by ocbmd (malformed / no CarPlay owner / seam down)
+    /// Bidirectional connection to carplayd's DataStream relay seam (CH_DATASTREAM ↔ :9118). EAGER
+    /// while a host is subscribed (see ensure_ds_seam): the phone speaks first on a relayed stream.
+    ds_sock: Option<TcpStream>,
     input_fwd: u64, // count of HID input events relayed (observability)
     input_dropped: u64, // count of HID input events dropped (bad size / no seam / failed send)
     mic_sock: Option<TcpStream>, // lazy bidirectional connection to carplayd's mic-uplink seam (CH_MIC)
@@ -1966,7 +1981,7 @@ impl Daemon {
         // CH_RTSP rides out_hi with the control plane: the SETUP relay is the timing-critical
         // pair/SETUP/RECORD phase, and its whole failure model (3 s answer timeout → local fallback)
         // assumes the transport never queues it behind bulk traffic. Small, reliable, latency-first.
-        if matches!(ch, p::CH_CTRL | p::CH_MFI | p::CH_RTSP) {
+        if matches!(ch, p::CH_CTRL | p::CH_MFI | p::CH_RTSP | p::CH_DATASTREAM) {
             // Reliable priority queue. Capped so a stalled host can't OOM the box; on
             // overflow we clear it (pathological — a control frame lost beats the whole daemon OOM-killed).
             // Worst-case resident: CAP + up-to-64 KiB reclaim prefix + one 16 B header — the same bound
@@ -2440,6 +2455,7 @@ impl Daemon {
         self.mic_host_eld_generation = None;
         self.input_sock = None;
         self.iap_tx_sock = None;
+        self.ds_sock = None; // carplayd sees EOF; a new host is told the open streams on reconnect
         // Stop streaming the log and drop what was buffered for a host that is no longer there.
         // The file itself keeps being capped — log_tick runs unsubscribed for exactly that reason.
         self.log_reset();
@@ -3577,6 +3593,42 @@ impl Daemon {
         }
     }
 
+    /// Ensure the DataStream relay seam to carplayd is connected (the `ensure_rtsp_seam` clone:
+    /// best-effort, idempotent, eager while a host is subscribed). On a relayed stream the phone
+    /// sends the first message, so the box→host direction must exist before any host→box byte.
+    fn ensure_ds_seam(&mut self) {
+        if self.ds_sock.is_some() {
+            return;
+        }
+        if let Some(s) = connect_seam(DS_INGEST_ADDR, Duration::from_millis(500)) {
+            // Blocking with bounded writes, as the RTSP seam: a whole chunk is delivered or the
+            // socket is dropped; the poll loop is never held longer than the timeout.
+            let _ = s.set_nonblocking(false);
+            let _ = s.set_write_timeout(Some(Duration::from_millis(250)));
+            let _ = s.set_read_timeout(Some(Duration::from_millis(50)));
+            let _ = s.set_nodelay(true);
+            self.ds_sock = Some(s);
+            eprintln!("[ocbmd] datastream: connected to carplayd {DS_INGEST_ADDR} (DataStream relay)");
+        }
+    }
+
+    /// Relay one CH_DATASTREAM payload (host→box seam bytes) to carplayd's relay seam, verbatim.
+    /// Any write failure drops the socket; the next `ensure_ds_seam` tick reconnects and carplayd
+    /// reports its open streams again. The endpoint framing resyncs on its magic.
+    fn forward_ds(&mut self, pl: &[u8]) {
+        if pl.is_empty() {
+            return;
+        }
+        self.ensure_ds_seam();
+        let Some(s) = self.ds_sock.as_mut() else {
+            return; // carplayd not listening — nothing is relayed
+        };
+        if let Err(e) = s.write_all(pl) {
+            eprintln!("[ocbmd] datastream: relay write failed ({e}) — dropping socket");
+            self.ds_sock = None;
+        }
+    }
+
     /// Drop one CH_IAP_TX message at ocbmd and report it: always a log line; additionally an
     /// `iapTxResult` record on CH_METADATA when no metadata producer is connected (with a producer
     /// connected, ocbmd is a byte pipe for that seam and cannot place a message between its
@@ -4652,6 +4704,7 @@ impl Daemon {
                 let owner = box_common::flags::owner();
                 self.forward_iap_tx(owner, pl) // iAP2 accessory message host -> link owner -> iPhone
             }
+            p::CH_DATASTREAM => self.forward_ds(pl), // relayed DataStream bytes host -> carplayd (DS_DATA)
             p::CH_MIC => self.forward_mic(flags, pl), // mic audio host -> carplayd/btd -> iPhone
             p::CH_RTSP => self.forward_rtsp(pl), // SETUP-relay bytes host -> carplayd (RS_RESP/RS_ERR)
             p::CH_MGMT => self.handle_mgmt(pl), // box management (the app's adapter/management tab)
@@ -4892,6 +4945,7 @@ fn main() {
         iap_tx_sock: None,
         iap_tx_fwd: 0,
         iap_tx_dropped: 0,
+            ds_sock: None,
         input_fwd: 0,
         input_dropped: 0,
         mic_sock: None,
@@ -5003,6 +5057,15 @@ fn main() {
             });
             kinds.push(Kind::Rtsp);
         }
+        if let Some(s) = d.ds_sock.as_ref() {
+            // DataStream relay seam read side: box→host DS_OPEN/DS_DATA/DS_CLOSE/DS_ERR bytes.
+            fds.push(libc::pollfd {
+                fd: s.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            });
+            kinds.push(Kind::Ds);
+        }
         for (id, s) in d.conns.iter() {
             fds.push(libc::pollfd {
                 fd: s.raw_fd(),
@@ -5081,6 +5144,7 @@ fn main() {
                         }
                         Kind::Mic => d.drop_mic_seam("poll HUP/ERR"), // ensure_mic_seam reconnects on the next tick
                         Kind::Rtsp => d.rtsp_sock = None, // ensure_rtsp_seam reconnects on the next tick
+                        Kind::Ds => d.ds_sock = None, // ensure_ds_seam reconnects on the next tick
                         Kind::Conn(id) => {
                             d.conns.remove(&id);
                             d.send_ip(p::IP_CLOSE, id, &[]);
@@ -5255,6 +5319,24 @@ fn main() {
                         None => {}
                     }
                 }
+                Kind::Ds => {
+                    // box→host: chunk carplayd's DataStream-relay bytes onto CH_DATASTREAM (≤64 KiB
+                    // per OCBM frame; the endpoint framing has its own magic).
+                    let res = d.ds_sock.as_mut().map(|s| s.read(&mut avbuf));
+                    match res {
+                        Some(Ok(0)) => d.ds_sock = None, // carplayd closed (restart) → reconnect on tick
+                        Some(Ok(n)) => d.send(p::CH_DATASTREAM, p::F_SOM | p::F_EOM, &avbuf[..n]),
+                        Some(Err(ref e))
+                            if matches!(
+                                e.kind(),
+                                std::io::ErrorKind::WouldBlock
+                                    | std::io::ErrorKind::TimedOut
+                                    | std::io::ErrorKind::Interrupted
+                            ) => {}
+                        Some(Err(_)) => d.ds_sock = None,
+                        None => {}
+                    }
+                }
                 Kind::AvListen(idx) => {
                     // accept a local A/V producer (the box session) → tag it with the target channel.
                     // DEFER the av_conns mutation to after the loop (av_new) so it can't shift the indices
@@ -5326,6 +5408,8 @@ fn main() {
             // RS_OPEN fires at pair-verify. Both happen before any host→box relay byte exists, so a
             // lazy (data-triggered) connect would permanently select the plain local session.
             d.ensure_rtsp_seam();
+            // DataStream relay seam, same eager discipline (the phone speaks first).
+            d.ensure_ds_seam();
         }
         d.drain(); // non-blocking flush (hi priority first)
 
@@ -5440,6 +5524,7 @@ mod tests {
             iap_tx_sock: None,
             iap_tx_fwd: 0,
             iap_tx_dropped: 0,
+            ds_sock: None,
             input_fwd: 0,
             input_dropped: 0,
             mic_sock: None,
@@ -5987,6 +6072,44 @@ mod tests {
         assert_eq!(d.iap_tx_fwd, 3);
         assert_eq!(d.iap_tx_dropped, 0);
         assert!(metadata_sent(&mut d).is_empty());
+    }
+
+    #[test]
+    fn datastream_bytes_are_piped_verbatim_to_carplayd_and_ride_the_priority_queue() {
+        let _ports = iap_tx_port_lock();
+        let mut d = td();
+        let msg = p::ds_frame(&p::ds_data_encode(41, *b"asyn", *b"cmnd", 0, 0, &[0xE1, 0x31, 0x08, 0x01, 0x01]));
+        // Seam not listening: nothing to do, nothing reported (the endpoints own the protocol).
+        d.forward_ds(&msg);
+        assert!(d.ds_sock.is_none());
+        d.forward_ds(&[]);
+
+        // Listening: the payload is written as is — no length prefix, no parsing; chunks of one
+        // seam message arrive back to back.
+        let carplayd = std::net::TcpListener::bind(DS_INGEST_ADDR).expect("test seam");
+        let (a, b) = msg.split_at(7);
+        d.forward_ds(a);
+        let (mut s, _) = carplayd.accept().unwrap();
+        d.forward_ds(b);
+        d.forward_ds(&[0xFF, 0x00]); // not a seam message: still piped
+        let mut got = vec![0u8; msg.len() + 2];
+        s.read_exact(&mut got).unwrap();
+        assert_eq!(&got[..msg.len()], &msg[..]);
+        assert_eq!(&got[msg.len()..], &[0xFF, 0x00]);
+
+        // box→host frames go on the reliable priority queue with CTRL/MFI/RTSP.
+        d.out_hi.clear();
+        d.send(p::CH_DATASTREAM, p::F_SOM | p::F_EOM, &msg);
+        assert_eq!(d.out_hi.len(), p::HDR_LEN + msg.len());
+        d.out_hi.clear();
+
+        // A departing host drops the seam; carplayd sees EOF.
+        d.ds_sock = None;
+        let mut one = [0u8; 1];
+        assert_eq!(s.read(&mut one).unwrap(), 0);
+        assert_ne!(DS_INGEST_ADDR, IAP_TX_CARPLAYD_ADDR);
+        assert_ne!(DS_INGEST_ADDR, IAP_TX_IAP2D_ADDR);
+        assert_ne!(DS_INGEST_ADDR, RTSP_INGEST_ADDR);
     }
 
     /// ocbmd-side drops: nothing is relayed; each is reported as an `iapTxResult` record on

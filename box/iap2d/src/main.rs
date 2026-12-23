@@ -14,7 +14,7 @@
 
 use carplay_iap2_core::{
     link::{self, Link},
-    message, metadata, spec,
+    message, metadata, session, spec,
     state::{self, Action, State},
 };
 use std::fs::{File, OpenOptions};
@@ -262,6 +262,126 @@ fn vehicle_identity_from(
     })
 }
 
+/// The `CarPlayAvailability` (0x4300) -> `CarPlayStartSession` (0x4301) sequence of this link,
+/// snapshotted ONCE per process from the app-pushed `carplay_start_session` lever and
+/// `theme_asset` (first load wins, as for [`vehicle_identity`]): the Identify, its retry and the
+/// 0x4300 handling then agree on whether the pair is declared. Lever off = the pair is not
+/// declared and nothing is sent.
+static START_FLOW: OnceLock<std::sync::Mutex<session::StartSessionFlow>> = OnceLock::new();
+
+/// The receiver identity `carplayd` advertises on the wired arm: the same two env vars it reads,
+/// with the same fallbacks.
+fn wired_receiver_identity() -> session::ReceiverIdentity {
+    session::ReceiverIdentity {
+        device_identifier: std::env::var("CARPLAY_DEVICE_ID")
+            .unwrap_or_else(|_| session::WIRED_DEVICE_ID_FALLBACK.into()),
+        pairing_id: std::env::var("CARPLAY_PI").unwrap_or_else(|_| session::WIRED_PI_FALLBACK.into()),
+    }
+}
+
+fn start_flow_from(
+    cfg: &carplay_iap2_core::config::Iap2Config,
+) -> &'static std::sync::Mutex<session::StartSessionFlow> {
+    START_FLOW.get_or_init(|| {
+        let lever = cfg.start_session_lever();
+        let theme = cfg.theme_asset();
+        if lever.wired {
+            log(&format!(
+                "carplay_start_session.wired on: Identify declares 0x4301 / 0x4300; 0x4300 is answered \
+                 (source_version={:?} sdk_version={:?} mutual_auth={} theme_assets={} theme_asset={:?})",
+                lever.source_version,
+                lever.sdk_version,
+                lever.mutual_auth,
+                lever.theme_assets,
+                theme.as_ref().map(|a| format!("{}:{}", a.identifier, a.version)),
+            ));
+        }
+        std::sync::Mutex::new(session::StartSessionFlow::new(
+            session::StartArm::Wired,
+            lever,
+            theme,
+            wired_receiver_identity(),
+        ))
+    })
+}
+
+/// Whether the armed lever declares the pair. False before the first Identify armed it.
+fn start_session_declared() -> bool {
+    START_FLOW
+        .get()
+        .map(|f| f.lock().unwrap_or_else(|e| e.into_inner()).enabled())
+        .unwrap_or(false)
+}
+
+/// The wired Identify body as sent: with `carplay_start_session.theme_assets` (and the wired
+/// lever) pushed, param 16 also carries sub 5 `TransportSupportsThemeAssets`.
+fn wired_identify(body: Vec<u8>) -> Vec<u8> {
+    let theme_assets = START_FLOW
+        .get()
+        .map(|f| f.lock().unwrap_or_else(|e| e.into_inner()).declares_theme_assets())
+        .unwrap_or(false);
+    if theme_assets {
+        message::declare_transport_theme_assets(&body)
+    } else {
+        body
+    }
+}
+
+/// The box interface that faces the phone on the wired arm: the NCM gadget interface `carplayd`'s
+/// discovery uses (`RX_IFACE`, default `ncm0`). `carplayd` listens on `[::]:5000`, so its
+/// link-local address is the one the phone can reach the AirPlay control port on.
+fn wired_bearer() -> Result<session::Bearer, String> {
+    let iface = std::env::var("RX_IFACE").unwrap_or_else(|_| "ncm0".to_string());
+    session::link_local(&iface)
+        .map(|ip| session::Bearer::Wired { ip })
+        .ok_or_else(|| format!("no address (no link-local address on {iface:?})"))
+}
+
+/// Carry out one step of the flow: log + host record, and for `Send` the 0x4301 itself first.
+fn run_flow_step<W: Write>(
+    step: session::FlowStep,
+    flow: &session::StartSessionFlow,
+    link: &mut Link,
+    iap: &mut W,
+) {
+    let (line, record) = match step {
+        session::FlowStep::Report { line, record } => (line, record),
+        session::FlowStep::Send { body, line, record } => {
+            if tx(iap, &link.build_msg(1, spec::MSG_CAR_PLAY_START_SESSION, &body)) {
+                (line, record)
+            } else {
+                match flow.not_sent("link write failed") {
+                    session::FlowStep::Report { line, record } => (line, record),
+                    session::FlowStep::Send { .. } => return,
+                }
+            }
+        }
+    };
+    log(&line);
+    metadata::emit_json(&record);
+}
+
+/// A received 0x4300: report its fields; with the lever on, owe the phone a 0x4301.
+fn on_car_play_availability<W: Write>(payload: &[u8], link: &mut Link, iap: &mut W) {
+    let flow = start_flow_from(&carplay_iap2_core::config::Iap2Config::load());
+    let mut flow = flow.lock().unwrap_or_else(|e| e.into_inner());
+    for step in flow.on_availability(session::message_body(payload), Instant::now()) {
+        run_flow_step(step, &flow, link, iap);
+    }
+}
+
+/// Main-loop tick: send the owed 0x4301 once the NCM interface has its link-local address, or
+/// report why it is not sent when the wait ends.
+fn poll_start_session<W: Write>(link: &mut Link, iap: &mut W) {
+    let Some(flow) = START_FLOW.get() else {
+        return;
+    };
+    let mut flow = flow.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(step) = flow.poll(Instant::now(), &mut wired_bearer) {
+        run_flow_step(step, &flow, link, iap);
+    }
+}
+
 /// `@<unix_ms> ` write-time stamp (docs/ocbm/00_PROTOCOL.md CH_LOG): the box.log tailer
 /// parses this prefix and uses it instead of the millisecond it happened to READ the line at, so
 /// a burst of lines written in the same tick doesn't collapse onto one timestamp.
@@ -488,12 +608,14 @@ fn execute(action: Action, link: &mut Link, iap: &mut File) -> ExecResult {
             // cp_iface:1 = the NCM data interface (#1) that carries CarPlay A/V (not this iAP2 iface #0).
             // Per-device name (e.g. "CarLink-b0df") so multiple boxes are distinct on the wired iAP2
             // identify too — same suffix as the Wi-Fi SSID + the wireless BT name (message::accessory_name).
-            let ib = message::build_ident_info_with(
+            // declare_wired: only with the app-pushed `carplay_start_session.wired` lever.
+            let declare_wired = start_flow_from(&cfg).lock().unwrap_or_else(|e| e.into_inner()).enabled();
+            let ib = wired_identify(message::build_ident_info_with(
                 &message::accessory_name("CarLink"),
                 message::TransportComponent::Usb { cp_iface: 1 },
-                false, // declare_wired=false: CarPlay A/V rides AirPlay-over-NCM, not wired iAP2
+                declare_wired,
                 vehicle_identity_from(&cfg),
-            );
+            ));
             arm_tx_gate(&ib);
             if !tx(
                 iap,
@@ -511,13 +633,13 @@ fn execute(action: Action, link: &mut Link, iap: &mut File) -> ExecResult {
             // Same snapshot as the original Identify — see `vehicle_identity()`. Calling
             // `build_ident_info_excluding` (the identity-less form) here would silently substitute the
             // baseline and change param 20 mid-recovery.
-            let ib = message::build_ident_info_excluding_with(
+            let ib = wired_identify(message::build_ident_info_excluding_with(
                 &message::accessory_name("CarLink"),
                 message::TransportComponent::Usb { cp_iface: 1 },
-                false,
+                start_session_declared(), // the same snapshot as the original Identify
                 &excluded,
                 vehicle_identity(),
-            );
+            ));
             arm_tx_gate(&ib);
             if !tx(
                 iap,
@@ -533,6 +655,16 @@ fn execute(action: Action, link: &mut Link, iap: &mut File) -> ExecResult {
         }
         Action::Note(m) => {
             log(m);
+            if m == "IdentifyAccept" {
+                // Plan L09: tell the host which ids CH_IAP_TX may carry on this link.
+                let declared = TX_GATE
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .map(|g| g.declared().to_vec())
+                    .unwrap_or_default();
+                metadata::emit_json(&carplay_iap2_core::iap_tx::identified_json("usb", &declared));
+            }
             ExecResult::Commit
         }
         Action::Ignore => ExecResult::Commit,
@@ -616,6 +748,9 @@ fn process(
         }
     }
     metadata::dispatch(msg_id, body);
+    if msg_id == spec::MSG_CAR_PLAY_AVAILABILITY {
+        on_car_play_availability(&rx.payload, link, iap);
+    }
     // opt #5: NowPlaying (0x5001) / RouteGuidance (0x5201) / Maneuver (0x5202) are display-only —
     // metadata::dispatch above already parsed the TLV and forwarded it to the :9004 seam (the app shows
     // it). state::on_message would RE-parse the SAME bytes into typed structs solely to debug-log them
@@ -723,7 +858,23 @@ fn main() {
     // where the app SUBSCRIBEd during our link/auth seconds; `arm_pushed_policy` is
     // first-arm-wins, so the two attempts can never disagree — and params 6/7 and the subscribes
     // that follow are generated from the ONE snapshot armed here.
-    carplay_iap2_core::config::Iap2Config::load().arm_metadata_policy();
+    let pushed = carplay_iap2_core::config::Iap2Config::load();
+    pushed.arm_metadata_policy();
+    // A pushed `theme_asset` reaches the wire only in a 0x4301 (params 6 / 7), which is sent only
+    // with the pushed `carplay_start_session.wired` lever.
+    if let Some(a) = pushed.theme_asset() {
+        log(&format!(
+            "theme asset pushed: identifier={:?} version={} sdk_version={:?} ({})",
+            a.identifier,
+            a.version,
+            a.sdk_version,
+            if pushed.start_session_lever().wired {
+                "sent in 0x4301"
+            } else {
+                "not sent: carplay_start_session.wired is off"
+            }
+        ));
+    }
 
     let mut iap = match OpenOptions::new()
         .read(true)
@@ -776,6 +927,8 @@ fn main() {
     }
 
     let mut link = Link::new();
+    // P-15: observe the iPhone's acks against our data packets (no wire change; see link.rs).
+    link.watch = link::AckWatch::from_syn_params(&link::SYN_PARAMS);
     if !tx(&mut iap, &link::DETECT) {
         log("detect write failed");
         std::process::exit(1);
@@ -811,9 +964,20 @@ fn main() {
         for pl in iap_tx_seam.poll() {
             handle_iap_tx(&pl, identified, &mut link, &mut iap);
         }
+        poll_start_session(&mut link, &mut iap);
         if !identified && start.elapsed() >= Duration::from_secs(120) {
             log("handshake budget expired before Identify");
             break;
+        }
+        match link.liveness() {
+            link::Liveness::Ok => {}
+            link::Liveness::Stalled(ms) => {
+                log(&format!("iAP2 link: no ack progress from the iPhone for {ms} ms (packets outstanding)"));
+            }
+            link::Liveness::Dead => {
+                log("iAP2 link: iPhone stopped acknowledging for the whole declared retransmit budget — ending session");
+                break;
+            }
         }
         // Metadata subscriptions (docs/carplay/05_METADATA_AND_CONTROLS.md): once Identified, ask iOS for the feeds behind the host's
         // Metadata window. iOS sends NOTHING un-subscribed, and an empty field list is silently
@@ -829,7 +993,8 @@ fn main() {
             // `CARPLAY_METADATA_SKIP=power,app_discovery` drops named features.
             let features = carplay_iap2_core::features::active(
                 carplay_iap2_core::features::Policy::active().subscribe,
-                metadata::start_now_playing,
+                // `metadata.add: [now_playing_set]` adds 0x5001 group-1 selector 13 (L08).
+                metadata::now_playing_body_for(&carplay_iap2_core::features::ambient_add()),
                 metadata::start_route_guidance,
             );
             log(&format!(
@@ -875,6 +1040,7 @@ fn main() {
             }
             Ok(n) => {
                 read_errs = 0;
+                link.note_acks(&buf[..n]); // P-15: every packet's ack, before the first-packet-only parse
                 // COALESCED READS: the char device hands us several link packets per read.
                 //
                 // During auth/identify we deliberately process only the FIRST packet — that is the
@@ -1035,5 +1201,113 @@ mod iap_tx_tests {
         sleep(Duration::from_millis(50));
         assert!(seam.poll().is_empty());
         assert!(seam.conn.is_none());
+    }
+}
+
+#[cfg(test)]
+mod start_session_tests {
+    use super::*;
+    use carplay_iap2_core::config::Iap2Config;
+
+    fn flow(yaml: &str) -> session::StartSessionFlow {
+        let c = Iap2Config::from_slice(yaml.as_bytes());
+        session::StartSessionFlow::new(
+            session::StartArm::Wired,
+            c.start_session_lever(),
+            c.theme_asset(),
+            session::ReceiverIdentity {
+                device_identifier: session::WIRED_DEVICE_ID_FALLBACK.into(),
+                pairing_id: session::WIRED_PI_FALLBACK.into(),
+            },
+        )
+    }
+
+    /// 0x4300 body: wired{available=1}.
+    const AVAILABLE: [u8; 9] = [0x00, 0x09, 0x00, 0x00, 0x00, 0x05, 0x00, 0x00, 0x01];
+
+    #[test]
+    fn lever_off_declares_nothing_and_writes_nothing() {
+        let mut f = flow("name: CarLink\n");
+        assert!(!f.enabled());
+        let (mut link, mut wire) = (Link::new(), Vec::<u8>::new());
+        let now = Instant::now();
+        for step in f.on_availability(&AVAILABLE, now) {
+            assert!(matches!(step, session::FlowStep::Report { .. }));
+            run_flow_step(step, &f, &mut link, &mut wire);
+        }
+        assert!(f.poll(now + Duration::from_secs(10), &mut || Ok(session::Bearer::Wired { ip: "fe80::1".into() })).is_none());
+        assert!(wire.is_empty());
+        // The Identify built from this lever is the body sent before the lever existed.
+        let usb = message::TransportComponent::Usb { cp_iface: 1 };
+        assert_eq!(
+            message::build_ident_info("CarLink", usb, f.enabled()),
+            message::build_ident_info("CarLink", usb, false)
+        );
+    }
+
+    #[test]
+    fn no_address_means_no_0x4301_on_the_link() {
+        let mut f = flow("carplay_start_session:\n  wired: true\n");
+        assert!(f.enabled());
+        let (mut link, mut wire) = (Link::new(), Vec::<u8>::new());
+        let t0 = Instant::now();
+        for step in f.on_availability(&AVAILABLE, t0) {
+            run_flow_step(step, &f, &mut link, &mut wire);
+        }
+        let mut none = || -> Result<session::Bearer, String> { Err("no address (no link-local address on \"ncm0\")".into()) };
+        let mut reported = None;
+        for ms in (0..=5000u64).step_by(100) {
+            if let Some(step) = f.poll(t0 + Duration::from_millis(ms), &mut none) {
+                reported = Some((ms, step.clone()));
+                run_flow_step(step, &f, &mut link, &mut wire);
+            }
+        }
+        let (ms, step) = reported.expect("the wait ends");
+        assert_eq!(ms, 5000, "bounded at 5 s");
+        assert!(matches!(step, session::FlowStep::Report { ref line, .. }
+            if line == "0x4301 CarPlayStartSession not sent: no address (no link-local address on \"ncm0\")"));
+        assert!(wire.is_empty(), "nothing was written to the iAP2 link");
+    }
+
+    #[test]
+    fn address_present_sends_one_0x4301_with_the_pushed_values() {
+        let mut f = flow(
+            "carplay_start_session:\n  wired: true\n  mutual_auth: true\ntheme_asset:\n  identifier: \"44C9FA31EC\"\n  version: 985\n  sdk_version: \"19.0\"\n",
+        );
+        let (mut link, mut wire) = (Link::new(), Vec::<u8>::new());
+        let t0 = Instant::now();
+        f.on_availability(&AVAILABLE, t0);
+        let step = f
+            .poll(t0, &mut || Ok(session::Bearer::Wired { ip: "fe80::a8bb:ccff:fedd:ee02".into() }))
+            .expect("sent at once when the address exists");
+        let session::FlowStep::Send { body, .. } = step.clone() else {
+            panic!("{step:?}");
+        };
+        run_flow_step(step, &f, &mut link, &mut wire);
+        assert_eq!(link::packet_len(&wire), Some(wire.len()), "exactly one link packet");
+        // Link packet: 9-byte header, then the control message `40 40 <total> 43 01 <body>`, then
+        // the payload checksum.
+        let msg = &wire[9..wire.len() - 1];
+        assert_eq!(&msg[..2], &[0x40, 0x40]);
+        assert_eq!(link::parse_msg_id(msg), Some(spec::MSG_CAR_PLAY_START_SESSION));
+        assert_eq!(session::message_body(msg), body.as_slice());
+        // Params present: 0 wired, 2 port, 3, 4, 5, 6 sdk, 7 asset, 8 mutual auth.
+        let mut ids = Vec::new();
+        let mut i = 0;
+        while i + 4 <= body.len() {
+            ids.push(u16::from_be_bytes([body[i + 2], body[i + 3]]));
+            i += u16::from_be_bytes([body[i], body[i + 1]]) as usize;
+        }
+        assert_eq!(ids, vec![0, 2, 3, 4, 5, 6, 7, 8]);
+        assert!(f.poll(t0 + Duration::from_secs(1), &mut || Ok(session::Bearer::Wired { ip: "fe80::1".into() })).is_none());
+    }
+
+    #[test]
+    fn wired_identity_defaults_are_the_shared_fallbacks() {
+        if std::env::var_os("CARPLAY_DEVICE_ID").is_none() && std::env::var_os("CARPLAY_PI").is_none() {
+            let id = wired_receiver_identity();
+            assert_eq!(id.device_identifier, session::WIRED_DEVICE_ID_FALLBACK);
+            assert_eq!(id.pairing_id, session::WIRED_PI_FALLBACK);
+        }
     }
 }

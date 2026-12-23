@@ -96,17 +96,17 @@ enum PrimaryInput: String, Codable, Sendable, CaseIterable, Hashable {
     case touchscreen, touchpad, rotary
 }
 
-/// Powertrain. Raw values are Apple's four `EngineType` names because Google's `fueltypes`
-/// (`unknown|leaded|unleaded|biodiesel|electric|other`) is the coarser vocabulary and maps onto these
-/// losslessly in one direction (gasoline→unleaded, diesel→biodiesel is the nearest, cng→other);
-/// the reverse would invent facts. Multi-select: a hybrid is genuinely two entries.
+/// Powertrain. Raw values are Apple's four `EngineType` names. Android Auto wire values
+/// (`gal::FuelType`, DHU binary): gasoline→UNLEADED 1, diesel→DIESEL_2 4, cng→CNG 8, electric→
+/// ELECTRIC 10 (`AAEV.fuelType`). Multi-select: a hybrid is genuinely two entries.
 enum EngineType: String, Codable, Sendable, CaseIterable, Hashable {
     case gasoline, diesel, electric, cng
 }
 
 /// Charging connectors. Raw values are Apple's nine `SupportedChargingConnectors` tokens (the
-/// finer vocabulary); Google's `evconnectors` (`j1772|chademo|combo-1|combo-2|supercharger`) maps
-/// ccs1→combo-1, ccs2→combo-2, nacs*→supercharger, and has no word for mennekes/GB-T (dropped).
+/// finer vocabulary). Android Auto wire values (`gal::EvConnectorType`, DHU binary; `AAEV.connectorType`):
+/// j1772 1, mennekes 2, chademo 3, ccs1→COMBO_1 4, ccs2→COMBO_2 5, gbt_ac→GBT 9, nacs*→
+/// TESLA_SUPERCHARGER 8; gbt_dc has no value and is not declared.
 enum ChargingConnector: String, Codable, Sendable, CaseIterable, Hashable {
     case ccs1, ccs2, j1772, chademo, mennekes
     case gbtDC = "gbt_dc", gbtAC = "gbt_ac", nacsDC = "nacs_dc", nacsAC = "nacs_ac"
@@ -478,8 +478,7 @@ struct CarPlayExtensions: Codable, Sendable, Equatable {
     var metadataTier: String = "proven"
     var metadataSkip: String = ""
 
-    /// Identify param 21 `VehicleStatusComponent`. Gated by `VehicleConfigModel.vehicleStatusUnlocked`
-    /// (compile-time false until C-4 lands); carried here so a document round-trips.
+    /// Identify param 21 `VehicleStatusComponent` + `metadata.add: [vehicle_status]` (plan L11).
     var vehicleStatusEnabled: Bool = false
     var vehicleStatusCaps: [String] = []
 
@@ -487,6 +486,15 @@ struct CarPlayExtensions: Codable, Sendable, Equatable {
     /// [location]`). Default off. `gpsSentences` ⊆ `YamlEmit.locationSentenceNames`.
     var provideGPS: Bool = false
     var gpsSentences: [String] = ["gga", "rmc"]
+    /// `metadata.add: [now_playing_set]` (plan L08). Default off.
+    var seekFromApp: Bool = false
+    /// `metadata.add: [power_source]` + the app-sent 0xAE03 values (plan L09). Default off.
+    var powerSourceEnabled: Bool = false
+    var powerCurrentMa: Int = 0
+    var powerShouldCharge: Bool = false
+    /// `iapConfig.routeGuidanceDisplay` (plan F-14), keyed by the YAML key name. Default off.
+    var routeGuidanceLimitsEnabled: Bool = false
+    var routeGuidanceLimits: [String: Int] = [:]
 
     var accessoryFlags = AccessoryFlags()
 
@@ -592,6 +600,45 @@ struct CarPlayExtensions: Codable, Sendable, Equatable {
             return (out, notes)
         }
 
+        // ---- F-10: input tokens the box serves ------------------------------------------------
+        //
+        // The box arms the microphone uplink only on stream type 100 (receiver `session.rs`,
+        // `if ty == 100`), and `uplink::configure` has a PCM packetiser and an AAC-ELD encoder
+        // (box or host). An AAC-LC `in:` is handed to the ELD encoder; an `in:` on a type 101/102
+        // row is advertised and never armed. Both are refused here.
+
+        /// Stream type whose `in:` the box arms.
+        static let inputStreamType = 100
+        /// `in:` tokens with a served uplink path: none, PCM, AAC-ELD.
+        static let inputCodecs = codecs.filter { $0 == "none" || $0.hasPrefix("pcm_") || $0.hasPrefix("aac_eld_") }
+
+        /// nil when `codec` is a served `in:` value for `streamType`; otherwise the reason.
+        static func inputRefusal(streamType: Int, codec: String) -> String? {
+            if codec == "none" { return nil }
+            if codec.hasPrefix("opus_") { return "Opus not supported; PCM/AAC only" }
+            if !inputCodecs.contains(codec) { return "no uplink encoder for this codec; PCM or AAC-ELD only" }
+            if streamType != inputStreamType { return "microphone input is armed on stream type 100 only" }
+            return nil
+        }
+
+        /// `refusingOpus` plus the input rules above: an unserved `in:` becomes `none`, with one
+        /// note per change. Applied to imported and persisted rows before `validated()`.
+        static func refusingUnserved(_ rows: [AudioFormat]) -> (rows: [AudioFormat], notes: [String]) {
+            let opus = refusingOpus(rows)
+            var notes = opus.notes
+            let out = opus.rows.map { row -> AudioFormat in
+                // An unknown spelling is `validated()`'s case (it becomes none there).
+                guard codecs.contains(row.input),
+                      let why = inputRefusal(streamType: row.streamType, codec: row.input) else { return row }
+                var r = row
+                let label = "Audio row type \(r.streamType) \(r.audioType.isEmpty ? "(no audioType)" : r.audioType)"
+                notes.append("\(label): input \(r.input) refused (\(why)) — input set to none.")
+                r.input = "none"
+                return r
+            }
+            return (out, notes)
+        }
+
         /// The three device-proven entries `VehicleConfigModel.defaultCustomFormats` seeds.
         static let defaultCustomFormats: [AudioFormat] = [
             AudioFormat(streamType: 102, audioType: "media", input: "none", output: "aac_lc_48k_stereo"),
@@ -610,6 +657,44 @@ enum AAMarginAnchor: String, Codable, Sendable, CaseIterable, Equatable {
     case top
     /// Measure the first decodable IDR and use `top` on an axis only when detected.
     case auto
+}
+
+/// Per-edge distances in Android Auto VISIBLE video pixels (`codec − margins`, the space touch is
+/// sent in). Order top, left, bottom, right — the `set aainsets t,l,b,r` spelling. Wire order is
+/// different (`Insets` top 1 / bottom 2 / left 3 / right 4, `AAWire.insetsMessage`).
+struct AAEdgeInsets: Codable, Sendable, Equatable {
+    var top: Int = 0
+    var left: Int = 0
+    var bottom: Int = 0
+    var right: Int = 0
+
+    static let zero = AAEdgeInsets()
+    var isZero: Bool { top == 0 && left == 0 && bottom == 0 && right == 0 }
+    /// `t,l,b,r`.
+    var description: String { "\(top),\(left),\(bottom),\(right)" }
+
+    /// Strict `t,l,b,r`: four non-negative decimal integers, no sign, no whitespace.
+    static func parse(_ spec: String) -> AAEdgeInsets? {
+        let parts = spec.split(separator: ",", omittingEmptySubsequences: false)
+        guard parts.count == 4 else { return nil }
+        var v: [Int] = []
+        for s in parts {
+            guard !s.isEmpty, s.allSatisfy({ $0.isASCII && $0.isNumber }), let n = Int(s) else { return nil }
+            v.append(n)
+        }
+        return AAEdgeInsets(top: v[0], left: v[1], bottom: v[2], right: v[3])
+    }
+}
+
+/// Profile option `androidAuto.contentInsetsSource`: where `UiConfig.content_insets` comes from.
+enum AAContentInsetsSource: String, Codable, Sendable, CaseIterable, Equatable {
+    /// No `VideoConfiguration.ui_config` content insets (service discovery as before the option).
+    case off
+    /// The main display's `display.insets` (the CarPlay safe area), each edge scaled from panel
+    /// pixels to visible video pixels and rounded up — host/CarlinkAndroid AaCapability.kt:126-142.
+    case panel
+    /// `androidAuto.contentInsets`, authored directly in visible video pixels.
+    case custom
 }
 
 /// Settings ONLY Android Auto can express. Small on purpose: most of what the 15 `AA_*` environment
@@ -633,6 +718,28 @@ struct AndroidAutoExtensions: Codable, Sendable, Equatable {
     /// source (Window > Vehicle Data). Off by default (decision D16); a fixed-point or file-replay
     /// source is app-authored and is flagged SIMULATED in the UI, the log and `get aa`.
     var provideLocation: Bool = false
+    /// Declare the Android Auto FUEL (6) and VEHICLE_ENERGY_MODEL (23) sensors with the powertrain's
+    /// fuel and EV connector types, and send the EV values of Window > Vehicle Data (the values the
+    /// CarPlay 0xA101 feed sends). Off by default; needs an electric engine in `powertrain`.
+    var shareEVData: Bool = false
+    /// `UiConfig.content_insets` (VideoConfiguration field 11 > field 2). Default `off`: nothing is
+    /// added to service discovery. Sent only when the resolved insets are non-zero and pass
+    /// `AAInsetsRule.verdict`.
+    var contentInsetsSource: AAContentInsetsSource = .off
+    /// The `custom` source's values, visible video pixels.
+    var contentInsets = AAEdgeInsets.zero
+    /// `UiConfig.stable_content_insets` (field 3; number read from the gearhead 17.5 decompile, phone
+    /// effect unverified; host/CarlinkAndroid does not send it); default off.
+    var stableContentInsetsEnabled: Bool = false
+    var stableContentInsets = AAEdgeInsets.zero
+    /// Plan A04: declare a second video sink with `display_type = CLUSTER` sized from `altDisplay`
+    /// (which must be enabled) and render it in the Nav / Alt Video window. Default off: service
+    /// discovery is then byte-identical to the build without the option.
+    var clusterDisplay: Bool = false
+    // No switch for `UiConfig.margins` (field 1): whenever a UiConfig is sent on a tier with
+    // margins it carries them (`AAInsetsRule.plan`). Device result 2026-12-08 (Pixel 10, gearhead
+    // 18.3, 2560x1440 with height_margin 416): a UiConfig holding content insets only made the
+    // phone lay the UI out in the whole codec frame, and the centred crop cut its top and bottom.
 }
 
 // MARK: - The vehicle profile

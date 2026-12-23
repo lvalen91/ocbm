@@ -151,11 +151,13 @@ enum AAEndCause: String, Equatable, Sendable {
     case appQuit, boxModeChange, boxReboot, androidAutoDisabled, userAction, superseded
     // Ends that are not a local decision.
     case remoteByebye, decryptFailure, transportClosed, handshakeFailure
+    /// P-03: the link watchdog declared the inbound stream dead (`AALinkWatchdog`).
+    case linkLost
 
     var isLocalIntent: Bool {
         switch self {
         case .appQuit, .boxModeChange, .boxReboot, .androidAutoDisabled, .userAction, .superseded: return true
-        case .remoteByebye, .decryptFailure, .transportClosed, .handshakeFailure: return false
+        case .remoteByebye, .decryptFailure, .transportClosed, .handshakeFailure, .linkLost: return false
         }
     }
 }
@@ -255,6 +257,8 @@ enum AAInputEvent: Equatable {
     case key(code: UInt32, down: Bool, timestamp: UInt64)
     /// `timestamp`: microseconds since the epoch.
     case scroll(delta: Int32, timestamp: UInt64)
+    /// Multi-pointer touch frame (`AAMultiTouch`). `timestamp`: nanoseconds since session start.
+    case touchFrame(AATouchFrame, timestamp: UInt64)
 
     static func touchTimestamp(sessionStart: Date, now: Date) -> UInt64 {
         UInt64(max(0, now.timeIntervalSince(sessionStart)) * 1_000_000_000)
@@ -263,12 +267,13 @@ enum AAInputEvent: Equatable {
 
     var timestamp: UInt64 {
         switch self {
-        case .touch(_, _, _, let t), .key(_, _, let t), .scroll(_, let t): return t
+        case .touch(_, _, _, let t), .key(_, _, let t), .scroll(_, let t), .touchFrame(_, let t): return t
         }
     }
 
     var isTouchDown: Bool {
         if case .touch(_, _, let action, _) = self { return action == AAWire.inputActionDown }
+        if case .touchFrame(let f, _) = self { return f.action == AAWire.inputActionDown }
         return false
     }
 
@@ -281,6 +286,8 @@ enum AAInputEvent: Equatable {
             return AAWire.inputReportKey(timestamp: ts, keycode: code, down: down)
         case .scroll(let delta, let ts):
             return AAWire.inputReportScroll(timestamp: ts, delta: delta)
+        case .touchFrame(let f, let ts):
+            return AAWire.inputReportTouch(timestamp: ts, pointers: f.pointers, actionIndex: f.actionIndex, action: f.action)
         }
     }
 }
@@ -331,6 +338,9 @@ struct AAPingSchedule: Equatable {
     }
 
     var unanswered: Int { outstanding.count }
+
+    /// Outstanding pings sent at or after `t` (P-03: pings sent since the last inbound byte).
+    func unanswered(sentSince t: TimeInterval) -> Int { outstanding.values.filter { $0 >= t }.count }
 }
 
 // MARK: - P-02 seed keyframe
@@ -500,5 +510,378 @@ enum AACropMath {
         let x = placement.leftAnchored ? 0 : (boundsW - w) / 2
         let y = placement.topAnchored ? boundsH - h : (boundsH - h) / 2
         return (x, y, w, h)
+    }
+}
+
+// MARK: - Content insets / UiConfig (plan A01, A02, A03)
+
+// Wire facts and their sources:
+//   VideoConfiguration.ui_config = 11, UiConfig.margins = 1, UiConfig.content_insets = 2,
+//   Insets top 1 / bottom 2 / left 3 / right 4, every edge written (zero included):
+//     host/CarlinkAndroid/app/src/main/kotlin/com/carlink/aa/AaWire.kt:304-325,
+//     byte vector host/CarlinkAndroid/app/src/test/kotlin/com/carlink/aa/AaWireTest.kt:35-63,
+//     docs/androidauto/01_SESSION_AND_AV.md "Safe area and view-area switching".
+//   UiConfig.stable_content_insets = 3: NOT in host/CarlinkAndroid. Field number from the gearhead
+//     17.5 decompile: UiConfig `xop` message info (xop.java:33) lists fields 1, 2, 3 as `xjx` Insets
+//     messages (d, e, f); `ivf` turns xop.f into DisplayParams.stableInsets and xop.e into
+//     DisplayParams.contentInsets (ivf.java:263-279, 351-352; iuw.java toString labels n/o), and
+//     the dump prints "stablecontentinsets = " from that member (ima.java:139516). Phone-side effect
+//     not observed on a device. Off by default.
+//   Panel -> visible scaling, rounded up per edge: AaCapability.kt:126-142.
+//   UiConfig present only for non-zero content insets; margins written whenever the tier has
+//     margins, split evenly: AaWire.kt:305, 317-323. Never omitted on a margin tier (device result
+//     2026-12-08: UiConfig with field 2 only -> phone used the full codec frame).
+// `AAEdgeInsets` / `AAContentInsetsSource` are declared in App/Settings/VehicleProfile.swift.
+
+/// What the profile asks for, before the visible size is known.
+enum AAInsetsRequest: Equatable, Sendable {
+    case off
+    /// Main-display safe-area insets in panel pixels, with the panel they are relative to.
+    case panel(left: Int, top: Int, right: Int, bottom: Int, panelW: Int, panelH: Int)
+    /// Visible video pixels, as authored.
+    case custom(AAEdgeInsets)
+
+    var label: String {
+        switch self {
+        case .off: return "off"
+        case .panel: return "panel"
+        case .custom: return "custom"
+        }
+    }
+}
+
+/// `VideoConfiguration.ui_config` as sent. A nil member is not written.
+struct AAUiConfig: Equatable, Sendable {
+    var margins: AAEdgeInsets?
+    var contentInsets: AAEdgeInsets?
+    var stableContentInsets: AAEdgeInsets?
+}
+
+enum AAInsetsRule {
+    /// One edge from panel pixels to visible pixels, rounded up (AaCapability.kt:131-135).
+    static func scaledEdge(_ edge: Int, visible: Int, panel: Int) -> Int {
+        guard edge > 0, visible > 0, panel > 0 else { return 0 }
+        let (p, o) = edge.multipliedReportingOverflow(by: visible)
+        if o { return visible }
+        return (p + panel - 1) / panel
+    }
+
+    /// Panel-relative safe-area insets as visible-pixel content insets (AaCapability.kt:136-141).
+    static func fromPanel(left: Int, top: Int, right: Int, bottom: Int, panelW: Int, panelH: Int,
+                          visibleW: Int, visibleH: Int) -> AAEdgeInsets {
+        AAEdgeInsets(top: scaledEdge(top, visible: visibleH, panel: panelH),
+                     left: scaledEdge(left, visible: visibleW, panel: panelW),
+                     bottom: scaledEdge(bottom, visible: visibleH, panel: panelH),
+                     right: scaledEdge(right, visible: visibleW, panel: panelW))
+    }
+
+    /// `nil` = legal in a `visibleW` x `visibleH` space. Otherwise the first rule violated:
+    ///   1. no negative edge;
+    ///   2. `PanelInsetRule`: opposite edges leave at least 16 px (the CarPlay safe-area rule).
+    /// The smallest content rectangle a phone accepts is not recorded in the repo.
+    static func verdict(_ e: AAEdgeInsets, visibleW: Int, visibleH: Int) -> String? {
+        let negative = [("top", e.top), ("left", e.left), ("bottom", e.bottom), ("right", e.right)].filter { $0.1 < 0 }
+        if !negative.isEmpty {
+            return "Negative inset: " + negative.map { "\($0.0) \($0.1)" }.joined(separator: ", ")
+                + " — each edge must be 0 or more."
+        }
+        if !PanelInsetRule.isValid(left: e.left, top: e.top, right: e.right, bottom: e.bottom,
+                                   width: visibleW, height: visibleH) {
+            return "Insets leave too little room in the \(visibleW) × \(visibleH) visible area — "
+                + "each axis must keep ≥\(PanelInsetRule.minSafeSide) px."
+        }
+        return nil
+    }
+
+    /// The content rectangle (x, y, w, h) the insets leave inside the visible area.
+    static func contentRect(_ e: AAEdgeInsets, visibleW: Int, visibleH: Int) -> (x: Int, y: Int, w: Int, h: Int) {
+        (e.left, e.top, visibleW - e.left - e.right, visibleH - e.top - e.bottom)
+    }
+
+    /// `UiConfig.margins` for a tier with `marginW` x `marginH` total margin. `center` / `auto`:
+    /// the even split of AaWire.kt:320-322. `top`: the whole margin on the bottom / right edge, the
+    /// placement the app's `top` crop anchor assumes — no CarlinkAndroid precedent, unverified.
+    static func uiMargins(marginW: Int, marginH: Int, anchor: AAMarginAnchor) -> AAEdgeInsets {
+        switch anchor {
+        case .top:
+            return AAEdgeInsets(top: 0, left: 0, bottom: marginH, right: marginW)
+        case .center, .auto:
+            return AAEdgeInsets(top: marginH / 2, left: marginW / 2,
+                                bottom: marginH - marginH / 2, right: marginW - marginW / 2)
+        }
+    }
+
+    /// One resolved edge set: what was asked for, and what goes on the wire.
+    struct Resolved: Equatable, Sendable {
+        /// Visible-pixel values after scaling; nil when the option is off.
+        var requested: AAEdgeInsets?
+        /// Non-nil exactly when the field is written.
+        var sent: AAEdgeInsets?
+        /// Why `requested` is not sent, when it is not (illegal). Zero insets are "not sent" with no verdict.
+        var verdict: String?
+    }
+
+    struct Plan: Equatable, Sendable {
+        var source: String = "off"
+        var content = Resolved()
+        var stable = Resolved()
+        var uiConfig: AAUiConfig?
+        var codecW = 0, codecH = 0, visibleW = 0, visibleH = 0
+        var notes: [String] = []
+
+        /// "AA insets: content=t,l,b,r stable=… uiMargins=… (codec WxH, visible WxH)".
+        var logLine: String {
+            func f(_ r: Resolved) -> String {
+                if let s = r.sent { return s.description }
+                if let q = r.requested, r.verdict != nil { return "off(rejected \(q.description))" }
+                return "off"
+            }
+            return "AA insets: content=\(f(content)) stable=\(f(stable)) "
+                + "uiMargins=\(uiConfig?.margins?.description ?? "off") "
+                + "(codec \(codecW)x\(codecH), visible \(visibleW)x\(visibleH))"
+        }
+    }
+
+    /// Resolve the profile's request against the negotiated geometry. `visibleW/H` is the touch
+    /// space (codec size when the tier is declared whole).
+    static func plan(content: AAInsetsRequest, stable: AAEdgeInsets?,
+                     codecW: Int, codecH: Int, visibleW: Int, visibleH: Int,
+                     anchor: AAMarginAnchor) -> Plan {
+        var p = Plan(source: content.label, codecW: codecW, codecH: codecH, visibleW: visibleW, visibleH: visibleH)
+        func resolve(_ e: AAEdgeInsets, _ what: String) -> Resolved {
+            if let v = verdict(e, visibleW: visibleW, visibleH: visibleH) {
+                p.notes.append("\(what) \(e.description) (top,left,bottom,right) not sent: \(v)")
+                return Resolved(requested: e, sent: nil, verdict: v)
+            }
+            return Resolved(requested: e, sent: e.isZero ? nil : e, verdict: nil)
+        }
+        switch content {
+        case .off: break
+        case let .panel(l, t, r, b, pw, ph):
+            p.content = resolve(fromPanel(left: l, top: t, right: r, bottom: b, panelW: pw, panelH: ph,
+                                          visibleW: visibleW, visibleH: visibleH), "content insets")
+        case let .custom(e):
+            p.content = resolve(e, "content insets")
+        }
+        if let s = stable { p.stable = resolve(s, "stable content insets") }
+        guard p.content.sent != nil || p.stable.sent != nil else { return p }
+        var ui = AAUiConfig(margins: nil, contentInsets: p.content.sent, stableContentInsets: p.stable.sent)
+        let mw = codecW - visibleW, mh = codecH - visibleH
+        // Mandatory on a margin tier: with a UiConfig present the phone takes the crop from it
+        // (AaWire.kt:317-323). Without field 1 a Pixel 10 / gearhead 18.3 ignored the legacy
+        // width_margin / height_margin and used the whole codec frame (device log 2026-12-08).
+        if mw > 0 || mh > 0 {
+            ui.margins = uiMargins(marginW: max(0, mw), marginH: max(0, mh), anchor: anchor)
+            if anchor == .top {
+                p.notes.append("UiConfig.margins follow the top/left crop anchor (\(ui.margins!.description)); "
+                               + "not verified on a phone")
+            }
+        }
+        p.uiConfig = ui
+        if let c = p.content.sent {
+            p.notes.append("declaring content insets \(c.description) (top,left,bottom,right; visible px, source \(content.label))")
+        }
+        if let s = p.stable.sent {
+            p.notes.append("declaring stable content insets \(s.description) in UiConfig field 3 (number from the "
+                           + "gearhead 17.5 decompile; phone effect unverified; not sent by the Android host)")
+        }
+        return p
+    }
+}
+
+// MARK: - Multi-touch (plan LV-156)
+
+/// One TouchEvent as sent: every active pointer, the index of the pointer the action applies to,
+/// and the action (0 DOWN, 1 UP, 2 MOVED, 5 POINTER_DOWN, 6 POINTER_UP).
+struct AATouchFrame: Equatable, Sendable {
+    var pointers: [AATouchPointer]
+    var actionIndex: UInt32
+    var action: UInt64
+}
+
+/// Turns per-finger phases (the CarPlayView two-finger path: every point of a batch carries the
+/// same phase) into Android MotionEvent order. First finger down -> DOWN with that pointer only;
+/// each further finger -> POINTER_DOWN with all active pointers and `actionIndex` at the new one;
+/// a move batch -> one MOVED with all active pointers; a finger lifting while others remain ->
+/// POINTER_UP with all active pointers, then it is removed; the last finger -> UP with that pointer
+/// only. Pointers are ordered by id. Input that does not fit the state (a move or up for a pointer
+/// that is not down, a down for one already down) is dropped.
+struct AAMultiTouch: Equatable {
+    enum Phase: Equatable, Sendable { case down, move, up }
+    struct Point: Equatable, Sendable {
+        var phase: Phase
+        var x: UInt32
+        var y: UInt32
+        var id: UInt32
+    }
+
+    private(set) var active: [AATouchPointer] = []
+
+    private mutating func upsert(_ p: AATouchPointer) {
+        if let i = active.firstIndex(where: { $0.id == p.id }) { active[i] = p } else {
+            active.append(p)
+            active.sort { $0.id < $1.id }
+        }
+    }
+
+    mutating func apply(_ points: [Point]) -> [AATouchFrame] {
+        var out: [AATouchFrame] = []
+        var moved = false
+        for pt in points {
+            let p = AATouchPointer(x: pt.x, y: pt.y, id: pt.id)
+            let isActive = active.contains { $0.id == pt.id }
+            switch pt.phase {
+            case .down:
+                guard !isActive else { continue }
+                if active.isEmpty {
+                    active = [p]
+                    out.append(AATouchFrame(pointers: [p], actionIndex: 0, action: AAWire.inputActionDown))
+                } else {
+                    upsert(p)
+                    let idx = active.firstIndex { $0.id == p.id } ?? 0
+                    out.append(AATouchFrame(pointers: active, actionIndex: UInt32(idx), action: AAWire.inputActionPointerDown))
+                }
+            case .move:
+                guard isActive else { continue }
+                upsert(p)
+                moved = true
+            case .up:
+                guard isActive else { continue }
+                upsert(p)
+                let idx = active.firstIndex { $0.id == p.id } ?? 0
+                if active.count == 1 {
+                    out.append(AATouchFrame(pointers: active, actionIndex: 0, action: AAWire.inputActionUp))
+                    active = []
+                } else {
+                    out.append(AATouchFrame(pointers: active, actionIndex: UInt32(idx), action: AAWire.inputActionPointerUp))
+                    active.remove(at: idx)
+                }
+            }
+        }
+        if moved, !active.isEmpty {
+            // One MOVED per batch carrying every active pointer.
+            out.append(AATouchFrame(pointers: active, actionIndex: 0, action: AAWire.inputActionMoved))
+        }
+        return out
+    }
+
+    /// Lift every active pointer (session end, gesture cancel): POINTER_UPs, then the final UP.
+    mutating func releaseAll() -> [AATouchFrame] {
+        apply(active.reversed().map { Point(phase: .up, x: $0.x, y: $0.y, id: $0.id) })
+    }
+}
+
+// MARK: - P-01 codec config
+
+/// What a video CODEC_CONFIG body (Annex-B) carries. A body that also holds slice NALs (an IDR in
+/// the same message) is decoded as a frame as well.
+struct AACodecConfigContent: Equatable {
+    /// H.264 [SPS, PPS] or HEVC [VPS, SPS, PPS]; nil when the body does not carry a complete set.
+    var parameterSets: [Data]?
+    /// Any VCL (slice) NAL present.
+    var hasSlices: Bool
+    /// An IDR (H.264 type 5) / IRAP (HEVC 16...21) slice present.
+    var hasKeyframe: Bool
+
+    static func classify(_ annexB: Data, hevc: Bool) -> AACodecConfigContent {
+        var sets: [Data]?
+        if hevc, let (v, sp, pp) = AVCCFastPath.hevcParameterSetsFromAnnexB(annexB) {
+            sets = [v, sp, pp]
+        } else if !hevc, let (sp, pp) = AVCCFastPath.h264ParameterSetsFromAnnexB(annexB) {
+            sets = [sp, pp]
+        }
+        var slices = false, key = false
+        annexB.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            for r in AVCCFastPath.annexBNALRanges(raw) where r.lowerBound < raw.count && !r.isEmpty {
+                let b = raw[r.lowerBound]
+                if hevc {
+                    let t = (b >> 1) & 0x3F
+                    if t <= 31 { slices = true; if t >= 16 && t <= 21 { key = true } }
+                } else {
+                    let t = b & 0x1F
+                    if t >= 1 && t <= 5 { slices = true; if t == 5 { key = true } }
+                }
+            }
+        }
+        return AACodecConfigContent(parameterSets: sets, hasSlices: slices, hasKeyframe: key)
+    }
+}
+
+/// Parameter-set history of one video channel: the first CODEC_CONFIG of an encoder lifetime, a
+/// byte-identical resend, or a mid-stream change (new SPS/PPS). Reset at MEDIA_START / MEDIA_STOP.
+struct AACodecConfigTracker: Equatable {
+    enum Change: Equatable { case first, unchanged, changed }
+    private(set) var current: [Data]?
+    private(set) var changes = 0
+
+    mutating func note(_ sets: [Data]) -> Change {
+        defer { current = sets }
+        guard let cur = current else { return .first }
+        if cur == sets { return .unchanged }
+        changes += 1
+        return .changed
+    }
+
+    mutating func reset() { current = nil }
+}
+
+// MARK: - P-03 link watchdog
+
+/// Staged liveness of the inbound AA byte stream, measured from the LAST inbound byte (any channel),
+/// not per read call. Polled from the session's sender tick (≤ 0.5 s).
+///   - `staleAfter` without a byte: stale (reported once; the host withholds the frozen frame).
+///   - `pingLostAfter` without a byte while ≥ `minUnansweredPings` head-unit pings sent in that
+///     silence are unanswered, after the phone has answered at least one ping: lost.
+///   - `hardLimit` without a byte: lost regardless of pings.
+/// Basis: head-unit pings every 2 s answered with rtt 5.7–173.7 ms (Pixel 10, gearhead 18.3,
+/// docs/androidauto/01_SESSION_AND_AV.md); the phone pings at ~1 Hz on a static screen
+/// (host/CarlinkAndroid AaLinkWatchdog.kt:56-62).
+struct AALinkWatchdog: Equatable {
+    static let defaultStaleAfter: TimeInterval = 3
+    static let defaultPingLostAfter: TimeInterval = 8
+    static let minUnansweredPings = 3
+    /// `AA_READ_STALL_S` overrides; also the transport's own read bound.
+    static let defaultHardLimit: TimeInterval =
+        ProcessInfo.processInfo.environment["AA_READ_STALL_S"].flatMap(Double.init) ?? 15
+
+    enum Event: Equatable {
+        case none
+        case stale(quietFor: TimeInterval)
+        case resumed(quietFor: TimeInterval)
+        case lost(reason: String)
+    }
+
+    var staleAfter: TimeInterval = AALinkWatchdog.defaultStaleAfter
+    var pingLostAfter: TimeInterval = AALinkWatchdog.defaultPingLostAfter
+    var hardLimit: TimeInterval = AALinkWatchdog.defaultHardLimit
+    private(set) var stale = false
+    private(set) var lost = false
+    private var maxQuiet: TimeInterval = 0
+
+    /// `rxAge`: seconds since the last inbound byte. `pingsAnswered`: answered this session.
+    /// `unansweredSinceRx`: head-unit pings sent after the last inbound byte, still unanswered.
+    mutating func poll(rxAge: TimeInterval, pingsAnswered: Int, unansweredSinceRx: Int) -> Event {
+        guard !lost else { return .none }
+        if rxAge >= hardLimit {
+            lost = true
+            return .lost(reason: "no inbound bytes for \(String(format: "%.1f", rxAge)) s (limit \(String(format: "%.0f", hardLimit)) s)")
+        }
+        if pingsAnswered > 0, rxAge >= pingLostAfter, unansweredSinceRx >= Self.minUnansweredPings {
+            lost = true
+            return .lost(reason: "\(unansweredSinceRx) head-unit pings unanswered and no inbound bytes for "
+                         + "\(String(format: "%.1f", rxAge)) s")
+        }
+        if rxAge >= staleAfter {
+            maxQuiet = max(maxQuiet, rxAge)
+            if !stale { stale = true; return .stale(quietFor: rxAge) }
+            return .none
+        }
+        if stale {
+            stale = false
+            let q = maxQuiet
+            maxQuiet = 0
+            return .resumed(quietFor: q)
+        }
+        return .none
     }
 }

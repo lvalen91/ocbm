@@ -111,6 +111,9 @@ final class OCBMClient: @unchecked Sendable {
     /// the transport read queue; the consumer (OCBMControlRelay) reassembles + authors. Nil (default) when
     /// app-driven SETUP is off, so the box's local response is what the phone sees (box-driven fallback).
     var onControlRelay: (([UInt8]) -> Void)?
+    /// CH_DATASTREAM payload bytes (relayed CarPlay DataStreams), on the read queue. The app wires it
+    /// to `DataStreamRelay.feed`. `@Sendable`: never main-actor isolated (see `DataStreamRelay.onOpen`).
+    var onDataStream: (@Sendable ([UInt8]) -> Void)?
 
     /// CH_IP stream-mux inbound (used by the Android Auto transport, which rides CH_IP to reach the
     /// box's aa-bridge). Called per IP_DATA sub-frame with (conn id, bytes); an empty payload signals
@@ -728,6 +731,22 @@ final class OCBMClient: @unchecked Sendable {
         }
     }
 
+    /// L14: one `inputPlayout` report (`PlayoutReporter.payload`) on CH_INPUT. Dropped silently when
+    /// not subscribed; a lost report is replaced by the next one a second later.
+    func sendPlayout(_ payload: [UInt8]) {
+        queue.async { [weak self] in
+            guard let self, self.subscribed, payload.first == OCBM.inputPlayout, payload.count == 13 else { return }
+            _ = self.send(channel: OCBM.chInput, payload: payload)
+        }
+    }
+
+    /// P-16: iAP2 `EndCall` (0x415C, empty body: accessoryd falls back to End/Decline) on CH_IAP_TX.
+    /// The box sends it only on a link whose Identify declared it; its verdict arrives as an
+    /// `iapTxResult` record. The default End button stays the HID Telephony Drop.
+    func sendEndCallIap(completion: (@Sendable (Bool) -> Void)? = nil) {
+        sendIap(id: OCBM.iapEndCall, body: [], completion: completion)
+    }
+
     /// Send one host-authored iAP2 accessory message on CH_IAP_TX: `[msg id u16 BE][TLV body]`
     /// (`ocbm-proto` `iap_tx_encode`; docs/carplay/05_METADATA_AND_CONTROLS.md §5.9). Dropped unless
     /// subscribed. `completion(written)` runs on the control queue: true when the bulk write
@@ -747,6 +766,26 @@ final class OCBMClient: @unchecked Sendable {
             }
             let ok = self.send(channel: OCBM.chIapTx, payload: [UInt8(id >> 8), UInt8(id & 0xFF)] + body)
             completion?(ok)
+        }
+    }
+
+    // MARK: - DataStream relay (CH_DATASTREAM)
+
+    /// Ship seam-framed DataStream relay bytes (one or more whole `[u32 "DSTR"][u32 len][msg]`
+    /// messages, `DataStreamRelay.send`) to the box over CH_DATASTREAM. ocbmd is a byte pipe, so a
+    /// run above maxPayload is split across OCBM frames here, back to back on the control queue —
+    /// nothing else is written to this channel in between. Not gated on `subscribed`: the box only
+    /// relays streams of a live session, and refuses (DS_ERR) a message for a stream it does not hold.
+    func sendDataStream(_ framed: [UInt8]) {
+        guard !framed.isEmpty else { return }
+        queue.async { [weak self] in
+            guard let self else { return }
+            var i = 0
+            while i < framed.count {
+                let end = min(i + OCBM.maxPayload, framed.count)
+                self.send(channel: OCBM.chDatastream, payload: Array(framed[i..<end]))
+                i = end
+            }
         }
     }
 
@@ -1181,6 +1220,8 @@ final class OCBMClient: @unchecked Sendable {
                 onMetadata?(frame.payload)
             case OCBM.chRtsp:
                 onControlRelay?(frame.payload)
+            case OCBM.chDatastream:
+                onDataStream?(frame.payload)
             case OCBM.chIp:
                 handleIp(frame.payload)
             case OCBM.chCtrl:

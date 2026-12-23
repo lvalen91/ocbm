@@ -45,25 +45,36 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   Wi-Fi gearhead refuses every tier above 1280×720 (`"not allowed due wireless frequency"`); the box
   AP is 5 GHz.
 
+  **CODEC_CONFIG handling (macOS host; not tested on device).** `AACodecConfigContent.classify`
+  splits a CODEC_CONFIG body (Annex-B) into a complete parameter-set list (H.264 SPS/PPS, HEVC
+  VPS/SPS/PPS), slice presence and keyframe presence (H.264 IDR type 5; HEVC IRAP 16–21).
+  `AACodecConfigTracker` labels each set first / unchanged / changed per encoder lifetime (reset at
+  MEDIA_START / MEDIA_STOP); first or changed restores the startup decode depth and reconfigures the
+  decoder, an unchanged resend only logs. A body without a complete set leaves the decoder unchanged.
+  Slice NALs carried in the same CODEC_CONFIG body are decoded as a frame. An access unit that carries
+  its own complete parameter sets configures the decoder when no CODEC_CONFIG preceded it. Code:
+  `AA/AAPolicy.swift` `AACodecConfigContent` / `AACodecConfigTracker`, `AA/AASession.swift` CODEC_CONFIG handler and `decodeMainAccessUnit`.
+
   **Non-tier panels (T4, 2026-09-04):** a profile that is not a tier declares the smallest tier whose
   aspect-fit sub-rect contains it plus `VideoConfiguration.width_margin` / `height_margin`; gearhead
   lays the UI out in `codec − margins` with the margins split evenly (`iux.c`), sends touch relative
   to that visible rect (`jjd` adds dispLeft/dispTop; the touchscreen width/height fields are ignored),
   and the app locks the window to the visible aspect, centre-crops the codec frame and maps touch
   bounds-relative. The vehicle profile's `androidAuto.fitPanelWithMargins` (default on) selects this;
-  `AA_MARGINS=0` overrides it to whole-tier declaration; `AA_PANEL=WxH` is the bench geometry lever. `ui_config.margins` (four-sided) also represents the four crop edges. The Android host supplies them when it sends content insets.
+  `AA_MARGINS=0` overrides it to whole-tier declaration; `AA_PANEL=WxH` is the bench geometry lever.
+  `ui_config.margins` also carries the crop edges (see Safe area and content insets).
   Device result, `AA_PANEL=2400x960`: declared tier 2560×1440 (H.265) with `height_margin 416`; the
   phone answered `DisplayParams(codecWidth=2560, codecHeight=1440, fps=60, dispWidth=2560,
   dispHeight=1024, …)` — the visible rect exactly as declared — and streamed with 0 drops. Owner-confirmed: the window locks to 2.5:1, the UI fills it edge to edge, and touch is accurate
   including at the cropped top and bottom edges. T4 is landed; remaining refinements (density from a
-  physical panel size, `ui_config.margins` for asymmetric placement, a fallback configuration list)
+  physical panel size, a fallback configuration list)
   are in `../ops/08_FUTURE_TASKS.md`.
   P-02 seed IDR (`AA/AAPolicy.swift` `AASeedKeyframeGate`): presentation of a video session's first IDR
   is withheld, decode continuing, until the next IDR or a timeout (default 3 s, `AA_SEED_IDR_HOLD_S`)
   when that IDR is ≤ 8192 B (H.264) / ≤ 2048 B (H.265); `AA_SEED_IDR=0` disables it.
 
   Device results: Pixel 10, Android 17, gearhead 18.3.164954, wireless via C2Air, 2400×960 profile;
-  app log (not archived in the repo).
+  observed on device, log not archived.
 
   | Item | Observed |
   |---|---|
@@ -73,22 +84,51 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   | Video focus | `VIDEO_FOCUS_REQUEST` body `10011800` = PROJECTED, `10021800` = NATIVE (phone Exit tile; phone logcat `GH.ActivityTracker: Projected activity start requested … .oem.OEMExitService`). The app answers NATIVE and hides the AA surface (`video focus NATIVE — AA surface hidden …`). "Return to Android Auto" sends an unsolicited `VIDEO_FOCUS` PROJECTED; the phone answers `MEDIA START (session_id=1)` 9 ms later |
   | P-02 seed IDR | held at 3295 B (H.264) and 1050 B (H.265), released by the next IDR 2.0 s later. No corrupt first frame observed; benefit of the hold: unverified |
 
-  **Safe area and view-area switching (2026-12-01).** The Android host takes the same panel-relative
-  safe rectangle it sends to CarPlay. It converts each excluded edge to visible AA video pixels,
-  rounding up. At service discovery it writes `VideoConfiguration.ui_config` (11),
-  `UiConfig.content_insets` (2), then top (1), bottom (2), left (3), right (4). It also writes
-  the codec crop into `UiConfig.margins` (1) when both mechanisms are in use. The full visible
-  rectangle remains the touch coordinate space. OpenAutoLink independently sends both sets
-  of edges. [Schema](https://github.com/mossyhub/openautolink/blob/cf5b2f14b2546055f87f43468f51df136b24cb8b/app/src/main/proto/oal/control.proto#L101-L110)
+  **Safe area and content insets.** `VideoConfiguration.ui_config` (11) carries a `UiConfig`; every
+  `Insets` message writes all four edges, zero included. The full visible rectangle remains the touch
+  coordinate space. OpenAutoLink independently sends margins and content insets.
+  [Schema](https://github.com/mossyhub/openautolink/blob/cf5b2f14b2546055f87f43468f51df136b24cb8b/app/src/main/proto/oal/control.proto#L101-L110)
   · [Inset fields](https://github.com/mossyhub/openautolink/blob/cf5b2f14b2546055f87f43468f51df136b24cb8b/app/src/main/proto/oal/media.proto#L126-L150)
   · [Sender](https://github.com/mossyhub/openautolink/blob/cf5b2f14b2546055f87f43468f51df136b24cb8b/app/src/main/cpp/jni_session.cpp#L2140-L2179)
+
+  | Field | Number | Source | Status |
+  |---|---|---|---|
+  | `UiConfig.margins` | 1 | Android `AaWire.videoConfiguration` | device-verified |
+  | `UiConfig.content_insets` | 2 | Android `AaWire.videoConfiguration` | device-verified |
+  | `UiConfig.stable_content_insets` | 3 | gearhead 17.5 decompile [3P] (`xop` message info lists 1–3 as `Insets`; `ivf` maps field 3 to `DisplayParams.stableInsets`; class/line refs in `AA/AAPolicy.swift` §Content insets header); not sent by the Android host | number verified (static); phone-side effect unverified |
+  | `Insets` top / bottom / left / right | 1 / 2 / 3 / 4 | Android `AaWire.videoConfiguration` | device-verified |
+
+  Android sources: `host/CarlinkAndroid/app/src/main/kotlin/com/carlink/aa/AaWire.kt`, `AaCapability.kt`.
+  macOS sources: `host/MacHost/carlink_macOS/AA/AAPolicy.swift` `AAInsetsRule`, `AA/AAWire.swift`
+  `uiConfigMessage`. macOS profile options and defaults: `../host/00_MACOS_HOST_APP.md` (Android Auto
+  renderer list).
+
+  | Rule | Android host | macOS host |
+  |---|---|---|
+  | Content source | panel safe rectangle, each excluded edge scaled to visible px, rounded up (`AaCapability.VideoMode.contentInsets`) | none, panel safe rectangle (same scaling), or explicit visible-px values |
+  | `UiConfig` written | content insets non-zero | content or stable insets non-zero and legal |
+  | `margins` in `UiConfig` | on a margin tier, even split | on a margin tier, always; even split for margin anchor `center`/`auto`; anchor `top` puts the whole margin on bottom/right (unverified) |
+  | Validity check | none recorded | no negative edge; each axis keeps ≥16 px (`PanelInsetRule.minSafeSide`); a failing set is logged and not sent |
+  | `stable_content_insets` | not sent | sent when enabled and non-zero |
+  | When sent | service discovery only | service discovery only |
+
+  Device results (macOS host): Pixel 10, gearhead 18.3.164954, wireless via C2Air, 2400×960 profile
+  (codec 2560×1440, visible 2560×1024); observed on device, log not archived. Edges below are
+  top,left,bottom,right.
+
+  | Case | `UiConfig` bytes | Observed |
+  |---|---|---|
+  | content 0,0,0,300 + margins 208,0,208,0 | `0a0a08d00110d00118002000 120908001000180020ac02` | AA cards end 300 visible px from the right edge; the phone draws wallpaper in the band; video fills the window; margin probe `vertical=center` |
+  | content 0,0,0,300, no field 1 | `120908001000180020ac02` | phone lays the UI out in the full 2560×1440 codec frame (probe luma top 158.1, bottom 158.9, inner 168.2); the centred crop cuts the UI top and bottom: `width_margin`/`height_margin` were ignored with a `UiConfig` present without field 1. Observed once (Pixel 10, gearhead 18.3.164954); general rule unverified |
+  | content 600,0,500,0 | not sent (axis rule) | baseline layout |
+  | stable 0,0,0,300, with or without content 0,0,0,300 | field 3 present | session runs; no visible layout difference; effect unverified |
 
   CarPlay supports a dock-initiated change between declared view areas and reports the new
   encoded rectangle during the session (see `../carplay/06_AV_PIPELINE.md`). The September 2026
   DHU inspection found no equivalent AA view-area selection. The AA hosts choose a codec tier
   at session setup. OpenAutoLink's schema also defines an update request for UI configuration.
   Runtime application of content insets and a change of encoded geometry are separate questions.
-  The Android host currently sends insets at setup only.
+  Both hosts send insets at service discovery only.
 
   **Density (2026-09-04):** `VideoConfiguration.density` is the DPI gearhead gives the virtual
   display it renders into (`createVirtualDisplay` with the declared value, unclamped), so UI
@@ -140,6 +180,14 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
     back in `KEY_BINDING_REQUEST`.
   - Key timestamps are microseconds since epoch; `disp_channel` is left unset (gearhead resolves the
     display itself, per its own log).
+  - Multi-touch (macOS host; not tested on device): with the profile's
+    `input.touchscreen.multiTouch` on (default off) and a touchscreen declared, `CarPlayView`
+    two-finger paths go to `AAMultiTouch`, which emits Android MotionEvent order: DOWN (0) with the
+    first pointer, POINTER_DOWN (5) with all active pointers and `action_index` at the new one, one
+    MOVED (2) per batch with all pointers, POINTER_UP (6) for a finger lifting while others remain,
+    UP (1) for the last. Off: two-finger gestures are ignored on AA. Action values 5/6: gearhead 17.5
+    decompile [3P] (`ikb.i` table {0,1,2,5,6}; `iob` maps 5/6 to ACTION_POINTER_DOWN/UP), refs in
+    `AA/AAWire.swift`. No service-discovery field changes.
 - **Mic:** serviced on channel 9. The SD response must declare a mic source; a service set without
   one is rejected outright (`CAR.SERVICE Critical error 2/24 "No audio/mic"`). `onMicStart`/`onMicStop`
   drive the app's capture and `sendMicPCM` puts frames on 9. Capture authorization is checked
@@ -154,12 +202,57 @@ CarPlay/AA arbitration is settled ([`02_ARBITRATION.md`](02_ARBITRATION.md)).
   The phone requested LOCATION with field-2 value 0 and SPEED with value 3 (`AA sensor start type=3
   … (requested=3)`); the field-2 unit is unknown (not milliseconds). With a simulated fix gearhead logs
   `CarSensorEvent` float values `37.3349 -122.009 0.0 0.0 13.500001 90.0` at ~1 Hz and `CAR_LOCATION
-  allowed`. Whether Maps positions the car from it: unverified. LocationData field numbers and scales:
-  static read of the DHU binary (source table in the file header); the timestamp unit is unverified.
+  allowed`.
+  The Maps speed bubble showed 30 MPH for the simulated SPEED 13.5 m/s (Pixel 10, gearhead
+  18.3.164954; observed on device, log not archived). Whether Maps positions the car from LOCATION:
+  unverified.
+  LocationData field numbers and scales: static read of the DHU binary (source table in the file
+  header); the timestamp unit is unverified.
+- **EV sensors** (`AA/AAEVSensor.swift`, profile `androidAuto.shareEVData`, default off; declared only with an
+  electric engine type; off → ServiceDiscoveryResponse byte-identical). Values from the shared EV profile
+  (`EVProfile`, `Vehicle/VehicleState.swift`; same derivation as CarPlay `0xA101`). Not tested on device.
+  Sources: DHU = Desktop Head Unit 2.0 binary (static read); GH = gearhead 17.5 jadx decompile [3P];
+  OAL = OpenAutoLink [3P].
+
+  | Item | Value | Source |
+  |---|---|---|
+  | Sensor types | 6 FUEL, 23 VEHICLE_ENERGY_MODEL_DATA (24-26 not declared) | 6: DHU + GH; 23: GH (DHU table ends at 22) |
+  | `SensorSourceService` field 3 / 4 | repeated FuelType (ELECTRIC 10, …) / repeated EvConnectorType (J1772 1, MENNEKES 2, CHADEMO 3, COMBO_1 4, COMBO_2 5, …, GBT 9, OTHER 101), unpacked varint | DHU (`_InternalSerialize` tags 0x18 / 0x20); GH descriptor |
+  | `SensorBatch` field 6 FuelData | 1 int32 level %, 2 int32 range km, 3 bool low; from battery %, range, range warning | DHU; OAL sends metres in field 2 (conflict; DHU used) |
+  | `SensorBatch` field 23 VehicleEnergyModel | 1.3.1 int32 current Wh, 1.4.1 int32 capacity Wh | GH (`battery_level_wh` / `battery_capacity_wh`) |
+  | VEM 1.10 | uint32 max charge power W | OAL only, unverified |
+  | VEM 2.1.1 | float Wh/km = current Wh / range km, sent only within the CarPlay param-27 bound (0.001–2.0 Wh/m) | OAL only, unverified (OAL: unit unresolved) |
+  | Not sent | 1.1, 1.8, 1.9, 1.11, 2.2, 2.3, 6, 7, 12; the 400 W auxiliary power (no W field in any source) | — |
+  | Send rules | on `SensorRequest` at once, then on change; FUEL ≥ 2 s apart, VEM ≥ 10 s; a failed write is retried at the next poll | code (`AAEVSensor.swift` `minGapMs`) |
+
+  Control: `set aashareevdata`, `get aa` `evSensors` (../host/00_MACOS_HOST_APP.md).
 - **Audio focus, ping, input timing** (Pixel 10, gearhead 18.3): `AUDIO_FOCUS_REQUEST
   type=GAIN_TRANSIENT` observed and answered GAIN_TRANSIENT; RELEASE is answered LOSS.
   Head-unit `PING_REQUEST` every 2.0 s, answered, rtt 5.7–173.7 ms. Input writes 0.04–0.14 ms after
   enqueue (`AA input latency down=…`, 16 samples). Audio and mic: not verified in these runs.
+- **Link watchdog (macOS host; not tested on device).** `AALinkWatchdog` (`AA/AAPolicy.swift`)
+  is polled from the sender tick (≤ 0.5 s) and measures from the last inbound byte on any channel:
+
+  | Condition | Result |
+  |---|---|
+  | ≥ 3 s without a byte | stale: logged once, frame withheld (`onLinkStale`) until bytes resume |
+  | ≥ 8 s without a byte, ≥ 3 head-unit pings sent in that silence unanswered, ≥ 1 ping answered earlier in the session | lost |
+  | ≥ 15 s without a byte (`AA_READ_STALL_S` overrides) | lost, regardless of pings |
+
+  Lost closes the transport; the session ends with cause `linkLost`, which restarts with back-off
+  (`AAReentryPolicy.sessionEnded` → `restartWithBackoff`). The transport's own read bound is the same hard
+  limit, measured from the last inbound byte, not per `readExact` call.
+- **Cluster video sink (macOS host; profile `androidAuto.clusterDisplay`, default off; not tested on
+  device).** On, with the profile's second display enabled, service discovery appends a second
+  `MediaSinkService` on channel 13: `codec_type` H.264 BP, one `VideoConfiguration` (nearest H.264
+  tier to the `altDisplay` panel, fps from its max, density clamped 80–640, margins 0),
+  `display_id` (field 6) = 1, `display_type` (field 7) = 1 CLUSTER. Off, or second display disabled:
+  nothing appended; service discovery is byte-identical. Field numbers and the DisplayType enum
+  (MAIN 0, CLUSTER 1, AUXILIARY 2) are from the gearhead 17.5 decompile [3P] (`xko`, `xjc`, `ivc`, `jon`;
+  refs in `AA/AAWire.swift` `clusterVideoSink`). The cluster lane decodes into the Nav / Alt Video
+  window (opens on the first cluster frame); its errors are logged and dropped without ending the
+  session. Cluster VIDEO_FOCUS PROJECTED is sent only after the main stream runs (deferred otherwise)
+  [3P: LIVI LV-144]. Plan and open questions: `../ops/08_FUTURE_TASKS.md` T5.
 - **Driver position (2026-09-04):** `ServiceDiscoveryResponse.driver_position` (field 6) comes from
   the neutral profile's `driverPosition` (`left` / `right` / `center` → 2 / 1 / 3). Until 2026-09-04 it
   was the CarPlay model's `rightHandDrive` boolean, which cannot express center. CENTER (3) is

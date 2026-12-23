@@ -249,14 +249,20 @@ enum Feature: String, CaseIterable, Codable, Sendable, Hashable {
                                                        // + the Dock-resize animation duration (2026-09-09), a runtime parameter of
                                                        // the box's updateViewArea answer, not part of the area declaration.
                                                        "viewAreaAnimMs"]
+        // Android Auto content insets / stable content insets (visible video pixels).
+        case (.insets, .androidAuto):          return ["aaContentInsetsSource", "aaInsetTop", "aaInsetLeft", "aaInsetBottom", "aaInsetRight",
+                                                       "aaStableInsetsEnabled", "aaStableInsetTop", "aaStableInsetLeft",
+                                                       "aaStableInsetBottom", "aaStableInsetRight"]
         case (.videoCodec, .carPlay):          return ["enablesVideoPlayback"]
         case (.videoCodec, .androidAuto):      return ["aaPreferHEVC"]
         case (.altDisplay, .carPlay):          return ["altSafeLeft", "altSafeTop", "altSafeRight", "altSafeBottom", "altDrawOutsideSafe"]
+        case (.altDisplay, .androidAuto):      return ["aaClusterDisplay"]
         case (.theme, .carPlay):               return ["enablesUIAppearance", "enablesMapAppearance"]
         case (.drivingRestrictions, .carPlay): return ["limitedUIJapanMaps", "limitedUIPairedDevices", "limitedUIThemeCustomization",
                                                        "limitedUIAutomakerSettings", "limitedUIAutomakerSettingsInfoButton"]
-        case (.powertrain, .carPlay):          return ["vehicleStatusEnabled", "vehicleStatusCaps", "provideGPS", "gpsSentences"]
-        case (.powertrain, .androidAuto):      return ["aaProvideLocation"]
+        case (.powertrain, .carPlay):          return ["vehicleStatusEnabled", "vehicleStatusCaps", "provideGPS", "gpsSentences",
+                                                       "powerSourceEnabled", "powerCurrentMa", "powerShouldCharge"]
+        case (.powertrain, .androidAuto):      return ["aaProvideLocation", "aaShareEVData"]
         // EMPTIED 2026-09-04. `touchScreenHighFidelity` was listed here as CarPlay-exclusive, which
         // put the Touchscreen control inside the CarPlay-only sub-group — but that field is exactly
         // what decides whether ANDROID AUTO declares a touchscreen at all
@@ -267,7 +273,9 @@ enum Feature: String, CaseIterable, Codable, Sendable, Hashable {
         // in one protocol's box while governing both. It is now a neutral toggle in the input block.
         case (.inputDevices, .carPlay):        return []
         case (.audioProfile, .carPlay):        return ["audioMode", "audioFormats", "enablesMainBufferedAudio", "enablesEnhancedSiri"]
-        case (.metadataFeeds, .carPlay):       return ["metadataTier", "metadataSkip", "enablesFocusTransfer", "enablesUIContext",
+        case (.metadataFeeds, .carPlay):       return ["metadataTier", "metadataSkip", "seekFromApp",
+                                                       "routeGuidanceLimitsEnabled", "routeGuidanceLimits",
+                                                       "enablesFocusTransfer", "enablesUIContext",
                                                        "enablesUISync", "enablesFileTransfer", "enablesLogTransfer",
                                                        "enablesVehicleDataProtocol", "enablesDCX"]
         default:                               return []
@@ -396,9 +404,9 @@ enum FeatureMatrix {
                 // not the observation. The hardware run is 2026-07-12.
                 verification: .proven("2026-07-12", "hardware: a 100 px L/R inset on the 1920×720 main → viewAreas=true safe=(100,0,1720,720), RECORD reached, video fail=0, 0 teardowns (docs/carplay/04_CAPABILITIES_AND_CONFIG.md:845); vehicle_config.rs:874 view_areas_enabled() auto-arms from a real inset"))
         case (.insets, .androidAuto):
-            return FeatureSupport(level: .limited, vendorTerm: "contentinsets / stablecontentinsets", vendorKey: "contentinsets",
-                effect: "Android Auto has content insets in its vocabulary, but this app does not send them yet — the value is recorded and ignored for AA.",
-                verification: .unverified("DHU parses contentinsets/stablecontentinsets; the SDR field carrying them is not yet identified in AAWire — do not claim support until it is"))
+            return FeatureSupport(level: .limited, vendorTerm: "ui_config.content_insets", vendorKey: "VideoConfiguration.ui_config.content_insets",
+                effect: "Off by default. When on, the insets go to the phone at session setup in visible video pixels — from the panel safe area or typed values. A layout hint: video, crop and touch do not change.",
+                verification: .unverified("field numbers 11 / 2 / top 1, bottom 2, left 3, right 4 and the encoding are the Android host's (AaWire.kt:304-325, AaWireTest.kt:35-63); not yet run from this app on a phone. stable_content_insets (field 3) is third-party-sourced and unverified"))
 
         case (.videoCodec, .carPlay):
             return FeatureSupport(level: .supported, vendorTerm: "enablesHEVC", vendorKey: "accessoryConfig.enablesHEVC",
@@ -414,10 +422,9 @@ enum FeatureMatrix {
                 effect: "Declares a second stream (cluster/secondary) with its own size, rate and insets.",
                 verification: .proven("2026-08", "alt stream arms on the box and the app opens AltVideoWindow"))
         case (.altDisplay, .androidAuto):
-            return FeatureSupport(level: .unsupported, vendorTerm: "instrumentcluster / displaytype cluster", vendorKey: nil,
-                effect: "Android Auto supports a cluster display; this app does not implement it for AA yet (task T5).",
-                // Citation CORRECTED 2026-09-04 (audit finding 8): 01_SESSION_AND_AV.md has no "Phase 4".
-                verification: .unverified("docs/ops/08_FUTURE_TASKS.md T5 (raised 2026-09-04) — not started; the carrier is a second MediaSinkService with display_type CLUSTER/AUXILIARY"))
+            return FeatureSupport(level: .limited, vendorTerm: "instrumentcluster / displaytype cluster", vendorKey: "MediaSinkService.display_type",
+                effect: "Off by default. When on, a second video sink of type cluster is declared from this display (H.264 tiers up to 1920x1080) and shown in the Nav / Alt Video window. The phone decides what it renders there.",
+                verification: .unverified("field numbers display_id 6 / display_type 7 (CLUSTER 1) from the gearhead 17.5 decompile (xko.java:36, xjc.java:5-7, ivc.java:166-176); not yet run from this app on a phone (plan A04, docs/ops/08_FUTURE_TASKS.md T5)"))
 
         // ---- Appearance ----
         // CORRECTED 2026-09-04 (audit finding 1). Was `.supported` + "sent live as night mode" — false.
@@ -481,8 +488,8 @@ enum FeatureMatrix {
                 verification: .unverified("C-3 landed 2026-09-01 as code — box/iap2d/src/main.rs passes vehicle_identity_from(&cfg) into build_ident_info_with at both Identify sites (docs/ops/04_OPEN_ITEMS.md:337-341); only the compiled baseline identity (Gasoline, no connectors) has been through phone sessions, an app-authored powertrain has not been observed accepted"))
         case (.powertrain, .androidAuto):
             return FeatureSupport(level: .limited, vendorTerm: "fueltypes / evconnectors", vendorKey: "fueltypes",
-                effect: "Android Auto's vocabulary is coarser (unleaded/biodiesel/electric/other; j1772/chademo/combo/supercharger); this app does not send it yet.",
-                verification: .unverified("DHU keys exist; the SDR/sensor carrier is not yet identified in AAWire"))
+                effect: "Declared only with \"Android Auto: share EV data\" on and an electric engine: SensorSourceService fields 3 (FuelType) and 4 (EvConnectorType). GB/T DC has no AA value; NACS maps to TESLA_SUPERCHARGER.",
+                verification: .unverified("field numbers and enum values from the DHU binary (SensorSource::addDiscoveryInfo, gal::FuelType_entries, gal::EvConnectorType_entries); no phone session with the declaration"))
 
         // ---- Input ----
         // CORRECTED 2026-09-04 (audit finding 2). Was `.supported` while 9 of the 13 controls in this

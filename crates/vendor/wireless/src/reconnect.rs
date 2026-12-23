@@ -729,17 +729,41 @@ pub(crate) fn aa_pump_session_live() -> bool {
     })
 }
 
+/// F-34: is `aa-bridge --wireless` LISTENING on the endpoint the bootstrap is about to advertise
+/// (`aa_wireless::DEFAULT_PORT`)? Same `/proc/net/tcp{,6}` source as [`aa_pump_session_live`], state
+/// `0A` (LISTEN). `None` when neither table is readable (the macOS test host): the check cannot be
+/// made, which the caller treats as "do not block".
+pub(crate) fn aa_listener_bound() -> Option<bool> {
+    let tables: Vec<String> = ["/proc/net/tcp", "/proc/net/tcp6"]
+        .iter()
+        .filter_map(|p| std::fs::read_to_string(p).ok())
+        .collect();
+    if tables.is_empty() {
+        return None;
+    }
+    Some(tables.iter().any(|t| has_listener_on_local_port(t, aa_wireless::DEFAULT_PORT)))
+}
+
+/// The pure half of [`aa_listener_bound`]: a row in state `0A` (LISTEN) on local `port`.
+fn has_listener_on_local_port(table: &str, port: u16) -> bool {
+    has_state_on_local_port(table, port, "0A")
+}
+
 /// The pure half of [`aa_pump_session_live`]. `/proc/net/tcp` columns: `sl local_address
 /// rem_address st …`, addresses `HEX:PORT` with the port in upper-case hex, `st` `01` =
 /// `TCP_ESTABLISHED` (`0A` is LISTEN — the pump's own idle listener, which must NOT count).
 fn has_established_on_local_port(table: &str, port: u16) -> bool {
+    has_state_on_local_port(table, port, "01")
+}
+
+fn has_state_on_local_port(table: &str, port: u16, state: &str) -> bool {
     table.lines().skip(1).any(|line| {
         let mut f = line.split_whitespace();
         let (_sl, local, _rem, st) = match (f.next(), f.next(), f.next(), f.next()) {
             (Some(a), Some(b), Some(c), Some(d)) => (a, b, c, d),
             _ => return false,
         };
-        if !st.eq_ignore_ascii_case("01") {
+        if !st.eq_ignore_ascii_case(state) {
             return false;
         }
         local
@@ -890,7 +914,7 @@ pub fn run(
 
 #[cfg(test)]
 mod tests {
-    use super::{has_established_on_local_port, headset_candidates, split_at_lines};
+    use super::{has_established_on_local_port, has_listener_on_local_port, headset_candidates, split_at_lines};
     use crate::hfp_hf::Path;
     use crate::sdp_client::Services;
 
@@ -999,6 +1023,19 @@ mod tests {
     fn a_malformed_table_is_no_session_and_never_panics() {
         for t in ["", "header only\n", "h\n   0:\n", "h\n   0: nocolon 00:00 01\n", "h\n   0: AB:ZZZZ x 01\n"] {
             assert!(!has_established_on_local_port(t, 5288), "table {t:?}");
+        }
+    }
+
+    /// F-34: the LISTEN row on the advertised endpoint is what the bootstrap waits for; an
+    /// ESTABLISHED row alone (no listener) or a listener on another port does not count.
+    #[test]
+    fn the_endpoint_listener_is_detected_by_its_listen_row_only() {
+        assert!(has_listener_on_local_port(TABLE, 5288));
+        assert!(!has_listener_on_local_port(TABLE, 5277), "5277 is ESTABLISHED, not LISTEN");
+        let no_listener = "  sl  local_address rem_address   st\n   0: 012BA8C0:14A8 022BA8C0:D431 01 x\n";
+        assert!(!has_listener_on_local_port(no_listener, 5288));
+        for t in ["", "header only\n", "h\n   0: AB:ZZZZ x 0A\n"] {
+            assert!(!has_listener_on_local_port(t, 5288), "table {t:?}");
         }
     }
 }

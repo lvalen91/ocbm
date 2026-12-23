@@ -210,3 +210,81 @@ struct MediaGainModel: Equatable {
     /// Session end: back to unity gain with the heuristic as fallback.
     mutating func reset() { self = MediaGainModel() }
 }
+
+
+// MARK: - Playout position report (L14) and RTSP FLUSH gate
+
+/// The host's audio playout position per stream, reported to the box on CH_INPUT (`inputPlayout`)
+/// so its `POST /feedback` reply carries real output timing (decision D6). Pure: the caller feeds the
+/// RTP timestamp and frame count of each decoded packet plus the player's queued seconds.
+///
+/// sampleTime = rtpTs(last fed) + frames(last fed) - (queued seconds + output latency) * rate,
+/// i.e. the RTP sample at the output now. At most one report per `interval` per stream.
+struct PlayoutReporter {
+    struct Fed { var rtpTs: UInt32; var frames: UInt32; var rate: Double }
+    private(set) var fed: [UInt64: Fed] = [:]
+    private var lastReportNs: [UInt64: UInt64] = [:]
+    var intervalNs: UInt64 = 1_000_000_000
+
+    mutating func noteFed(scid: UInt64, rtpTs: UInt32, frames: Int, rate: Double) {
+        fed[scid] = Fed(rtpTs: rtpTs, frames: UInt32(clamping: max(0, frames)), rate: rate)
+    }
+
+    mutating func forget(scid: UInt64) {
+        fed[scid] = nil
+        lastReportNs[scid] = nil
+    }
+
+    static func sampleTime(_ f: Fed, queuedSeconds: Double, outputLatency: Double) -> UInt32 {
+        let behind = max(0, queuedSeconds + outputLatency) * f.rate
+        let back = UInt32(truncatingIfNeeded: Int64(behind.rounded()))
+        return f.rtpTs &+ f.frames &- back
+    }
+
+    /// The CH_INPUT payload when a report for `scid` is due, else nil.
+    mutating func report(scid: UInt64, queuedSeconds: Double, outputLatency: Double, nowNs: UInt64) -> [UInt8]? {
+        guard let f = fed[scid] else { return nil }
+        if let last = lastReportNs[scid], nowNs &- last < intervalNs { return nil }
+        lastReportNs[scid] = nowNs
+        return Self.payload(scid: scid,
+                            sampleTime: Self.sampleTime(f, queuedSeconds: queuedSeconds, outputLatency: outputLatency))
+    }
+
+    /// `[0x09][scid u64 LE][sampleTime u32 LE]`.
+    static func payload(scid: UInt64, sampleTime: UInt32) -> [UInt8] {
+        var out: [UInt8] = [0x09]
+        withUnsafeBytes(of: scid.littleEndian) { out.append(contentsOf: $0) }
+        withUnsafeBytes(of: sampleTime.littleEndian) { out.append(contentsOf: $0) }
+        return out
+    }
+}
+
+/// RTSP `FLUSH` forwarded by the box as `flushAudio` with `params.source = "rtspFlush"` (and
+/// `flushUntilTS` or `rtpInfoRtptime` when the phone sent a range). The player discards what is
+/// queued when the command arrives; this gate also drops MEDIA packets still in flight whose RTP
+/// timestamp is before the flush point, until the first packet at or after it.
+struct RTPFlushGate {
+    private(set) var untilTS: UInt32?
+
+    /// The flush point carried by a `flushAudio` command dictionary, if any.
+    static func flushPoint(_ dict: [String: Any]) -> UInt32? {
+        guard dict["type"] as? String == "flushAudio" else { return nil }
+        let params = dict["params"] as? [String: Any]
+        for key in ["flushUntilTS", "rtpInfoRtptime"] {
+            if let n = (params?[key] ?? dict[key]) as? NSNumber { return UInt32(truncatingIfNeeded: n.int64Value) }
+        }
+        return nil
+    }
+
+    mutating func arm(untilTS: UInt32) { self.untilTS = untilTS }
+
+    /// True when the packet with `rtpTs` must be dropped. The first packet at/after the point disarms.
+    mutating func shouldDrop(rtpTs: UInt32) -> Bool {
+        guard let until = untilTS else { return false }
+        // RTP serial arithmetic: `rtpTs` is before `until` when until - rtpTs is in (0, 2^31).
+        let d = until &- rtpTs
+        if d != 0 && d < 0x8000_0000 { return true }
+        untilTS = nil
+        return false
+    }
+}

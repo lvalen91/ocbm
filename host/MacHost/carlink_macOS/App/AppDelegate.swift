@@ -65,9 +65,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// is built on a background queue: a stop in that window has to close the stream itself, or the
     /// box keeps relaying a conn nobody reads.
     private var aaTransport: AAOCBMTransport?
+    /// Plan A04: decoder of the AA cluster sink while a session declares one; its layer is in the
+    /// Nav / Alt Video window for that session (the CarPlay alt layer is re-attached at stop).
+    private var aaClusterDecoder: VideoDecoder?
+    /// AA presentation holds: P-02 seed keyframe, P-03 stale link. The layer shows when both are off.
+    private var aaSeedHold = false
+    private var aaLinkStale = false
     private var audioPlayer: AudioPlayer?
     /// One log line per launch when two-finger input is withheld (multi-touch not in the pushed config).
     private var multiTouchOffLogged = false
+    /// One app-log line per touch contact start/end with its origin (HostDiagnostics.swift).
+    private var touchLog = TouchContactLog()
+
+    private func logTouch(lane: String, id: UInt32, phase: TouchContactLog.Phase, x: Float, y: Float) {
+        if let line = touchLog.note(lane: lane, id: id, phase: phase, x: x, y: y, origin: TouchOriginContext.current) {
+            Self.logger.info("\(line, privacy: .public)")
+        }
+    }
     private var controlServer: ControlServer?
     private var micCapture: MicCapture?
     /// The AA-over-OCBM Siri/telephony mic, separate from `micCapture` (09-M1): `startAAOverOCBM` used
@@ -153,6 +167,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Simulator state → the VehicleDataProtocol catalog accessories (step D4): on every change
+    /// of the simulated values and four times a second for the location source's speed. Nothing
+    /// is read while no catalog accessory is enabled; `VDPService.vehicleChanged` sends changes only.
+    private func startVDPVehicleFeed() {
+        let push: @Sendable () -> Void = {
+            guard !VDPService.shared.enabledAccessories.isEmpty else { return }
+            var s = AccessoryFeedsService.shared.vehicleState()
+            s.fix = LocationFeedService.shared.snapshot(pollSource: true).fix
+            VDPService.shared.vehicleChanged(s)
+        }
+        NotificationCenter.default.addObserver(forName: AccessoryFeedsService.didChange, object: nil, queue: nil) { _ in push() }
+        let t = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "carlink.vdp.vehicle", qos: .utility))
+        t.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(50))
+        t.setEventHandler(handler: push)
+        t.resume()
+        vdpVehicleTimer = t
+    }
+    private var vdpVehicleTimer: DispatchSourceTimer?
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         setupFileLogging()
         FileLogger.shared.start()
@@ -161,10 +194,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // attach: it must be reachable with no adapter present, and its whole point is to be
         // available before anyone starts pressing things. See ControlServer for why it exists.
         if let ctrl = ControlServer() { ctrl.start(); self.controlServer = ctrl }
+        // Main-window fit to a view area that is a sub-rect of the coded frame (CarPlay).
+        ScreenGeometry.onChange = { g in
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { (NSApp.delegate as? AppDelegate)?.applyViewAreaFit(g) }
+            }
+        }
         // Vehicle data (plan G6 / L10): the model's init hands the saved "Provide GPS to the phone"
         // setting to the location feed; then restore the feed enable and the location source.
         _ = VehicleConfigModel.shared
         VehicleDataController.shared.restore()
+        startVDPVehicleFeed()
         // Read the Android Auto identity file now, off the session start path: a macOS privacy
         // prompt for its folder is raised at launch, not during a phone's 10 s connect window.
         let aaIdentity = Self.aaP12Path()
@@ -194,6 +234,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.carPlayView(self.windowController.carPlayView, didMultiTouch: mtAction,
                                   x: Float32(x) / 10000, y: Float32(y) / 10000)
             }
+        }
+        ControlsBridge.shared.injectTouchTwo = { [weak self] points in
+            guard let self else { return }
+            self.carPlayView(self.windowController.carPlayView, didMultiTouchTwo: points)
         }
         if let url = FileLogger.shared.currentLogURL {
             Self.logger.info("Session log: \(url.path, privacy: .public)")
@@ -458,6 +502,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let anchorOption = cap.marginAnchor
         view.aaCropGeometry = cap.hasMargins ? (codecW, codecH, visW, visH) : nil
         view.aaCropPlacement = cap.hasMargins ? AAMarginProbe.placement(option: anchorOption, probe: nil) : .centered
+        view.aaMultiTouch = cap.multiTouch
+        aaSeedHold = false
+        aaLinkStale = false
+        // Plan A04: a cluster sink renders into the Nav / Alt Video window. The window opens on the
+        // first cluster frame (`onClusterFrame`), as it does for CarPlay's alt stream.
+        var clusterDecoder: VideoDecoder?
+        if let cl = cap.cluster {
+            let d = VideoDecoder()
+            d.label = "aa-cluster"
+            d.onDimensions = { w, h in AltVideoWindowController.shared.applyVideoSize(width: w, height: h) }
+            AltVideoWindowController.shared.attach(layer: d.displayLayer)
+            clusterDecoder = d
+            aaClusterDecoder = d
+            AASession.defaultLog("AA cluster display: decoder attached to the Nav / Alt Video window "
+                                 + "(declared \(cl.resolution.size.w)x\(cl.resolution.size.h), ch \(cl.channel))")
+        }
         if cap.hasMargins {
             AASession.defaultLog("AA margin crop: codec=\(codecW)x\(codecH) margins=\(codecW - visW)x\(codecH - visH) "
                                  + "option=\(anchorOption.rawValue) crop=\(view.aaCropPlacement.label) (probe on the first IDR)")
@@ -495,6 +555,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let session = AASession(transport: transport, decoder: decoder,
                                           p12Path: p12, p12Password: password,
                                           capability: cap, audio: player, transportLabel: transportLabel,
+                                          clusterDecoder: clusterDecoder,
                                           log: AASession.defaultLog) else {
                 AASession.defaultLog("OCBM session init failed (p12? \(p12))")
                 transport.close()   // the CH_IP stream is already open — don't leak it
@@ -551,9 +612,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 session.onVideoHold = { [weak self] hold in
                     DispatchQueue.main.async {
                         guard let self, self.aaGeneration == gen else { return }
-                        CATransaction.begin(); CATransaction.setDisableActions(true)
-                        decoder.displayLayer.opacity = hold ? 0 : 1
-                        CATransaction.commit()
+                        self.aaSeedHold = hold
+                        self.applyAAPresentationHold(decoder)
+                    }
+                }
+                // P-03: no inbound bytes for the stale threshold — withhold the frozen frame until
+                // data resumes (or the watchdog ends the session).
+                session.onLinkStale = { [weak self] stale in
+                    DispatchQueue.main.async {
+                        guard let self, self.aaGeneration == gen else { return }
+                        self.aaLinkStale = stale
+                        self.applyAAPresentationHold(decoder)
+                    }
+                }
+                session.onClusterFrame = { [weak self] in
+                    DispatchQueue.main.async {
+                        guard let self, self.aaGeneration == gen else { return }
+                        AltVideoWindowController.shared.noteActivity()
                     }
                 }
                 session.onMicStop = { aaMic.stopCapture(); aaMic.onPCMData = nil }
@@ -669,6 +744,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let view = windowController.carPlayView
         view.isAndroidAuto = false
         view.aaMarginCrop = false
+        view.aaMultiTouch = false
+        aaSeedHold = false
+        aaLinkStale = false
+        // Plan A04: take the cluster frame off the Nav window and give the window back to CarPlay's alt lane.
+        if let cluster = aaClusterDecoder {
+            cluster.clearPresentedFrame()
+            aaClusterDecoder = nil
+            AltVideoWindowController.shared.sessionEnded()
+            if let alt = altDecoder { AltVideoWindowController.shared.attach(layer: alt.displayLayer) }
+        }
         aaVisibleSize = nil
         view.clearAndroidAutoVideoMode()
         if let parked = parkedCarPlayLayer {
@@ -719,6 +804,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
     /// Visible (margin-cropped) size of the running AA session, nil when the tier is declared whole.
     private var aaVisibleSize: (Int, Int)?
+
+    /// AA layer opacity from the two presentation holds (P-02 seed keyframe, P-03 stale link).
+    private func applyAAPresentationHold(_ decoder: VideoDecoder) {
+        CATransaction.begin(); CATransaction.setDisableActions(true)
+        decoder.displayLayer.opacity = (aaSeedHold || aaLinkStale) ? 0 : 1
+        CATransaction.commit()
+    }
 
     // MARK: - File Logging
 
@@ -877,6 +969,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// disconnect, Reset Session, resolution-change re-init, and app quit so
     /// no path can forget a piece (stale voice mode, zombie nav window,
     /// still-ticking call timer, un-nil'd adapter/transport…).
+    // MARK: - Main-window fit to the phone's view area (CarPlay)
+
+    /// The view-area fit in force (`get session` → `ultraPresentation.mainCrop`).
+    @MainActor private static var currentCrop: ViewAreaCrop?
+    @MainActor static var mainCropSnapshot: [String: Any] {
+        guard let c = currentCrop else { return ["active": false] }
+        return ["active": true, "coded": "\(Int(c.codedW))x\(Int(c.codedH))",
+                "viewArea": "\(Int(c.w))x\(Int(c.h))@\(Int(c.x)),\(Int(c.y))"]
+    }
+
+    /// A new view-area geometry from the phone: when the view area is a sub-rect of the coded frame
+    /// (and not the app's own declared second view area), show only that rect and size the window
+    /// to it with the same call the decoder's stream-size change makes
+    /// (`MainWindowController.applyResolution`). Full frame again = back to the coded size.
+    /// Android Auto owns its own scaling: nothing here while it holds the view.
+    @MainActor func applyViewAreaFit(_ g: ScreenGeometry) {
+        guard aaSession == nil, parkedCarPlayDecoder == nil else { return }
+        let m = VehicleConfigModel.shared
+        var excluded: [(Double, Double, Double, Double)] = []
+        if m.viewArea2Active {
+            excluded.append((Double(m.viewArea2X), Double(m.viewArea2Y), Double(m.viewArea2W), Double(m.viewArea2H)))
+        }
+        let crop = ViewAreaCrop.decide(codedW: Double(g.codedWidth), codedH: Double(g.codedHeight),
+                                       x: Double(g.originX), y: Double(g.originY), w: Double(g.width), h: Double(g.height),
+                                       excluded: excluded)
+        let view = windowController.carPlayView
+        guard crop != view.viewAreaCrop else { return }
+        view.viewAreaCrop = crop
+        Self.currentCrop = crop
+        if let c = crop {
+            Self.logger.info("view-area fit: \(g.summary, privacy: .public) — window follows the view area \(Int(c.w))x\(Int(c.h))")
+            windowController.applyResolution(width: CGFloat(c.w), height: CGFloat(c.h))
+        } else {
+            Self.logger.info("view-area fit off: \(g.summary, privacy: .public)")
+            windowController.applyResolution(width: CGFloat(g.codedWidth), height: CGFloat(g.codedHeight))
+        }
+    }
+
+    /// Session teardown: no view-area fit; the window returns to the committed resolution.
+    @MainActor private func clearViewAreaFit() {
+        let view = windowController.carPlayView
+        guard view.viewAreaCrop != nil else { return }
+        view.viewAreaCrop = nil
+        Self.currentCrop = nil
+        let r = VehicleConfigModel.persistedMainResolution()
+        windowController.applyResolution(width: CGFloat(r.width), height: CGFloat(r.height))
+    }
+
     @MainActor private func endSession() {
         // HARD requirement: flush + close the box-log session file BEFORE anything below tears the
         // OCBM link down (ocbmClient?.disconnect() sends CT_STOP, and the box may still have CH_LOG
@@ -893,7 +1033,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MetadataStore.shared.onSessionState = nil
         MetadataStore.shared.onPhoneRequestUI = nil
         SessionStateTracker.shared.linkReset()
+        PhonesStore.shared.linkReset()
+        UltraProbeTracker.shared.linkReset()
         LocationFeedService.shared.detach()
+        AccessoryFeedsService.shared.detach()
+        DataStreamRelay.active?.linkReset()
+        DataStreamRelay.active = nil
+        VDPService.shared.detach()
         audioPlayer?.stop()
         ocbmClient?.disconnect()   // OCBM: STOP + stop the pipe; lifts any finger still down first
         transport?.stop()
@@ -923,6 +1069,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // A view-area rect from the previous session must not read as live on the next one — same
         // reasoning as CCPABridge.sessionEnded()'s own clearing of box health / BT phase.
         ScreenGeometry.reset()
+        clearViewAreaFit()
         ConfigIntegrity.shared.sessionEnded()   // same reasoning: no stale verdict/RS_OPEN across sessions
         SessionFailureTracker.shared.sessionEnded()   // the APP ended this — drop the open attempt, keep the history
         // Stop the A/V performance sampler + write a final sessionActive:false metrics snapshot.
@@ -1126,7 +1273,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // .onDimensions`) — without this the main lane's window sizing/aspect never followed the
         // decoded stream, only the configured resolution, which skewed touch mapping when they diverged.
         decoder.onDimensions = { [weak self] w, h in
-            self?.windowController.applyResolution(width: CGFloat(w), height: CGFloat(h))
+            guard let self else { return }
+            // A view-area fit keeps the window on the view area's size (`applyViewAreaFit`).
+            if let c = self.windowController.carPlayView.viewAreaCrop {
+                self.windowController.applyResolution(width: CGFloat(c.w), height: CGFloat(c.h))
+            } else {
+                self.windowController.applyResolution(width: CGFloat(w), height: CGFloat(h))
+            }
         }
 
         // Replace the view's video layer with the decoder's layer
@@ -1159,12 +1312,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // lock its aspect (no letterbox; aspect-preserving user resize) — same behavior as the main
         // window. iOS picks the cluster size, so drive it from the decoder, not the requested config.
         altDecoder.onDimensions = { w, h in AltVideoWindowController.shared.applyVideoSize(width: w, height: h) }
+        // Cluster video (Ultra): from the committed config — the one this link pushes.
+        let committed = VehicleConfigModel.shared.committedConfig
+        let clusterVideo = (committed?.ultraProbe.clusterVideoWanted ?? false) && (committed?.altVideoStreamsPresent ?? false)
+        ControlsBridge.shared.configureClusterVideo(clusterVideo)
+        AltVideoWindowController.shared.configureCluster(clusterVideo, width: committed?.altWidth ?? 0, height: committed?.altHeight ?? 0)
+        if clusterVideo {
+            Self.logger.info("cluster video on: cluster \(committed?.altWidth ?? 0)x\(committed?.altHeight ?? 0) — gate opens at session start, window \(AltVideoWindowController.clusterTitle, privacy: .public)")
+        }
 
         let bridge = OCBMAVBridge(decoder: decoder, altDecoder: altDecoder, audio: audio)
         // Floating Nav/Alt window: appears on the first alt frame, hides when the stream stops, never
         // opens if no alt video ever arrives (user directive 2026-07-12).
         bridge.onAltFrame = {
             DispatchQueue.main.async {
+                AltVideoWindowController.shared.noteFrame()
                 // Only surface the cluster window when the user has the Nav Video toggle ON. The box
                 // releases cluster focus by default, but a few straggler frames can arrive right after a
                 // stopUI (or before it lands) — ignoring them here keeps the toggle-off from bouncing back
@@ -1186,6 +1348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // a bare keyframe only repaints the main console, leaving the nav feed frozen after a view switch.
         client.av.onAltVideoGap = { [weak client] in client?.requestAltKeyframe() }
         altDecoder.onNeedsKeyFrame = { [weak client] in client?.requestAltKeyframe() }
+        AltVideoWindowController.shared.requestKeyframe = { [weak client] in client?.requestAltKeyframe() }
         // V4 backpressure: a frame dropped at the decode/enqueue slot breaks the P-frame chain — ask
         // the box for a fresh IDR (reuses requestKeyframe's ≤1/500 ms throttle) so the decoder re-syncs.
         decoder.onFrameDropped = { [weak client] in client?.requestKeyframe() }
@@ -1241,6 +1404,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // the SUBSCRIBE and streams, so `client != nil` alone can't prove a control reached the
             // wire. This streaming signal is the arm/disarm; endSession() also clears it.
             ControlsBridge.shared.sessionActive = on
+            // `get box` / Adapter tab: re-query MGMT_INFO at projection start (the Refresh call).
+            if on { CCPABridge.shared.refreshIfIdle() }
             // Drive the window title from the live OCBM streaming signal — the legacy phone-type title
             // path (adapterDidDetectPhoneType) is dead over OCBM, which left the title stuck (audit M-d).
             self.windowController.window?.title = on ? "CarLink — CarPlay" : "CarLink"
@@ -1254,13 +1419,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // on this, not on streaming. Fires on the client's control `queue`; hop to main for the @Published.
         client.onSubscriptionState = { on in
             // The box holds no session for an unsubscribed host: the location feed returns to idle.
-            if !on { LocationFeedService.shared.reset(.linkDown) }
-            Task { @MainActor in ControlsBridge.shared.subscribed = on }
+            if !on { LocationFeedService.shared.reset(.linkDown); AccessoryFeedsService.shared.reset() }
+            Task { @MainActor [weak client] in
+                ControlsBridge.shared.subscribed = on
+                // Transport (re)attach: `sessionEnded` left the box status "Disconnected"; re-query
+                // MGMT_INFO with the Adapter tab Refresh call so `get box` reflects the live box.
+                if on, let client, CCPABridge.shared.client === client { CCPABridge.shared.refreshIfIdle() }
+            }
         }
         // Host-authored iAP2 LocationInformation (CH_IAP_TX): the feed sends through this client.
         LocationFeedService.shared.attach { [weak client] id, body, done in
             guard let client else { done(false); return }
             client.sendIap(id: id, body: body, completion: done)
+        }
+        // VehicleStatusUpdate / SetNowPlayingInformation / PowerSourceUpdate (plan L11 / L08 / L09).
+        AccessoryFeedsService.shared.attach { [weak client] id, body, done in
+            guard let client else { done(false); return }
+            client.sendIap(id: id, body: body, completion: done)
+        }
+        // Relayed CarPlay DataStreams (CH_DATASTREAM): the box hands this app every message of the
+        // type-130 streams listed in the pushed `data_streams.relay` and writes what this app
+        // sends. VehicleDataProtocol is answered here (`VDPService`), on the OCBM read queue.
+        let dataStreams = DataStreamRelay(transmit: { [weak client] framed in client?.sendDataStream(framed) })
+        dataStreams.log = { s in Self.logger.info("[datastream] \(s, privacy: .public)") }
+        // Step D7: a relayed stream of a client type no protocol here owns (admitted by the pushed
+        // `data_streams.relay_unlisted_except`) is logged, never answered; with the `fileTransfer`
+        // option on at stream open its messages are also stored as received (`PhoneFileStore`), and
+        // the `CarPlayUpdateData` stream is answered (`FileTransferResponder`).
+        // Every relay callback is `@Sendable` and runs on the OCBM read queue: nothing in them is
+        // main-actor state; UI updates hop with `Task { @MainActor }`.
+        let unowned = UnownedStreamHandler(send: { [weak dataStreams] messages in dataStreams?.send(messages) },
+                                           log: { s in Self.logger.info("[datastream] \(s, privacy: .public)") })
+        dataStreams.onOpen = { [weak client] s in
+            let vdp = VDPService.shared.streamOpened(stream: s.id, clientType: s.clientType)
+            if !vdp {
+                let o = client?.pushedConfig?.structured?.ultraProbe
+                unowned.opened(stream: s.id, clientType: s.clientType, store: o?.fileTransfer == true,
+                               replyMode: o.flatMap { FileTransfer.ReplyMode.parse($0.fileTransferReply) } ?? .empty,
+                               uiSync: o?.uiSyncActive == true ? UISyncService.shared : nil)
+            }
+            UltraProbeTracker.shared.apply(VDPProbeRecord(rawEvent: "streamUp", clientType: s.clientType, bytes: 0, keys: []))
+            Task { @MainActor in
+                MetadataStore.shared.noteDataStream("dataStream up \(VDP.lane(clientType: s.clientType) ?? s.clientType)",
+                                                    body: "stream: \(s.id)\nsession: \(s.session)\nclientType: \(s.clientType)\nhandler: \(vdp ? "VehicleDataProtocol" : "none")")
+            }
+        }
+        dataStreams.onData = { s, d in
+            guard VDP.lane(clientType: s.clientType) != nil else { unowned.data(d); return }
+            // Answer first; the counters and the key summary come after the replies are queued.
+            VDPService.shared.handle(d)
+            UltraProbeTracker.shared.apply(VDPProbeRecord(rawEvent: "frame", clientType: s.clientType, bytes: d.payload.count,
+                                                          keys: VDPResponder.summaryKeys(d.payload)))
+        }
+        dataStreams.onClose = { s, reason in
+            unowned.closed(stream: s.id)
+            VDPService.shared.streamClosed(stream: s.id)
+            UltraProbeTracker.shared.apply(VDPProbeRecord(rawEvent: "streamDown", clientType: s.clientType, bytes: s.receivedBytes, keys: []))
+            Task { @MainActor in
+                MetadataStore.shared.noteDataStream("dataStream down \(VDP.lane(clientType: s.clientType) ?? s.clientType)",
+                                                    body: "stream: \(s.id)\nreason: \(reason)\nmessages: \(s.received)\nbytes: \(s.receivedBytes)")
+            }
+        }
+        dataStreams.onError = { stream, code in VDPService.shared.boxError(stream: stream, code: code) }
+        client.onDataStream = { dataStreams.feed($0) }
+        DataStreamRelay.active = dataStreams
+        VDPService.shared.attach { [weak dataStreams] stream, messages in
+            dataStreams?.send(messages.map { DSData.outbound(stream: stream, payload: $0) })
+        }
+        VDPService.shared.log = { s in Self.logger.info("[vdp] \(s, privacy: .public)") }
+        VDPService.shared.onRecord = { r, line in
+            Self.logger.info("\(line, privacy: .public)")
+            Task { @MainActor in MetadataStore.shared.noteVDP(r, line: line) }
+        }
+        // The two user-visible names default to the head-unit name setting.
+        let headUnitName = VehicleConfigModel.shared.name.trimmingCharacters(in: .whitespaces)
+        if !headUnitName.isEmpty {
+            VDPService.shared.setDefault(iid: 274, .string(headUnitName))
+            VDPService.shared.setDefault(iid: 275, .string(headUnitName))
         }
         client.delegate = coord
         transport.delegate = coord
@@ -1282,6 +1517,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             BoxLogStore.shared.ingest(entries)
             SessionFailureTracker.shared.ingest(entries)
         }
+        // A wireless session the iPhone ended before any A/V, with no new session after it: request
+        // the box's clean wireless bring-up (the step an app relaunch performed in the 2026-12-08 run).
+        SessionFailureTracker.shared.onWirelessRestart = { [weak client] _ in client?.boxRestartWireless() }
         BoxLogSettings.shared.applyNow = { [weak client] enabled, cap in
             SessionFailureTracker.shared.noteLogStream(enabled: enabled)
             client?.logStreamEnabled = enabled
@@ -1301,6 +1539,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         client.onMetadata = { chunk in MetadataStore.shared.ingest(chunk) }
         // Phone duckAudio / unduckAudio / flushAudio / setVolume drive the player.
         MetadataStore.shared.onPhoneAudioCommand = { [weak audio] command in audio?.handlePhoneCommand(command) }
+        // RTSP FLUSH forwarded by the box: also drop in-flight media before the flush point.
+        MetadataStore.shared.onPhoneFlushPoint = { [weak bridge] ts in bridge?.armFlushGate(untilTS: ts) }
+        // L14: host playout position for the box's POST /feedback reply (opt-in setting).
+        bridge.sendPlayout = { [weak client] payload in client?.sendPlayout(payload) }
         // Microphone uplink: capture the mic ONLY while the box says the iPhone has an active type-100
         // `input` SETUP (Siri/telephony), at the box-negotiated format, and ship the PCM back over
         // CH_MIC. The gate arrives on the transport read queue; hop to the main actor for the
@@ -1370,6 +1612,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Box `sessionState` records (docs/carplay/05_METADATA_AND_CONTROLS.md §4.2): phone-session
         // boundaries and channel state on a link that stays up. Main actor (MetadataStore hop).
         SessionStateTracker.shared.linkReset()
+        PhonesStore.shared.linkReset()
+        UltraProbeTracker.shared.linkReset()
         MetadataStore.shared.onSessionState = { [weak self, weak client, weak coord] record in
             guard let self, let client, self.ocbmClient === client else { return }
             for action in SessionStateTracker.shared.apply(record) {
@@ -1382,9 +1626,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     MetadataStore.shared.resetSession(phoneSessionOnly: true, clearCornerMask: cause == .teardown)
                     ControlsBridge.shared.phoneSessionReset()
                     LocationFeedService.shared.reset(cause == .teardown ? .sessionTeardown : .sessionChanged)
+                    AccessoryFeedsService.shared.reset()
                     self.windowController.carPlayView.resetInputState()
                     client.releaseAllTouches(reason: "phone session \(cause.rawValue)")
-                    if cause == .teardown { ScreenGeometry.reset() }
+                    if cause == .teardown { ScreenGeometry.reset(); self.clearViewAreaFit() }
                     coord?.notePhoneRequestUI(nil)
                 case .replay:
                     Self.logger.info("sessionState: eventChannelUp (session \(record.session, privacy: .public)) — replaying stored state")
@@ -1456,6 +1701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }, mode: .author)
             let relay = OCBMControlRelay(send: { [weak client] _, framed in client?.sendControlRelay(framed) })
             session.log = { s in Self.logger.info("[setup] \(s, privacy: .public)") }
+            session.onProposedFeatures = { UltraProbeTracker.shared.noteProposed($0) }
             relay.log = { s in Self.logger.info("[relay] \(s, privacy: .public)") }
             // docs/carplay/04_CAPABILITIES_AND_CONFIG.md #6 — the box ships `cfg_crc` in every RS_OPEN and this handler used to discard
             // all four parameters. That CRC is taken over the EXACT YAML bytes the box's `/info` was
@@ -1556,6 +1802,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // CH_IAP_TX is relayed only while CarPlay owns the box.
                 if mode != OCBM.pmWiredCp && mode != OCBM.pmWirelessCp {
                     LocationFeedService.shared.reset(.projectionChanged)
+                    AccessoryFeedsService.shared.reset()
                 }
                 self.aaRestartWork?.cancel()
                 self.aaRestartWork = nil
@@ -1633,6 +1880,7 @@ extension AppDelegate: USBDeviceManagerDelegate {
 extension AppDelegate: CarPlayViewDelegate {
     func carPlayView(_ view: CarPlayView, didMultiTouch action: MultiTouchAction, x: Float32, y: Float32) {
         // OCBM/CarPlay path (task #20): forward single-touch to the box → airplayd → iPhone hidSendReport.
+        logTouch(lane: "single", id: 0, phase: action == .down ? .down : (action == .up ? .up : .move), x: x, y: y)
         guard let client = ocbmClient else { return }
         let phase: UInt8
         switch action {
@@ -1648,6 +1896,29 @@ extension AppDelegate: CarPlayViewDelegate {
     /// two-contact HID descriptor (`touchScreenSupportsMultiTouch: true`); under the single-contact
     /// descriptor the box's report has no finger id and the two points would alternate as one finger.
     func carPlayView(_ view: CarPlayView, didMultiTouchTwo points: [(action: MultiTouchAction, x: Float32, y: Float32, id: UInt32)]) {
+        // LV-156: under Android Auto (multi-touch on, see CarPlayView.aaMultiTouch) the same points
+        // become multi-pointer TouchEvents in the advertised touchscreen space.
+        for p in points {
+            logTouch(lane: "two", id: p.id, phase: p.action == .down ? .down : (p.action == .up ? .up : .move), x: p.x, y: p.y)
+        }
+        if let session = aaSession {
+            let (sw, sh) = session.touchSurface
+            let pts = points.map { p -> AAMultiTouch.Point in
+                let phase: AAMultiTouch.Phase
+                switch p.action {
+                case .down: phase = .down
+                case .move: phase = .move
+                case .up:   phase = .up
+                }
+                let nx = Double(min(max(p.x, 0), 1)), ny = Double(min(max(p.y, 0), 1))
+                return AAMultiTouch.Point(phase: phase,
+                                          x: UInt32(min(Double(sw - 1), (nx * Double(sw)).rounded(.down))),
+                                          y: UInt32(min(Double(sh - 1), (ny * Double(sh)).rounded(.down))),
+                                          id: p.id)
+            }
+            session.enqueueTouchPoints(pts)
+            return
+        }
         guard let client = ocbmClient else { return }
         guard let pushed = client.pushedConfig, OCBM.configArmsMultiTouch(pushed.bytes) else {
             if !multiTouchOffLogged {
@@ -1670,6 +1941,8 @@ extension AppDelegate: CarPlayViewDelegate {
     func carPlayView(_ view: CarPlayView, didTouch action: TouchAction, x: UInt32, y: UInt32) {
         // AA mode: sendAATouch hands x,y in 0..10000 (crop-aware normalized). Map to the
         // touchscreen we ACTUALLY ADVERTISED and push up the input channel.
+        logTouch(lane: "single", id: 0, phase: action == .down ? .down : (action == .up ? .up : .move),
+                 x: Float(x) / 10000, y: Float(y) / 10000)
         guard let session = aaSession else { return }
         // Scale from the session's own advertised surface, never a literal. This was hardcoded
         // 800x480, which was correct only while the SD response was also hardcoded 800x480; once the

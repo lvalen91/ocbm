@@ -169,6 +169,8 @@ pub struct ApParams {
     /// Our TCP port. Carried in `WifiStartRequest`, so it is ours to choose (§2f); config-driven,
     /// never a second literal.
     pub port: u16,
+    /// Optional `WifiVersionRequest` fields (P-14). `None` = the device-proven field-less request.
+    pub version_request: Option<proto::VersionRequest>,
 }
 
 /// Where the exchange has got to.
@@ -227,7 +229,10 @@ impl Bootstrap {
     /// wait forever -- the same shape of deadlock the wired bridge hit when it claimed the owner
     /// flag only after a host connected (`02_ARBITRATION.md` §4).
     pub fn on_connect(&mut self) -> Vec<u8> {
-        let mut out = encode_frame(msg::WIFI_VERSION_REQUEST, &proto::encode_empty());
+        let mut out = encode_frame(
+            msg::WIFI_VERSION_REQUEST,
+            &proto::encode_wifi_version_request(self.params.version_request.as_ref()),
+        );
         out.extend_from_slice(&encode_frame(
             msg::WIFI_START_REQUEST,
             &proto::encode_wifi_start_request(&self.params.ip_address, self.params.port),
@@ -331,7 +336,29 @@ mod tests {
             access_point_type: proto::AccessPointType::STATIC,
             ip_address: "192.168.4.1".into(),
             port: 5288,
+            version_request: None,
         }
+    }
+
+    /// P-14: without the lever the opening VersionRequest is header-only (byte-identical); with
+    /// fields set it carries them and the StartRequest that follows is unchanged.
+    #[test]
+    fn opening_version_request_is_empty_unless_fields_are_configured() {
+        let mut b = Bootstrap::new(params());
+        let opening = b.on_connect();
+        assert_eq!(&opening[..4], &[0x00, 0x00, 0x00, msg::WIFI_VERSION_REQUEST as u8]);
+
+        let mut p = params();
+        p.version_request =
+            Some(proto::VersionRequest { major: 6, minor: 0, frequencies_mhz: vec![5180] });
+        let mut b2 = Bootstrap::new(p);
+        let mut f = Framer::new();
+        f.push(&b2.on_connect());
+        let v = f.next_frame().unwrap();
+        assert_eq!(v.id, msg::WIFI_VERSION_REQUEST);
+        assert_eq!(v.payload, vec![0x08, 0x06, 0x10, 0x00, 0x20, 0xbc, 0x28]);
+        let start = f.next_frame().unwrap();
+        assert_eq!(start.payload, proto::encode_wifi_start_request("192.168.4.1", 5288));
     }
 
     #[test]

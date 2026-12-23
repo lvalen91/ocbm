@@ -59,6 +59,22 @@ func runPhase0Tests() {
               "maxSubscribeYAML fills one frame exactly in the worst case")
         check(1 + OCBM.subscribeConfig(biggest, hostEld: true).count <= OCBM.maxPayload,
               "maxSubscribeYAML fits with host AAC-ELD on")
+        check(OCBM.subscribeYAMLRefusal(size: OCBM.maxSubscribeYAML) == nil
+                && OCBM.subscribeYAMLRefusal(size: 67017) == "config too large: 67017 > \(OCBM.maxSubscribeYAML)"
+                && OCBM.maxSubscribeYAML == 65514, "save refusal text: at the limit none, above it the sizes")
+        // The control-socket `save` (ControlServer.swift, not compiled here) must not reach the modal
+        // alert: it calls the non-interactive save and answers `{"ok":false,"reason":…}`; the alert
+        // in VehicleConfigModel.save is behind `interactive`.
+        let server = (try? String(contentsOfFile: "carlink_macOS/App/ControlServer.swift", encoding: .utf8)) ?? ""
+        let settings = (try? String(contentsOfFile: "carlink_macOS/App/SettingsWindow.swift", encoding: .utf8)) ?? ""
+        let saveCase = server.components(separatedBy: "case \"save\":").dropFirst().first?.components(separatedBy: "case \"viewarea\":").first ?? ""
+        check(saveCase.contains("m.save(interactive: false)") && !saveCase.contains("m.save()")
+                && saveCase.contains("\"ok\": false, \"reason\": reason") && !server.contains("NSAlert"),
+              "socket save: non-interactive, refusal returned as reason")
+        let gate = settings.components(separatedBy: "OCBM.subscribeYAMLRefusal(size: candidateSize)").dropFirst().first ?? ""
+        let beforeAlert = gate.components(separatedBy: "NSAlert()").first ?? ""
+        check(beforeAlert.contains("lastSaveRefusal = refusal") && beforeAlert.contains("guard interactive else { return false }"),
+              "Settings save: the alert is shown only when interactive")
     }
 
     section("ConfigIntegrity.crcVerdict")

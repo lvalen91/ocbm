@@ -106,6 +106,33 @@ pub struct VehicleConfig {
     /// is a serde type error and rejects the whole document, exactly as a mistyped Apple key does.
     #[serde(default)]
     pub view_area_anim_ms: Option<i64>,
+    /// `data_streams` — OUR extension (top-level, snake_case like `view_area_anim_ms`): the
+    /// type-130 client types the box relays to the host unparsed
+    /// (`data_streams: {relay: [<clientTypeUUID>, …]}`, `ds_relay`). Absent = none.
+    ///
+    /// Kept as a raw value and validated at the point of use ([`Self::relay_client_types`]): a
+    /// malformed block is refused as a whole (one log line) without rejecting the document.
+    #[serde(default)]
+    pub data_streams: Option<serde_yaml::Value>,
+    /// `info_extensions` — OUR extension: app-authored `/info` keys the box merges after type,
+    /// size and key-name checks (`info_ext`). Absent = none. Validated at the point of use
+    /// ([`Self::info_extensions`]).
+    #[serde(default)]
+    pub info_extensions: Option<serde_yaml::Value>,
+    /// `setup_features` — OUR extension: `{if_proposed: [<token>, …]}`, SETUP feature tokens the
+    /// box-driven answer adds only when the phone proposed them (`info_ext`). Absent = none.
+    #[serde(default)]
+    pub setup_features: Option<serde_yaml::Value>,
+    /// `display_uuids` — OUR extension: `{main: <id>, alt: <id>}`, the `/info` `displays[].uuid`
+    /// values (and every command that names a display) in place of the two compiled constants
+    /// (`info::parse_display_uuids`). Absent = the constants. Step D8 groundwork (theme display ids).
+    #[serde(default)]
+    pub display_uuids: Option<serde_yaml::Value>,
+    /// `cluster_knob` — OUR extension (top-level, snake_case): advertise a cluster knob
+    /// `hidDevices[]` entry bound to the ALT/cluster display uuid ([`DeviceConfig::cluster_knob`],
+    /// `ultraprobe.clusterknob`). Absent/false = none. Emitted only when the alt display is present.
+    #[serde(default)]
+    pub cluster_knob: Option<bool>,
 }
 
 /// One resolution of the OEM icon — a base64 PNG plus its pixel size.
@@ -922,6 +949,7 @@ impl VehicleConfig {
     /// `CARPLAY_VIEWAREA2` second-area lever) must stand down.
     pub fn apply(&self, mut base: DeviceConfig) -> DeviceConfig {
         base.host_configured = true;
+        base.cluster_knob = self.cluster_knob.unwrap_or(false);
         let d = &self
             .display_panels_config
             .main_display_panel
@@ -1187,6 +1215,63 @@ impl VehicleConfig {
             .unwrap_or(crate::levers::VIEW_AREA_ANIM_MS_DEFAULT)
     }
 
+    /// The pushed `data_streams.relay` list. A refused block (see
+    /// [`crate::ds_relay::parse_data_streams`]) relays nothing, with one log line.
+    pub fn relay_client_types(&self) -> Vec<String> {
+        match self.data_streams.as_ref().map(crate::ds_relay::parse_data_streams) {
+            None => Vec::new(),
+            Some(Ok(list)) => list,
+            Some(Err(why)) => {
+                eprintln!("[config] *** data_streams REFUSED ({why}) — nothing is relayed ***");
+                Vec::new()
+            }
+        }
+    }
+
+    /// The pushed `data_streams.relay_unlisted_except` list (`None` = key absent or block refused).
+    pub fn relay_unlisted_except(&self) -> Option<Vec<String>> {
+        self.data_streams
+            .as_ref()
+            .and_then(|v| crate::ds_relay::parse_relay_config(v).ok())
+            .and_then(|c| c.unlisted_except)
+    }
+
+    /// The pushed `display_uuids` pair. A refused block keeps the constants, with one log line.
+    pub fn display_uuids(&self) -> Option<(String, String)> {
+        match self.display_uuids.as_ref().map(crate::info::parse_display_uuids) {
+            None => None,
+            Some(Ok(pair)) => pair,
+            Some(Err(why)) => {
+                eprintln!("[config] *** display_uuids REFUSED ({why}) — the default display uuids stay ***");
+                None
+            }
+        }
+    }
+
+    /// The pushed `info_extensions` block. A refused block adds nothing, with one log line.
+    pub fn info_extensions(&self) -> plist::Dictionary {
+        match self.info_extensions.as_ref().map(crate::info_ext::parse_info_extensions) {
+            None => plist::Dictionary::new(),
+            Some(Ok(d)) => d,
+            Some(Err(why)) => {
+                eprintln!("[config] *** info_extensions REFUSED ({why}) — /info is not extended ***");
+                plist::Dictionary::new()
+            }
+        }
+    }
+
+    /// The pushed `setup_features.if_proposed` list. A refused block answers nothing extra.
+    pub fn setup_features_if_proposed(&self) -> Vec<String> {
+        match self.setup_features.as_ref().map(crate::info_ext::parse_setup_features) {
+            None => Vec::new(),
+            Some(Ok(list)) => list,
+            Some(Err(why)) => {
+                eprintln!("[config] *** setup_features REFUSED ({why}) — no conditional token ***");
+                Vec::new()
+            }
+        }
+    }
+
     /// Whether to advertise `logTransfer` (docs/carplay/04_CAPABILITIES_AND_CONFIG.md Half A) — the host's
     /// `accessoryConfig.enablesLogTransfer`. Drives the logTransfer lever
     /// (`logTransferInfo` in `/info` + the SETUP `enabledFeatures` echo).
@@ -1308,7 +1393,7 @@ impl PushedCfgRead {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// The Apple `Widescreen.yaml` shape (trimmed): the box must read the MAIN panel's 1920×720 and
@@ -1717,7 +1802,7 @@ displayPanelsConfig:
 
     /// The app's real emitted document, generated by `tools/regen_app_yaml_fixture.py`.
     /// Shared by the drift guard and the key-inventory guard below.
-    const APP_EMITTED_DOCUMENT: &str = r#"name: "CarLink Widescreen"
+    pub(crate) const APP_EMITTED_DOCUMENT: &str = r#"name: "CarLink Widescreen"
 wireless: true
 hot_handover: false
 rightHandDrive: false
@@ -2802,5 +2887,116 @@ videoStreamsConfig:
             assert_eq!((d.main_physical_mm, d.alt_physical_mm), ((0, 0), (0, 0)), "{bad}");
             assert_eq!((d.display_width, d.display_height), (1920, 720), "{bad}");
         }
+    }
+
+    // ---- data_streams / info_extensions / setup_features (plan G3, G5, G4) ---------------------
+
+    /// The blocks the macOS app emits with every Ultra probe option on (all catalog accessories,
+    /// `displayPanels` with plug-ins, the uiSync probe, theme ids). The host tests compare the
+    /// emitter against this same file (`host/MacHost/tests/VDPTests.swift`).
+    #[test]
+    fn the_apps_full_ultra_probe_blocks_are_accepted() {
+        const FULL: &str = include_str!("../tests/fixtures_vdp/pushed_ultra_full.yaml");
+        let vc = VehicleConfig::from_yaml(format!("name: x\n{FULL}").as_bytes()).expect("parse");
+        assert_eq!(
+            vc.relay_client_types(),
+            ["FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634", "3E2F3C61-AAD0-42CB-A8AA-BF22186DA62E"]
+        );
+        let except = vc.relay_unlisted_except().expect("probe list present");
+        assert_eq!(except.len(), 5);
+        assert!(except.contains(&crate::ds_relay::IAP_CLIENT_TYPE.to_string()));
+        assert_eq!(vc.setup_features_if_proposed(), ["vehicleStateProtocol", "uiSync"]);
+        assert_eq!(vc.display_uuids(), Some(("Center".to_string(), "Cluster".to_string())));
+        let ext = vc.info_extensions();
+        assert_eq!(ext.keys().collect::<Vec<_>>(), ["vehicleStateProtocolInfo", "uiSyncInfo", "displayPanels"]);
+        // Ten accessories (Navigation + nine); reals stay reals; the controls list is carried.
+        let accs = ext["vehicleStateProtocolInfo"].as_dictionary().unwrap()["pluginConfigs"].as_array().unwrap()[0]
+            .as_dictionary()
+            .unwrap()["accessories"]
+            .as_array()
+            .unwrap();
+        assert_eq!(accs.len(), 10);
+        let chars_of = |acc: usize, service: usize| {
+            accs[acc].as_dictionary().unwrap()["services"].as_array().unwrap()[service]
+                .as_dictionary()
+                .unwrap()["characteristics"]
+                .as_array()
+                .unwrap()
+                .clone()
+        };
+        let temperature = chars_of(6, 0)[0].as_dictionary().unwrap().clone();
+        assert_eq!(temperature["iid"].as_signed_integer(), Some(2050));
+        assert_eq!(temperature["minimumValue"].as_real(), Some(-50.0));
+        assert_eq!(temperature["initialValue"].as_real(), Some(15.0));
+        assert_eq!(temperature["units"].as_signed_integer(), Some(1082));
+        let now_playing = accs[9].as_dictionary().unwrap()["services"].as_array().unwrap()[0].as_dictionary().unwrap();
+        assert_eq!(now_playing["controls"].as_array().unwrap().len(), 4);
+        let panels = ext["displayPanels"].as_array().unwrap();
+        assert_eq!(panels.len(), 2);
+        let cluster = panels[1].as_dictionary().unwrap();
+        assert_eq!(cluster["uid"].as_string(), Some("Cluster"));
+        assert_eq!(cluster["properties"].as_array().unwrap()[0].as_string(), Some("showsInstruments"));
+        assert_eq!(
+            cluster["displayPlugins"].as_array().unwrap()[0].as_dictionary().unwrap()["uid"].as_string(),
+            Some("Cluster")
+        );
+        assert_eq!(ext["uiSyncInfo"].as_dictionary().map(|d| d.len()), Some(0));
+        // Size against the limit of one pushed block.
+        let mut buf = Vec::new();
+        plist::Value::Dictionary(ext).to_writer_binary(&mut buf).unwrap();
+        assert!(buf.len() < crate::info_ext::MAX_INFO_BYTES / 2, "{} B", buf.len());
+    }
+
+    #[test]
+    fn the_relay_and_extension_blocks_are_off_unless_pushed_and_refused_whole_when_malformed() {
+        let parse = |y: &str| VehicleConfig::from_yaml(y.as_bytes()).expect("parse");
+        let none = parse("name: x\n");
+        assert!(none.relay_client_types().is_empty());
+        assert!(none.info_extensions().is_empty());
+        assert!(none.setup_features_if_proposed().is_empty());
+        // The app's default document carries none of the three.
+        let app = parse(APP_EMITTED_DOCUMENT);
+        assert!(app.data_streams.is_none() && app.info_extensions.is_none() && app.setup_features.is_none());
+        assert!(app.display_uuids.is_none() && app.display_uuids().is_none() && app.relay_unlisted_except().is_none());
+        assert!(none.display_uuids().is_none() && none.relay_unlisted_except().is_none());
+        let probe = parse(concat!(
+            "data_streams:\n  relay_unlisted_except:\n    - 75AD9926-4777-42B2-A7D8-823EBEECF7AA\n",
+            "display_uuids:\n  main: \"Center\"\n  alt: \"Cluster\"\n",
+            "info_extensions:\n  uiSyncInfo: {}\n  displayPanels:\n    - uid: \"Center\"\n",
+        ));
+        assert!(probe.relay_client_types().is_empty());
+        assert_eq!(probe.relay_unlisted_except(), Some(vec!["75AD9926-4777-42B2-A7D8-823EBEECF7AA".to_string()]));
+        assert_eq!(probe.display_uuids(), Some(("Center".to_string(), "Cluster".to_string())));
+        assert_eq!(probe.info_extensions().keys().collect::<Vec<_>>(), ["uiSyncInfo", "displayPanels"]);
+        assert!(parse("display_uuids: {main: a, alt: a}\n").display_uuids().is_none(), "refused whole");
+
+        let full = parse(concat!(
+            "name: x\n",
+            "data_streams:\n  relay:\n    - FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634\n    - 3e2f3c61-aad0-42cb-a8aa-bf22186da62e\n",
+            "setup_features:\n  if_proposed:\n    - vehicleStateProtocol\n",
+            "info_extensions:\n  vehicleStateProtocolInfo:\n    protocolVersion: \"1.0\"\n    pluginCount: 1\n",
+        ));
+        assert_eq!(
+            full.relay_client_types(),
+            ["FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634", "3E2F3C61-AAD0-42CB-A8AA-BF22186DA62E"]
+        );
+        assert_eq!(full.setup_features_if_proposed(), ["vehicleStateProtocol"]);
+        let ext = full.info_extensions();
+        assert_eq!(ext.keys().collect::<Vec<_>>(), ["vehicleStateProtocolInfo"]);
+
+        // A malformed block is refused as a whole; the rest of the document still applies.
+        let bad = parse(concat!(
+            "accessoryConfig:\n  enablesHEVC: true\n",
+            "data_streams:\n  relay: [not-a-uuid]\n",
+            "setup_features:\n  always: [x]\n",
+            "info_extensions:\n  features: {a: 1}\n",
+        ));
+        assert!(bad.accessory_config.enables_hevc);
+        assert!(bad.relay_client_types().is_empty());
+        assert!(bad.setup_features_if_proposed().is_empty());
+        assert!(bad.info_extensions().is_empty());
+        // The retired `ultra_probe` key is an unknown key: ignored, nothing armed.
+        let old = parse("ultra_probe:\n  vehicle_state: true\n");
+        assert!(old.relay_client_types().is_empty() && old.info_extensions().is_empty());
     }
 }

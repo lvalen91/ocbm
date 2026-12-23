@@ -10,11 +10,16 @@
 //! ⚠️ SESSION-CRITICAL — `declare_wired`. `build_ident_info(..., declare_wired)` optionally adds the
 //! wired-CarPlay message ids `0x4301`(sent)/`0x4300`(received). Per Apple's authoritative catalog
 //! these are `CarPlayStartSession` (0x4301, source=Accessory) and `CarPlayAvailability` (0x4300,
-//! source=Device). It MUST be passed FALSE. Declaring the pair makes the iPhone commit to a wired
-//! `CarPlayStartSession` (0x4301) session-start handshake and abandon the mDNS path — but we never
-//! send `0x4301`, so it stalls and NCM never comes up. The NCM/CarPlay bearer is actually brought up
-//! DECLARATIVELY by the USBHostTransportComponent (param 16, `TransportSupportsCarPlay`) below — NOT
-//! by declaring wired. (Device-verified 2026-07-05; ref ncm_carplayd/ccpa/probes/iap2_auth.c:326-332.)
+//! source=Device). It is FALSE unless the app pushed `carplay_start_session.wired` (`config.rs`),
+//! in which case `iap2d` also answers `0x4300` with `0x4301` (`session::StartSessionFlow`).
+//! Recorded wired run (2026-07-02, pair declared): the iPhone sent `0x4300` and stopped using the
+//! mDNS path. NCM was up — after `0x4301` the iPhone neighbour-resolved the `0x4301` address on the
+//! NCM link — but it opened no TCP connection to the AirPlay port, both for a `0x4301` with params
+//! 3/4/5 absent (address + port only) and for one with param 4 as 32 raw bytes; in both the address
+//! was that of a bridged third host, not the adapter. With the pair undeclared the bearer comes up
+//! through the USBHostTransportComponent (param 16, `TransportSupportsCarPlay`) and Bonjour. OCBM's
+//! `0x4301` path (param 4 = pairing id UTF-8, the adapter's own link-local address) is the lever
+//! above; default off.
 
 use crate::spec;
 
@@ -451,6 +456,91 @@ pub fn declared_sent_ids(ident_body: &[u8]) -> Vec<u16> {
     Vec::new()
 }
 
+/// `ident_body` with `0x4301 CarPlayStartSession` appended to param 6 (MessagesSentByAccessory)
+/// and `0x4300 CarPlayAvailability` appended to param 7 (MessagesReceivedFromDevice). Every other
+/// byte is kept. An id already listed is not added twice.
+///
+/// This is how the pushed `carplay_start_session.wireless` lever reaches the Bluetooth-time
+/// Identify: the builder's `Wireless` arm stays byte-pinned and this runs on its output only when
+/// the lever is on. (The wired arm uses the builder's own `declare_wired`.)
+pub fn declare_start_session_pair(ident_body: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(ident_body.len() + 4);
+    let mut i = 0;
+    while i + 4 <= ident_body.len() {
+        let glen = u16::from_be_bytes([ident_body[i], ident_body[i + 1]]) as usize;
+        let pid = u16::from_be_bytes([ident_body[i + 2], ident_body[i + 3]]);
+        if glen < 4 || i + glen > ident_body.len() {
+            break;
+        }
+        let value = &ident_body[i + 4..i + glen];
+        let extra = match pid {
+            spec::ident::MESSAGES_SENT_BY_ACCESSORY => Some(spec::MSG_CAR_PLAY_START_SESSION),
+            spec::ident::MESSAGES_RECEIVED_FROM_DEVICE => Some(spec::MSG_CAR_PLAY_AVAILABILITY),
+            _ => None,
+        };
+        match extra {
+            Some(id) if !value.chunks_exact(2).any(|c| c == id.to_be_bytes()) && glen + 2 <= usize::from(u16::MAX) => {
+                out.extend_from_slice(&((glen + 2) as u16).to_be_bytes());
+                out.extend_from_slice(&pid.to_be_bytes());
+                out.extend_from_slice(value);
+                out.extend_from_slice(&id.to_be_bytes());
+            }
+            _ => out.extend_from_slice(&ident_body[i..i + glen]),
+        }
+        i += glen;
+    }
+    out.extend_from_slice(&ident_body[i..]);
+    out
+}
+
+/// `ident_body` with `TransportSupportsThemeAssets` (sub 5, `<none>`) appended to param 16
+/// `USBHostTransportComponent` and param 24 `WirelessCarPlayTransportComponent`, whichever the
+/// body carries (Apple's table: sub 5 of both, optional). Sub 5 follows the group's last
+/// sub-parameter (4 `TransportSupportsCarPlay`). Every other byte is kept; a group that already
+/// has sub 5 is not changed. Applied only under the pushed `carplay_start_session.theme_assets`
+/// lever.
+pub fn declare_transport_theme_assets(ident_body: &[u8]) -> Vec<u8> {
+    const SUB_THEME_ASSETS: u16 = 5;
+    let has_sub = |value: &[u8]| {
+        let mut i = 0;
+        while i + 4 <= value.len() {
+            let l = u16::from_be_bytes([value[i], value[i + 1]]) as usize;
+            if l < 4 || i + l > value.len() {
+                return true; // not a sub-parameter list this function understands: leave it
+            }
+            if u16::from_be_bytes([value[i + 2], value[i + 3]]) == SUB_THEME_ASSETS {
+                return true;
+            }
+            i += l;
+        }
+        i != value.len()
+    };
+    let mut out = Vec::with_capacity(ident_body.len() + 4);
+    let mut i = 0;
+    while i + 4 <= ident_body.len() {
+        let glen = u16::from_be_bytes([ident_body[i], ident_body[i + 1]]) as usize;
+        let pid = u16::from_be_bytes([ident_body[i + 2], ident_body[i + 3]]);
+        if glen < 4 || i + glen > ident_body.len() {
+            break;
+        }
+        let value = &ident_body[i + 4..i + glen];
+        let transport = pid == spec::ident::USB_HOST_TRANSPORT_COMPONENT
+            || pid == spec::ident::WIRELESS_CAR_PLAY_TRANSPORT_COMPONENT;
+        if transport && !has_sub(value) && glen + 4 <= usize::from(u16::MAX) {
+            out.extend_from_slice(&((glen + 4) as u16).to_be_bytes());
+            out.extend_from_slice(&pid.to_be_bytes());
+            out.extend_from_slice(value);
+            out.extend_from_slice(&[0x00, 0x04]);
+            out.extend_from_slice(&SUB_THEME_ASSETS.to_be_bytes());
+        } else {
+            out.extend_from_slice(&ident_body[i..i + glen]);
+        }
+        i += glen;
+    }
+    out.extend_from_slice(&ident_body[i..]);
+    out
+}
+
 /// The innermost Identify builder: explicit metadata `policy`, `skip` and pushed `add` list.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_ident_info_full(
@@ -584,7 +674,8 @@ pub(crate) fn build_ident_info_full(
     //   included (predates 5.0; unaffected by the 5.1/5.2 reverts).
     //
     // WIRED (USB): unchanged — the full base list, plus the 0x4301/0x4300 pair only when
-    //   declare_wired (callers pass false; the USBHostTransportComponent param 16 brings CarPlay up
+    //   declare_wired (`iap2d` passes the pushed `carplay_start_session.wired` lever, default
+    //   false; without the pair the USBHostTransportComponent param 16 brings CarPlay up
     //   declaratively).
     let (sent, rcv) = if matches!(transport, TransportComponent::Wireless { .. }) {
         let mut s = Vec::new();
@@ -937,6 +1028,13 @@ pub(crate) fn build_ident_info_full(
         let mut g30 = Tlv::new();
         g30.u16v(sub::IDENTIFIER, 42); // sub 0
         g30.str(sub::NAME, "RouteGuidance"); // sub 1
+        // F-14: pushed limit subs 2-8 (`iapConfig.routeGuidanceDisplay`). Never on the BT-time
+        // `Wireless` arm, whose Identify stays byte-pinned. Empty = the historical subs 0/1 only.
+        if !matches!(transport, TransportComponent::Wireless { .. }) {
+            for &(id, v) in &identity.route_guidance_limits {
+                g30.u16v(id, v);
+            }
+        }
         push(
             exclude,
             spec::ident::ROUTE_GUIDANCE_DISPLAY_COMPONENT,
@@ -1845,6 +1943,7 @@ mod tests {
             ],
             color_hex: Some("#1A2B3C".into()),
             location_caps: None,
+            route_guidance_limits: Vec::new(),
             status_caps: Some(vec![
                 vehicle_status::RANGE,
                 vehicle_status::RANGE_ELECTRIC,
@@ -2092,6 +2191,52 @@ mod tests {
         id.status_caps = Some(Vec::new());
         let empty = build_ident_info_with("CarLink", transport, false, &id);
         assert!(top_level_param_ids(&empty).contains(&spec::ident::VEHICLE_STATUS_COMPONENT));
+    }
+
+    /// EV routing declaration (plan O03) end to end from the app-pushed YAML: electric engine,
+    /// one connector with power, param-21 subs 11 RangeElectric / 21 ElectricChargeInfo /
+    /// 30 MaxRangeInfo. Sub ids: `tools/i2mspec_dump.py --message 0x1D01 --text`. No EV keys
+    /// pushed -> the whole wired Identify equals the default emission.
+    #[test]
+    fn ev_routing_yaml_reaches_params_20_and_21_and_off_is_default() {
+        use crate::spec::ident::vehicle_info as sub;
+        let transport = TransportComponent::Usb { cp_iface: 1 };
+        let off: crate::config::Iap2Config = serde_yaml::from_slice(b"metadata:\n  tier: proven\n").unwrap();
+        assert_eq!(
+            build_ident_info_with("CarLink", transport, false, &off.vehicle_identity()),
+            build_ident_info("CarLink", transport, false),
+            "no EV keys pushed -> default Identify bytes"
+        );
+
+        let y = "iapConfig:\n  vehicleInfo:\n    engineTypes: [electric]\n    chargingConnectors:\n      - type: nacs_dc\n        powerWatts: 250000\n  vehicleStatus:\n    capabilities: [rangeElectric, electricChargeInfo, maxRangeInfo]\n";
+        let on: crate::config::Iap2Config = serde_yaml::from_slice(y.as_bytes()).unwrap();
+        let body = build_ident_info_with("CarLink", transport, false, &on.vehicle_identity());
+
+        let mut g20 = Tlv::new();
+        g20.u16v(sub::IDENTIFIER, 2);
+        g20.str(sub::NAME, "CarLink");
+        g20.u8v(sub::ENGINE_TYPE, sub::ENGINE_TYPE_ELECTRIC);
+        g20.str(sub::DISPLAY_NAME, "CarLink");
+        g20.u8v(sub::SUPPORTED_CHARGING_CONNECTORS, sub::SUPPORTED_CHARGING_CONNECTORS_NACS_DC_);
+        g20.u32v(sub::POWER_FOR_CONNECTOR_TYPE_NACS_DC, 250_000);
+        assert_eq!(
+            top_level_param_value(&body, spec::ident::VEHICLE_INFORMATION_COMPONENT).unwrap(),
+            g20.0
+        );
+        // Exact bytes of param 21's value: Identifier 3, Name, presence flags 11 / 21 / 30.
+        let mut want = vec![0x00, 0x06, 0x00, 0x00, 0x00, 0x03, 0x00, 0x0C, 0x00, 0x01];
+        want.extend_from_slice(b"CarLink\0");
+        want.extend_from_slice(&[0x00, 0x04, 0x00, 11, 0x00, 0x04, 0x00, 21, 0x00, 0x04, 0x00, 30]);
+        assert_eq!(
+            top_level_param_value(&body, spec::ident::VEHICLE_STATUS_COMPONENT).unwrap(),
+            want
+        );
+        // The BT-time (wireless) Identify stays the baseline whatever is pushed.
+        let w = TransportComponent::Wireless { bt_mac: [0, 1, 2, 3, 4, 5] };
+        assert_eq!(
+            build_ident_info_with("CarLink", w, false, &on.vehicle_identity()),
+            build_ident_info("CarLink", w, false)
+        );
     }
 
     /// The byte-pin is ONE arm, not "everything that isn't USB". docs/carplay/04_CAPABILITIES_AND_CONFIG.md scopes the app-pushed
@@ -2425,6 +2570,117 @@ mod tests {
         }
     }
 
+    /// Golden: the default (proven tier, baseline identity, no `add`, no param-30 limits) Usb and
+    /// AirPlayTunnel Identify bodies, captured from the builder at commit 9e021da (before L08/L09/
+    /// F-14). Pins that nothing pushed = byte-identical Identify on both table-driven arms.
+    #[test]
+    fn default_usb_and_tunnel_identify_match_the_pre_phase4_golden() {
+        fn hex(parts: &[&str]) -> Vec<u8> {
+            let s: String = parts.concat();
+            (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+        }
+        let usb = hex(&[
+            "001100004361724c696e6b2d6230646600001800014d616769632d4361722d4c696e6b2d312e303000000f00024d6167",
+            "6963205465632e0000180003323032352e30322e32352e313532313632366100000a0004312e302e3000000a0005312e",
+            "302e3000001e000641545000500252005203415a415b415c415d415e415f41604161001200074e0a4e0b4e0e41555001",
+            "5201520200050008020006000900000007000c656e000007000d656e000028001000060000000100110001494150322d",
+            "555342486f7374000004000200050003010004000400310014000600000002001100014361724c696e6b2d6230646600",
+            "0005000200001100064361724c696e6b2d6230646600001c001e00060000002a00120001526f75746547756964616e63",
+            "6500",
+        ]);
+        let tunnel = hex(&[
+            "001100004361724c696e6b2d6230646600001800014d616769632d4361722d4c696e6b2d312e303000000f00024d6167",
+            "6963205465632e0000180003323032352e30322e32352e313532313632366100000a0004312e302e3000000a0005312e",
+            "302e3000000e000650005002520052034154000c0007500152015202415500050008020006000900000007000c656e00",
+            "0007000d656e00002b001100060000000100130001494150322d426c7565746f6f74680000040002000a000302000000",
+            "000100310014000600000001001100014361724c696e6b2d62306466000005000200001100064361724c696e6b2d6230",
+            "6466000024001800060000000200120001494150322d576972656c657373000004000200040004001c001e0006000000",
+            "2a00120001526f75746547756964616e636500",
+        ]);
+        let id = crate::config::VehicleIdentity::baseline();
+        let t = crate::features::Tier::Proven;
+        let mk = |tr| build_ident_info_full("CarLink-b0df", tr, false, &[], pol(t), &[], &[], &id);
+        assert_eq!(mk(TransportComponent::Usb { cp_iface: 1 }), usb);
+        assert_eq!(mk(TransportComponent::AirPlayTunnel { bt_mac: [2, 0, 0, 0, 0, 1] }), tunnel);
+        // A pushed config that resolves nothing new keeps the golden too.
+        let cfg: crate::config::Iap2Config =
+            serde_yaml::from_slice(b"metadata:\n  tier: proven\n  add: []\niapConfig: {}\n").unwrap();
+        let mk2 = |tr| build_ident_info_full("CarLink-b0df", tr, false, &[], pol(t), &[], &[], &cfg.vehicle_identity());
+        assert_eq!(mk2(TransportComponent::Usb { cp_iface: 1 }), usb);
+    }
+
+    /// L08 / L09: `now_playing_set` adds exactly 0x5003 to param 6 on Usb and AirPlayTunnel;
+    /// `power_source` adds exactly 0xAE03 to param 6 on Usb only. No other byte moves except the
+    /// param-6 group length. BT-time arm: unchanged.
+    #[test]
+    fn add_now_playing_set_and_power_source_change_only_param6() {
+        use crate::features::Tier;
+        let id = crate::config::VehicleIdentity::baseline();
+        for tier in [Tier::Proven, Tier::Extended, Tier::Capability] {
+            for transport in [ARMS[0], ARMS[1]] {
+                let base = ident_with_add(transport, tier, &[], &[], &id);
+                for (row, msg, usb_only) in [("now_playing_set", 0x5003u16, false), ("power_source", 0xAE03, true)] {
+                    let got = ident_with_add(transport, tier, &[row], &[], &id);
+                    let declared = !(usb_only && matches!(transport, TransportComponent::AirPlayTunnel { .. }));
+                    let mut want6 = declared_sent_ids(&base);
+                    if declared {
+                        want6.push(msg);
+                    }
+                    assert_eq!(declared_sent_ids(&got), want6, "{row} {transport:?} {tier:?}");
+                    assert_eq!(top_level_param_ids(&got), top_level_param_ids(&base));
+                    for p in top_level_param_ids(&base) {
+                        if p != spec::ident::MESSAGES_SENT_BY_ACCESSORY {
+                            assert_eq!(top_level_param_value(&got, p), top_level_param_value(&base, p), "param {p}");
+                        }
+                    }
+                }
+            }
+        }
+        let bt = ARMS[2];
+        assert_eq!(
+            ident_with_add(bt, Tier::Proven, &["now_playing_set", "power_source"], &[], &id),
+            proven_ident_body("CarLink", bt)
+        );
+    }
+
+    /// F-14: pushed param-30 limit subs 2-8 follow subs 0/1 in ascending order on Usb and
+    /// AirPlayTunnel; the BT-time arm keeps its pinned param 30; nothing else changes.
+    #[test]
+    fn param30_limits_from_pushed_config() {
+        use spec::ident::route_guidance as sub;
+        let base_id = crate::config::VehicleIdentity::baseline();
+        let mut id = base_id.clone();
+        id.route_guidance_limits = vec![
+            (sub::MAX_CURRENT_ROAD_NAME_LENGTH, 40),
+            (sub::MAX_DESTINATION_NAME_LENGTH, 30),
+            (sub::MAX_GUIDANCE_MANEUVER_STORAGE_CAPACITY, 0),
+            (sub::MAX_LANE_GUIDANCE_STORAGE_CAPACITY, 0),
+        ];
+        for transport in [ARMS[0], ARMS[1]] {
+            let t = crate::features::Tier::Proven;
+            let base = ident_with_add(transport, t, &[], &[], &base_id);
+            let got = ident_with_add(transport, t, &[], &[], &id);
+            let mut want = Tlv::new();
+            want.u16v(sub::IDENTIFIER, 42);
+            want.str(sub::NAME, "RouteGuidance");
+            want.u16v(2, 40);
+            want.u16v(3, 30);
+            want.u16v(6, 0);
+            want.u16v(8, 0);
+            assert_eq!(top_level_param_value(&got, 30).unwrap(), want.0, "{transport:?}");
+            // Sub-TLV bytes: [00 06 00 02 00 28] = MaxCurrentRoadNameLength 40.
+            let v = top_level_param_value(&got, 30).unwrap();
+            assert!(v.windows(6).any(|w| w == [0x00, 0x06, 0x00, 0x02, 0x00, 0x28]));
+            for p in top_level_param_ids(&base) {
+                if p != spec::ident::ROUTE_GUIDANCE_DISPLAY_COMPONENT {
+                    assert_eq!(top_level_param_value(&got, p), top_level_param_value(&base, p), "param {p}");
+                }
+            }
+        }
+        let bt = ARMS[2];
+        assert_eq!(ident_with_add(bt, crate::features::Tier::Proven, &[], &[], &id), proven_ident_body("CarLink", bt));
+    }
+
     /// The BT-time Identify is byte-identical with any `add` list and any pushed identity.
     #[test]
     fn add_never_reaches_the_bt_time_identify() {
@@ -2563,5 +2819,98 @@ mod tests {
         assert_eq!(declared_sent_ids(&body), vec![0x5000, 0x5002, 0x5200, 0x5203, 0x4154]);
         assert!(declared_sent_ids(&[]).is_empty());
         assert!(declared_sent_ids(&[0x00, 0x09, 0x00, 0x06, 0x50]).is_empty()); // truncated group
+    }
+
+    /// The `carplay_start_session.wireless` lever on the Bluetooth-time Identify: the pinned body
+    /// (`bt_time_identify_is_byte_pinned_whole_body`) with `43 01` appended to param 6 and `43 00`
+    /// to param 7, the two group lengths raised by 2, and no other byte changed.
+    #[test]
+    fn bt_identify_with_the_start_session_pair_is_the_pinned_body_plus_four_bytes() {
+        let transport = TransportComponent::Wireless { bt_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01] };
+        let pinned = build_ident_info("CarLink-b0df", transport, false);
+        assert_eq!(pinned.len(), 301);
+        let on = declare_start_session_pair(&pinned);
+        assert_eq!(on.len(), 305);
+
+        let p6_off = [0x00, 0x06, 0x00, 0x06, 0x57, 0x03];
+        let p7_off = [0x00, 0x0E, 0x00, 0x07, 0x4E, 0x0A, 0x4E, 0x0B, 0x57, 0x02, 0x4E, 0x0D, 0x4E, 0x0E];
+        let p6_on = [0x00, 0x08, 0x00, 0x06, 0x57, 0x03, 0x43, 0x01];
+        let p7_on = [
+            0x00, 0x10, 0x00, 0x07, 0x4E, 0x0A, 0x4E, 0x0B, 0x57, 0x02, 0x4E, 0x0D, 0x4E, 0x0E, 0x43, 0x00,
+        ];
+        let at = pinned.windows(p6_off.len()).position(|w| w == p6_off).expect("param 6 in the pinned body");
+        assert_eq!(&pinned[at + 6..at + 20], &p7_off, "param 7 follows param 6");
+        let mut want = pinned[..at].to_vec();
+        want.extend_from_slice(&p6_on);
+        want.extend_from_slice(&p7_on);
+        want.extend_from_slice(&pinned[at + 20..]);
+        assert_eq!(on, want);
+
+        assert_eq!(declared_sent_ids(&on), vec![0x5703, 0x4301]);
+        assert_eq!(declared_sent_ids(&pinned), vec![0x5703], "lever off: the pinned list");
+        assert_eq!(declare_start_session_pair(&on), on, "an id already listed is not added twice");
+    }
+
+    /// The wired arm declares the pair through `declare_wired`; the post-processor yields the same
+    /// bytes, and `declare_wired = false` (the lever off) is the body `iap2d` has been sending.
+    #[test]
+    fn wired_identify_declares_the_pair_only_with_declare_wired() {
+        let usb = TransportComponent::Usb { cp_iface: 1 };
+        let off = build_ident_info("CarLink", usb, false);
+        let on = build_ident_info("CarLink", usb, true);
+        assert_eq!(on.len(), off.len() + 4);
+        assert!(!declared_sent_ids(&off).contains(&0x4301));
+        assert_eq!(declared_sent_ids(&on).last(), Some(&0x4301), "0x4301 is appended last in param 6");
+        assert_eq!(declare_start_session_pair(&off), on);
+        // Param 7 ends with 0x4300 and is followed by param 8.
+        let tail = [0x43, 0x00, 0x00, 0x05, 0x00, 0x08, 0x02];
+        assert!(on.windows(tail.len()).any(|w| w == tail));
+        assert!(!off.windows(2).any(|w| w == [0x43, 0x00] || w == [0x43, 0x01]), "lever off: neither id is present");
+    }
+
+    /// `carplay_start_session.theme_assets`: sub 5 `TransportSupportsThemeAssets` appended to the
+    /// transport component (param 24 on Bluetooth, param 16 on USB); nothing else changes.
+    #[test]
+    fn transport_theme_assets_flag_is_four_bytes_in_the_transport_component() {
+        let bt = TransportComponent::Wireless { bt_mac: [0x02, 0x00, 0x00, 0x00, 0x00, 0x01] };
+        let pinned = build_ident_info("CarLink-b0df", bt, false);
+        let on = declare_transport_theme_assets(&pinned);
+        // Pinned param 24: `00 24 00 18 … 00 04 00 02 00 04 00 04`; with sub 5: `00 28 00 18 … 00 04 00 05`.
+        let tail_off = [0x00, 0x04, 0x00, 0x02, 0x00, 0x04, 0x00, 0x04];
+        let at = pinned.windows(4).position(|w| w == [0x00, 0x24, 0x00, 0x18]).expect("param 24");
+        assert_eq!(&pinned[at + 0x24 - 8..at + 0x24], &tail_off);
+        let mut want = pinned[..at].to_vec();
+        want.extend_from_slice(&[0x00, 0x28, 0x00, 0x18]);
+        want.extend_from_slice(&pinned[at + 4..at + 0x24]);
+        want.extend_from_slice(&[0x00, 0x04, 0x00, 0x05]);
+        want.extend_from_slice(&pinned[at + 0x24..]);
+        assert_eq!(on, want);
+        assert_eq!(on.len(), 305);
+        assert_eq!(declare_transport_theme_assets(&on), on, "not added twice");
+        // Both levers together: 301 + 4 + 4.
+        assert_eq!(declare_start_session_pair(&on).len(), 309);
+
+        let usb = TransportComponent::Usb { cp_iface: 1 };
+        let off = build_ident_info("CarLink", usb, true);
+        let on = declare_transport_theme_assets(&off);
+        assert_eq!(on.len(), off.len() + 4);
+        // Param 16 ends `… 00 05 00 03 <iface> 00 04 00 04`, then sub 5.
+        let needle = [0x00, 0x05, 0x00, 0x03, 0x01, 0x00, 0x04, 0x00, 0x04, 0x00, 0x04, 0x00, 0x05];
+        assert!(on.windows(needle.len()).any(|w| w == needle));
+        assert!(!off.windows(needle.len()).any(|w| w == needle));
+        let head = [0x00, 0x10, 0x00, 0x06, 0x00, 0x00, 0x00, 0x01]; // pid 16, then sub 0 = id 1
+        let g16 = off.windows(head.len()).position(|w| w == head).expect("param 16") - 2;
+        assert_eq!(on[g16 + 1], off[g16 + 1] + 4, "param 16 group length + 4");
+        assert_eq!(&on[..g16], &off[..g16]);
+    }
+
+    #[test]
+    fn declare_start_session_pair_keeps_a_malformed_body() {
+        for bad in [&[][..], &[0x00][..], &[0x00, 0x20, 0x00, 0x18, 0x57][..]] {
+            assert_eq!(declare_transport_theme_assets(bad), bad);
+        }
+        for bad in [&[][..], &[0x00][..], &[0x00, 0x03, 0x00, 0x06][..], &[0x00, 0x20, 0x00, 0x06, 0x57][..]] {
+            assert_eq!(declare_start_session_pair(bad), bad);
+        }
     }
 }

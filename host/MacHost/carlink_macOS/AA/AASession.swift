@@ -23,10 +23,13 @@ protocol AAByteTransport: AnyObject {
     func close()
     /// Frames queued but not yet on the wire, for droppable traffic to back off. 0 = unknown/none.
     var writeBacklog: Int { get }
+    /// `ProcessInfo.systemUptime` of the last inbound byte (P-03 link watchdog); nil = not tracked.
+    var lastInboundUptime: TimeInterval? { get }
 }
 
 extension AAByteTransport {
     var writeBacklog: Int { 0 }
+    var lastInboundUptime: TimeInterval? { nil }
 }
 
 final class AASession: @unchecked Sendable {
@@ -69,6 +72,31 @@ final class AASession: @unchecked Sendable {
     var onVideoFocus: ((Bool) -> Void)?
     /// P-02 display hold: true = withhold presentation, false = present. Any thread.
     var onVideoHold: ((Bool) -> Void)?
+    /// P-03: true = no inbound bytes for `AALinkWatchdog.staleAfter`, false = data resumed. Any thread.
+    var onLinkStale: ((Bool) -> Void)?
+    /// P-03 watchdog state. Under `touchLock` (polled from the sender tick).
+    private var linkWatchdog = AALinkWatchdog()
+    /// Set when the watchdog closed the transport; read at session end for the cause.
+    private var linkLost = false
+    /// P-01: parameter-set history of the main video channel. Session thread only.
+    private var codecConfigs = AACodecConfigTracker()
+    /// LV-156: pointer state of the multi-pointer touch path. `inputQueue` only.
+    private var multiTouch = AAMultiTouch()
+    /// Plan A04: decoder of the cluster video sink (`cap.cluster`); nil when not declared.
+    private let clusterDecoder: VideoDecoder?
+    /// Plan A04: the first cluster frame of each cluster START (window open). Any thread.
+    var onClusterFrame: (() -> Void)?
+    /// Cluster lane state. Session thread only.
+    private var clusterSessionId: Int64 = 0
+    private var clusterConfigured = false
+    private var clusterSawKeyframe = false
+    private var clusterFrames = 0
+    private var clusterFirstFrameSignalled = false
+    private var clusterConfigs = AACodecConfigTracker()
+    /// LV-144 (LIVI): cluster video focus only after the main stream runs. True while a cluster
+    /// SETUP waits for the main stream.
+    private var clusterFocusPending = false
+    private var mainVideoRunning = false
     /// P-02 gate. Under `touchLock` (session thread and the ping timer both touch it).
     private var seedGate = AASeedKeyframeGate(
         enabled: ProcessInfo.processInfo.environment["AA_SEED_IDR"] != "0",
@@ -170,6 +198,9 @@ final class AASession: @unchecked Sendable {
     /// `sensorFeed` is guarded by `sensorLock`; the timer runs on `sensorQueue` only while a type
     /// is started.
     private lazy var sensorFeed = AASensorFeed(declared: cap.locationSensorTypes)
+    /// FUEL / VEHICLE_ENERGY_MODEL sensors (profile option `androidAuto.shareEVData`;
+    /// AAEVSensor.swift), fed from `AccessoryFeedsService.evProfile()`. Guarded by `sensorLock`.
+    private lazy var evFeed = AAEVFeed(declared: cap.evDeclaration.sensorTypes)
     private var sensorTimer: DispatchSourceTimer?
     private let sensorQueue = DispatchQueue(label: "com.carlink.aa.sensor", qos: .utility)
     /// Timer period; under `AASensorFeed.minPeriodMs`.
@@ -224,6 +255,7 @@ final class AASession: @unchecked Sendable {
 
     init?(transport: AAByteTransport, decoder: VideoDecoder, p12Path: String, p12Password: String,
           capability: AACapability, audio: AudioPlayer? = nil, transportLabel: String = "wired",
+          clusterDecoder: VideoDecoder? = nil,
           log: @escaping (String) -> Void) {
         // Start-path steps are logged one by one: a start that stops here leaves the last line as
         // the place it stopped (2026-12-07: the identity read blocked with nothing logged).
@@ -250,6 +282,7 @@ final class AASession: @unchecked Sendable {
         self.audio = audio
         self.transport = transport
         self.decoder = decoder
+        self.clusterDecoder = capability.cluster != nil ? clusterDecoder : nil
         self.tls = tls
         self.transportLabel = transportLabel
         self.log = log
@@ -359,6 +392,25 @@ final class AASession: @unchecked Sendable {
         let ev = AAInputEvent.touch(x: x, y: y, action: action,
                                     timestamp: AAInputEvent.touchTimestamp(sessionStart: start, now: Date()))
         submitInput(ev, label: nil)
+    }
+
+    /// LV-156: enqueue one batch of pointer phases (the two-finger path), in the advertised
+    /// touchscreen space. `AAMultiTouch` turns it into DOWN / POINTER_DOWN / MOVED / POINTER_UP / UP
+    /// frames; all frames of a batch carry the enqueue timestamp. Thread-safe.
+    func enqueueTouchPoints(_ points: [AAMultiTouch.Point]) {
+        let ts = AAInputEvent.touchTimestamp(sessionStart: start, now: Date())
+        inputQueue.async { [weak self] in
+            guard let self else { return }
+            let frames = self.multiTouch.apply(points)
+            for f in frames {
+                let ok = self.sendEnc(AAWire.chInput, AAWire.inputReport, control: false,
+                                      AAInputEvent.touchFrame(f, timestamp: ts).body())
+                if f.action == AAWire.inputActionPointerDown || f.action == AAWire.inputActionPointerUp {
+                    self.log("-> touch \(f.action == AAWire.inputActionPointerDown ? "POINTER_DOWN" : "POINTER_UP") "
+                             + "index=\(f.actionIndex) pointers=\(f.pointers.map { "\($0.id)@\($0.x),\($0.y)" }.joined(separator: " ")) sent=\(ok)")
+                }
+            }
+        }
     }
 
     /// Best-effort clean teardown (called at app quit): send BYEBYE, then drop the
@@ -644,6 +696,7 @@ final class AASession: @unchecked Sendable {
         if cap.metadata.mediaPlayback { declared.append(AAWire.chMediaPlayback) }
         if cap.metadata.navigationStatus { declared.append(AAWire.chNavigationStatus) }
         if cap.metadata.phoneStatus { declared.append(AAWire.chPhoneStatus) }
+        if let cl = cap.cluster { declared.append(cl.channel) }
         log("<- SERVICE_DISCOVERY_REQUEST; -> SERVICE_DISCOVERY_RESPONSE: "
             + declared.map { "\($0)(\(AAWire.channelName($0)))" }.joined(separator: " "))
         if cap.telephonySink {
@@ -660,6 +713,7 @@ final class AASession: @unchecked Sendable {
         if cap.hasMargins {
             log("declaring margins \(cap.margins.w)x\(cap.margins.h) — visible \(cap.touchSize.w)x\(cap.touchSize.h) inside \(cap.resolution.size.w)x\(cap.resolution.size.h); touch in visible space")
         }
+        log(cap.insetsPlan.logLine)
         let sd = AAWire.serviceDiscoveryResponse(for: cap)
         if cap.provideLocation {
             let r = LocationFeedService.shared.reading()
@@ -668,8 +722,16 @@ final class AASession: @unchecked Sendable {
                 + (AASensorFeed.isSimulated(r.kind) ? " SIMULATED" : "")
                 + (Self.locationTimestampEpochMs ? "; AA_LOCATION_TS=epoch_ms" : ""))
         }
-        sensorLock.lock(); let feed0 = sensorFeed; sensorLock.unlock()
+        if !cap.evDeclaration.sensorTypes.isEmpty {
+            let d = cap.evDeclaration
+            log("EV sensors DECLARED: types " + d.sensorTypes.map(String.init).joined(separator: ",")
+                + " (6 FUEL, 23 VEHICLE_ENERGY_MODEL); fuel types " + d.fuelTypes.map(String.init).joined(separator: ",")
+                + "; EV connector types " + (d.connectorTypes.isEmpty ? "none" : d.connectorTypes.map(String.init).joined(separator: ","))
+                + "; values SIMULATED (Window > Vehicle Data)")
+        }
+        sensorLock.lock(); let feed0 = sensorFeed; let ev0 = evFeed; sensorLock.unlock()
         AASensorStatus.shared.publish(feed0, active: true)
+        AAEVStatus.shared.publish(ev0, active: true)
         if cap.videoCodecHEVC { log("declaring video codec H.265 (tier \(cap.resolution.rawValue)\(ProcessInfo.processInfo.environment["AA_HEVC"] == "1" ? ", AA_HEVC forced" : "")\(cap.hevcAllowed ? "" : ", profile disallows HEVC"))") }
         if cap.metadata.any {
             log("metadata services DECLARED: "
@@ -694,6 +756,7 @@ final class AASession: @unchecked Sendable {
         if remoteByebye { endCauseStore = .remoteByebye }
         else if shutdownRequested { if !endCauseStore.isLocalIntent { endCauseStore = .boxModeChange } }
         else if decryptFailed { endCauseStore = .decryptFailure }
+        else if linkLost { endCauseStore = .linkLost }
         else { endCauseStore = .transportClosed }
         let cause = endCauseStore
         let wasMic = micActive; micActive = false
@@ -705,6 +768,7 @@ final class AASession: @unchecked Sendable {
         let endReason = remoteByebye ? "remote BYEBYE"
             : shutdownRequested ? "local shutdown"
             : decryptFailed ? "decrypt failure (no BYEBYE sent)"
+            : linkLost ? "link lost (watchdog)"
             : "transport closed (stream ended / stall)"
         log("session ended: \(endReason) cause=\(cause.rawValue)")
     }
@@ -715,10 +779,12 @@ final class AASession: @unchecked Sendable {
     /// declared (`androidAuto.provideLocation`). The first batch goes out on the next timer tick.
     private func startSensorFeed(type: UInt64, requested: Int64?) {
         sensorLock.lock()
-        let period = sensorFeed.start(type: type, requestedPeriod: requested)
+        let isEV = evFeed.start(type: type)
+        let period = isEV ? nil : sensorFeed.start(type: type, requestedPeriod: requested)
         let snap = sensorFeed
+        let evSnap = evFeed
         var created: DispatchSourceTimer?
-        if period != nil, sensorTimer == nil {
+        if period != nil || isEV, sensorTimer == nil {
             let t = DispatchSource.makeTimerSource(queue: sensorQueue)
             t.schedule(deadline: .now(), repeating: .milliseconds(Self.sensorTickMs), leeway: .milliseconds(5))
             t.setEventHandler { [weak self] in self?.sensorTick() }
@@ -726,8 +792,14 @@ final class AASession: @unchecked Sendable {
             created = t
         }
         sensorLock.unlock()
+        if isEV {
+            log(AAEVFeed.startLine(type: type) + " (requested=\(requested.map(String.init) ?? "none"))")
+            AAEVStatus.shared.publish(evSnap, active: true)
+            created?.resume()
+            return
+        }
         guard let period else {
-            log("<- SENSOR_REQUEST type=\(type) — not a declared location-fed sensor, answered OK, nothing sent")
+            log("<- SENSOR_REQUEST type=\(type) — not a declared location-fed or EV sensor, answered OK, nothing sent")
             return
         }
         log(AASensorFeed.startLine(type: type, periodMs: period, requested: requested))
@@ -738,10 +810,14 @@ final class AASession: @unchecked Sendable {
     /// One scheduling step on `sensorQueue`: read the host location source, send what is due.
     private func sensorTick() {
         let now = Date()
+        let nowMs = DispatchTime.now().uptimeNanoseconds / 1_000_000
+        evTick(nowMs: nowMs)
+        sensorLock.lock(); let locationStarted = sensorFeed.isStarted; sensorLock.unlock()
+        guard locationStarted else { return }
         let reading = LocationFeedService.shared.reading(now: now)
         let epoch = Self.locationTimestampEpochMs
         sensorLock.lock()
-        let due = sensorFeed.poll(nowMs: DispatchTime.now().uptimeNanoseconds / 1_000_000,
+        let due = sensorFeed.poll(nowMs: nowMs,
                                   fix: reading.fix, feedEnabled: reading.feedEnabled, now: now,
                                   timestamp: { epoch ? UInt64(max(0, ($0.time.timeIntervalSince1970 * 1000).rounded())) : 0 })
         sensorLock.unlock()
@@ -759,16 +835,45 @@ final class AASession: @unchecked Sendable {
         }
     }
 
+    /// EV sensors: send what `AAEVFeed` finds due in the shared EV profile (request, then change).
+    private func evTick(nowMs: UInt64) {
+        sensorLock.lock(); let started = evFeed.isStarted; sensorLock.unlock()
+        guard started else { return }
+        let profile = AccessoryFeedsService.shared.evProfile()
+        sensorLock.lock()
+        let noData0 = evFeed.noData
+        let due = evFeed.poll(nowMs: nowMs, profile: profile)
+        let noDataSnap: AAEVFeed? = evFeed.noData != noData0 ? evFeed : nil
+        sensorLock.unlock()
+        if let noDataSnap {
+            log("AA EV requested type has no value in Window > Vehicle Data — nothing sent (sent on the next change)")
+            AAEVStatus.shared.publish(noDataSnap, active: true)
+        }
+        for b in due {
+            let ok = sendEnc(AAWire.chSensor, AAWire.sensorBatch, control: false, b.body)
+            sensorLock.lock()
+            let n = evFeed.noteWrite(b, written: ok)
+            let snap = evFeed
+            sensorLock.unlock()
+            AAEVStatus.shared.publish(snap, active: true)
+            log(n.map { AAEVFeed.sentLine(b, count: $0) } ?? "AA EV type=\(b.type) write failed")
+        }
+    }
+
     /// Session end: cancel the timer and report every started type as stopped.
     private func stopSensorFeed() {
         sensorLock.lock()
         let t = sensorTimer; sensorTimer = nil
         let stopped = sensorFeed.stop()
         let snap = sensorFeed
+        let evStopped = evFeed.stop()
+        let evSnap = evFeed
         sensorLock.unlock()
         t?.cancel()
         for type in stopped { log(AASensorFeed.stopLine(type: type)) }
+        for type in evStopped { log(AAEVFeed.stopLine(type: type)) }
         AASensorStatus.shared.publish(snap, active: false)
+        AAEVStatus.shared.publish(evSnap, active: false)
     }
 
     private func setEndCause(_ c: AAEndCause) { touchLock.lock(); endCauseStore = c; touchLock.unlock() }
@@ -798,6 +903,7 @@ final class AASession: @unchecked Sendable {
             log("P-02 seed hold released: \(why)")
             onVideoHold?(false)
         }
+        pollLinkWatchdog(now: now)
         guard due else { return }
         let ts = UInt64(now * 1_000_000_000)
         let ok = sendMsg(AAWire.chControl, AAWire.msgPingRequest, encrypted: enc, control: false, AAWire.pingRequest(ts))
@@ -807,6 +913,33 @@ final class AASession: @unchecked Sendable {
         touchLock.unlock()
         if n == 1 { log("-> PING_REQUEST #1 (encrypted=\(enc))") }
         if unanswered >= 5, n % 5 == 0 { log("AA ping: \(unanswered) unanswered of \(n) sent") }
+    }
+
+    /// P-03: staged link liveness from the transport's last inbound byte. A lost link closes the
+    /// transport, which ends `recvMsg` and the session (cause `linkLost`, restart with back-off).
+    private func pollLinkWatchdog(now: TimeInterval) {
+        guard let last = transport.lastInboundUptime else { return }
+        let age = max(0, now - last)
+        touchLock.lock()
+        let answered = pingSchedule.answered
+        let since = pingSchedule.unanswered(sentSince: last)
+        let ev = linkWatchdog.poll(rxAge: age, pingsAnswered: answered, unansweredSinceRx: since)
+        if case .lost = ev { linkLost = true }
+        touchLock.unlock()
+        switch ev {
+        case .none:
+            break
+        case .stale(let q):
+            log("AA link quiet: no inbound bytes for \(String(format: "%.1f", q)) s (\(since) head-unit pings unanswered) — frame withheld")
+            onLinkStale?(true)
+        case .resumed(let q):
+            log("AA link resumed after \(String(format: "%.1f", q)) s quiet")
+            onLinkStale?(false)
+        case .lost(let why):
+            log("AA link LOST: \(why) — closing the transport")
+            onLinkStale?(false)
+            transport.close()
+        }
     }
 
     private func eventLoop() {
@@ -880,7 +1013,15 @@ final class AASession: @unchecked Sendable {
             // Media setup on a sink: reply Config(READY); video also needs VideoFocus.
             if id == AAWire.mediaSetup {
                 _ = sendEnc(ch, AAWire.mediaConfig, control: false, AAWire.mediaConfigReady())
-                if ch == AAWire.chVideo {
+                if let cl = cap.cluster, ch == cl.channel {
+                    log("-> CLUSTER VIDEO CONFIG ready \(cl.resolution.size.w)x\(cl.resolution.size.h)@\(cl.frameRate == .fps60 ? 60 : 30) "
+                        + "display_id \(cl.displayId)")
+                    if mainVideoRunning { sendClusterFocus(reason: "after SETUP") }
+                    else {
+                        clusterFocusPending = true
+                        log("cluster VIDEO_FOCUS deferred until the main stream runs (LV-144)")
+                    }
+                } else if ch == AAWire.chVideo {
                     log("-> VIDEO CONFIG ready \(videoW)x\(videoH)@\(cap.frameRate == .fps60 ? 60 : 30) (codec confirmed at CODEC_CONFIG)")
                     // Spontaneous grant after SETUP — flagged unsolicited, as the reference does.
                     _ = sendEnc(AAWire.chVideo, AAWire.mediaVideoFocusNotification, control: false,
@@ -991,6 +1132,11 @@ final class AASession: @unchecked Sendable {
                 continue
             }
 
+            if let cl = cap.cluster, ch == cl.channel {
+                handleCluster(id: id, body: body)
+                continue
+            }
+
             switch (ch, id) {
             case (AAWire.chSensor, AAWire.sensorRequest):
                 let stype = AAWire.getFieldVarint(body, 1) ?? 0
@@ -1040,28 +1186,43 @@ final class AASession: @unchecked Sendable {
                 // boundary decodes the new stream against the old one's references.
                 resetVideoSession()
             case (AAWire.chVideo, AAWire.mediaCodecConfig):
-                // Annex-B parameter sets -> configure the decoder (H.264 SPS/PPS, or HEVC VPS/SPS/PPS
-                // when we declared H.265 — tiers above 1080p, see AACapability.Resolution.needsHEVC).
-                if cap.videoCodecHEVC, let (v, sp, pp) = AVCCFastPath.hevcParameterSetsFromAnnexB(body) {
-                    decoder.maxDecodeDepth = Self.aaStartupDecodeDepth
-                    decoder.configure(codec: .hevc, parameterSets: [v, sp, pp])
+                // P-01. Annex-B parameter sets -> configure the decoder (H.264 SPS/PPS, or HEVC
+                // VPS/SPS/PPS when we declared H.265 — tiers above 1080p). A resend with identical sets
+                // is a no-op in VideoDecoder.configure; CHANGED sets mid-stream rebuild the format
+                // (the decoder then waits for the next IDR). Slice NALs in the same body (an IDR sent
+                // with its parameter sets) are decoded as a frame below rather than dropped.
+                //
+                // AA lane, startup: AVSampleBufferDisplayLayer lazily inits its decoder on the first
+                // enqueue (~100 ms). We ACK each video frame on ENQUEUE, not on decode, so the phone
+                // keeps streaming and frames pile up during that one-time warm-up. A shallow FIFO
+                // sheds the overflow — and one shed P-frame breaks the whole P-chain until AA's next
+                // IDR. Open with a deep FIFO, then shrink to the steady-state depth once warm (below).
+                // CarPlay never touches maxDecodeDepth; its lane keeps VideoDecoder.defaultQueueDepth.
+                let content = AACodecConfigContent.classify(body, hevc: cap.videoCodecHEVC)
+                if let sets = content.parameterSets {
+                    let change = codecConfigs.note(sets)
+                    if change != .unchanged {
+                        decoder.maxDecodeDepth = Self.aaStartupDecodeDepth
+                        videoWarmShrunk = false
+                    }
+                    decoder.configure(codec: cap.videoCodecHEVC ? .hevc : .h264, parameterSets: sets)
                     configured = true
-                    log("<- CODEC_CONFIG (\(body.count) B) — HEVC decoder configured")
-                } else if let (s, p) = AVCCFastPath.h264ParameterSetsFromAnnexB(body) {
-                    // AA lane, startup: AVSampleBufferDisplayLayer lazily inits its decoder on the
-                    // first enqueue (~100 ms). We ACK each video frame on ENQUEUE, not on decode, so
-                    // the phone keeps streaming and frames pile up during that one-time warm-up. A
-                    // shallow FIFO sheds the overflow — and one shed P-frame breaks the whole P-chain
-                    // until AA's next (sparse) IDR, which is the startup flash/pixelation. Open with a
-                    // deep FIFO to absorb the entire warm-up burst losslessly (frames drain in order,
-                    // none dropped), then shrink to a live steady-state depth once warm (below).
-                    // CarPlay never touches maxDecodeDepth; its lane keeps VideoDecoder.defaultQueueDepth.
-                    decoder.maxDecodeDepth = Self.aaStartupDecodeDepth
-                    decoder.configure(codec: .h264, parameterSets: [s, p])
-                    configured = true
-                    log("<- CODEC_CONFIG (\(body.count) B) — decoder configured")
+                    switch change {
+                    case .first:
+                        log("<- CODEC_CONFIG (\(body.count) B) — \(cap.videoCodecHEVC ? "HEVC " : "")decoder configured"
+                            + (content.hasSlices ? "; carries slice data (keyframe=\(content.hasKeyframe)) — decoding it" : ""))
+                    case .changed:
+                        log("<- CODEC_CONFIG (\(body.count) B) — parameter sets CHANGED mid-stream "
+                            + "(change #\(codecConfigs.changes)); decoder reconfigured, waiting for the next IDR")
+                    case .unchanged:
+                        log("<- CODEC_CONFIG (\(body.count) B) — unchanged resend")
+                    }
+                } else {
+                    log("<- CODEC_CONFIG (\(body.count) B) — no complete \(cap.videoCodecHEVC ? "VPS/SPS/PPS" : "SPS/PPS") set; "
+                        + "decoder unchanged (configured=\(configured))")
                 }
                 if mediaAcksEnabled { _ = sendEnc(AAWire.chVideo, AAWire.mediaAck, control: false, AAWire.mediaAckBody(sessionId)) }
+                if content.hasSlices { decodeMainAccessUnit(body) }
             case (AAWire.chVideo, AAWire.mediaData):
                 // ACK the frame FIRST, before any decode work — the video channel is ack-windowed, so
                 // minimizing our contribution to the ack RTT keeps the phone's pipeline full (paired
@@ -1069,48 +1230,7 @@ final class AASession: @unchecked Sendable {
                 if mediaAcksEnabled { _ = sendEnc(AAWire.chVideo, AAWire.mediaAck, control: false, AAWire.mediaAckBody(sessionId)) }
                 // [timestamp u64 BE][Annex-B] -> strip 8, convert, decode.
                 if body.count > 8 {
-                    let au = body.subdata(in: (body.startIndex + 8)..<body.endIndex)
-                    if configured, let avcc = AVCCFastPath.annexBToAVCC(au) {
-                        let isKF = au.withUnsafeBytes { containsIDR($0) }
-                        dataCount += 1
-                        if !firstVideoFrameLogged {
-                            firstVideoFrameLogged = true
-                            log("first video frame received (\(au.count) B, keyframe=\(isKF))")
-                        }
-                        if isKF {
-                            log("IDR frame #\(dataCount) (\(au.count) B)")
-                            sawKeyframe = true
-                            touchLock.lock()
-                            let act = seedGate.keyframe(bytes: au.count, hevc: cap.videoCodecHEVC,
-                                                        now: ProcessInfo.processInfo.systemUptime)
-                            touchLock.unlock()
-                            switch act {
-                            case .hold(let bytes, let limit):
-                                log("P-02 seed IDR \(bytes) B <= \(limit) B — display held until the next IDR")
-                                onVideoHold?(true)
-                            case .release(let why):
-                                log("P-02 seed hold released: \(why)")
-                                onVideoHold?(false)
-                            case .none:
-                                break
-                            }
-                        }
-                        // Don't decode leading P-frames before the first IDR — they have
-                        // no reference and render as garbage until the stream settles.
-                        if sawKeyframe { decoder.decodeAndDisplay(avcc: avcc, keyframe: isKF) }
-                        // Warm-up over: once the display layer's decoder has produced enough frames
-                        // the deep startup FIFO has drained, so shrink to a live steady-state depth
-                        // (keeps latency low while still absorbing minor jitter). One-shot.
-                        if !videoWarmShrunk,
-                           decoder.decodedCount.load(ordering: .relaxed) >= UInt64(Self.aaWarmupFrames) {
-                            decoder.maxDecodeDepth = Self.aaSteadyDecodeDepth
-                            videoWarmShrunk = true
-                            log("video warm — decode FIFO depth -> \(Self.aaSteadyDecodeDepth)")
-                        }
-                        if dataCount % 90 == 0 {
-                            log("frames=\(dataCount) decoded=\(decoder.decodedCount.load(ordering: .relaxed)) slotDrops=\(decoder.slotDrops.load(ordering: .relaxed))")
-                        }
-                    }
+                    decodeMainAccessUnit(body.subdata(in: (body.startIndex + 8)..<body.endIndex))
                 }
             case (AAWire.chMediaPlayback, _), (AAWire.chNavigationStatus, _), (AAWire.chPhoneStatus, _):
                 let ev = AAMetadata.decode(channel: ch, id: id, body: body)
@@ -1157,6 +1277,150 @@ final class AASession: @unchecked Sendable {
                 break // audio media, unmodeled chatter — safe to ignore
             }
         }
+    }
+
+    /// One main-channel access unit (Annex-B), from MEDIA_DATA or from slice data carried in a
+    /// CODEC_CONFIG body (P-01). Decoding needs a configured decoder; an AU that carries its own
+    /// complete parameter sets configures it when no CODEC_CONFIG did (P-01: the gate on a
+    /// CODEC_CONFIG message having arrived).
+    private func decodeMainAccessUnit(_ au: Data) {
+        if !configured {
+            let c = AACodecConfigContent.classify(au, hevc: cap.videoCodecHEVC)
+            if let sets = c.parameterSets {
+                _ = codecConfigs.note(sets)
+                decoder.maxDecodeDepth = Self.aaStartupDecodeDepth
+                decoder.configure(codec: cap.videoCodecHEVC ? .hevc : .h264, parameterSets: sets)
+                configured = true
+                log("decoder configured from in-band parameter sets (\(au.count) B access unit; no CODEC_CONFIG before it)")
+            }
+        }
+        guard configured, let avcc = AVCCFastPath.annexBToAVCC(au) else { return }
+        let isKF = au.withUnsafeBytes { containsIDR($0) }
+        dataCount += 1
+        if !firstVideoFrameLogged {
+            firstVideoFrameLogged = true
+            log("first video frame received (\(au.count) B, keyframe=\(isKF))")
+        }
+        if !mainVideoRunning {
+            mainVideoRunning = true
+            if clusterFocusPending { sendClusterFocus(reason: "main stream running") }
+        }
+        if isKF {
+            log("IDR frame #\(dataCount) (\(au.count) B)")
+            sawKeyframe = true
+            touchLock.lock()
+            let act = seedGate.keyframe(bytes: au.count, hevc: cap.videoCodecHEVC,
+                                        now: ProcessInfo.processInfo.systemUptime)
+            touchLock.unlock()
+            switch act {
+            case .hold(let bytes, let limit):
+                log("P-02 seed IDR \(bytes) B <= \(limit) B — display held until the next IDR")
+                onVideoHold?(true)
+            case .release(let why):
+                log("P-02 seed hold released: \(why)")
+                onVideoHold?(false)
+            case .none:
+                break
+            }
+        }
+        // Don't decode leading P-frames before the first IDR — they have
+        // no reference and render as garbage until the stream settles.
+        if sawKeyframe { decoder.decodeAndDisplay(avcc: avcc, keyframe: isKF) }
+        // Warm-up over: once the display layer's decoder has produced enough frames
+        // the deep startup FIFO has drained, so shrink to a live steady-state depth
+        // (keeps latency low while still absorbing minor jitter). One-shot per warm-up.
+        if !videoWarmShrunk,
+           decoder.decodedCount.load(ordering: .relaxed) >= UInt64(Self.aaWarmupFrames) {
+            decoder.maxDecodeDepth = Self.aaSteadyDecodeDepth
+            videoWarmShrunk = true
+            log("video warm — decode FIFO depth -> \(Self.aaSteadyDecodeDepth)")
+        }
+        if dataCount % 90 == 0 {
+            log("frames=\(dataCount) decoded=\(decoder.decodedCount.load(ordering: .relaxed)) slotDrops=\(decoder.slotDrops.load(ordering: .relaxed))")
+        }
+    }
+
+    // MARK: Cluster video sink (plan A04)
+
+    /// VideoFocusNotification PROJECTED on the cluster channel, once per cluster SETUP.
+    private func sendClusterFocus(reason: String) {
+        guard let cl = cap.cluster else { return }
+        clusterFocusPending = false
+        let ok = sendEnc(cl.channel, AAWire.mediaVideoFocusNotification, control: false,
+                         AAWire.videoFocus(AAWire.videoFocusModeProjected, unsolicited: true))
+        log("-> CLUSTER VIDEO_FOCUS (unsolicited) PROJECTED (\(reason), sent=\(ok))")
+    }
+
+    /// Messages on the cluster channel after channel-open / SETUP. Failures stay on this lane: a
+    /// missing decoder, an unparsable config or a bad frame is logged and dropped, never ends the
+    /// session. Frames are decoded while the window is hidden.
+    private func handleCluster(id: UInt16, body: Data) {
+        guard let cl = cap.cluster else { return }
+        switch id {
+        case AAWire.mediaStart:
+            clusterSessionId = Int64(bitPattern: AAWire.getFieldVarint(body, 1) ?? 0)
+            log("<- CLUSTER MEDIA START (session_id=\(clusterSessionId))")
+            resetClusterSession()
+        case AAWire.mediaStop:
+            log("<- CLUSTER MEDIA STOP — waiting for the next START")
+            resetClusterSession()
+        case AAWire.mediaCodecConfig:
+            let content = AACodecConfigContent.classify(body, hevc: false)
+            if let sets = content.parameterSets {
+                let change = clusterConfigs.note(sets)
+                clusterDecoder?.configure(codec: .h264, parameterSets: sets)
+                clusterConfigured = true
+                log("<- CLUSTER CODEC_CONFIG (\(body.count) B) — \(change == .changed ? "parameter sets changed" : change == .first ? "configured" : "unchanged")"
+                    + (clusterDecoder == nil ? " (no cluster decoder attached)" : ""))
+            } else {
+                log("<- CLUSTER CODEC_CONFIG (\(body.count) B) — no complete SPS/PPS set")
+            }
+            if mediaAcksEnabled { _ = sendEnc(cl.channel, AAWire.mediaAck, control: false, AAWire.mediaAckBody(clusterSessionId)) }
+            if content.hasSlices { decodeClusterAccessUnit(body) }
+        case AAWire.mediaData:
+            if mediaAcksEnabled { _ = sendEnc(cl.channel, AAWire.mediaAck, control: false, AAWire.mediaAckBody(clusterSessionId)) }
+            if body.count > 8 { decodeClusterAccessUnit(body.subdata(in: (body.startIndex + 8)..<body.endIndex)) }
+        case AAWire.mediaVideoFocusRequest:
+            let mode = AAWire.getFieldVarint(body, AAVideoFocus.requestModeField)
+            log("<- CLUSTER VIDEO_FOCUS_REQUEST mode=\(AAVideoFocus.modeName(mode)) -> PROJECTED")
+            _ = sendEnc(cl.channel, AAWire.mediaVideoFocusNotification, control: false,
+                        AAWire.videoFocus(AAWire.videoFocusModeProjected, unsolicited: false))
+        default:
+            if Self.traceUnhandled {
+                let hex = body.prefix(96).map { String(format: "%02x", $0) }.joined()
+                log("<- UNHANDLED cluster ch=\(cl.channel) id=\(id) len=\(body.count) \(hex)")
+            }
+        }
+    }
+
+    private func decodeClusterAccessUnit(_ au: Data) {
+        if !clusterConfigured, let sets = AACodecConfigContent.classify(au, hevc: false).parameterSets {
+            _ = clusterConfigs.note(sets)
+            clusterDecoder?.configure(codec: .h264, parameterSets: sets)
+            clusterConfigured = true
+        }
+        guard clusterConfigured, let avcc = AVCCFastPath.annexBToAVCC(au) else { return }
+        let isKF = AACodecConfigContent.classify(au, hevc: false).hasKeyframe
+        clusterFrames += 1
+        if clusterFrames == 1 || isKF && !clusterSawKeyframe {
+            log("cluster video frame #\(clusterFrames) (\(au.count) B, keyframe=\(isKF))")
+        }
+        if isKF { clusterSawKeyframe = true }
+        if clusterSawKeyframe { clusterDecoder?.decodeAndDisplay(avcc: avcc, keyframe: isKF) }
+        if !clusterFirstFrameSignalled {
+            clusterFirstFrameSignalled = true
+            onClusterFrame?()
+        }
+        if clusterFrames % 300 == 0 {
+            log("cluster frames=\(clusterFrames) decoded=\(clusterDecoder?.decodedCount.load(ordering: .relaxed) ?? 0)")
+        }
+    }
+
+    private func resetClusterSession() {
+        clusterSawKeyframe = false
+        clusterFirstFrameSignalled = false
+        clusterConfigs.reset()
+        clusterDecoder?.flush()
     }
 
     /// True if ANY Annex-B NAL in the access unit is an IDR slice (type 5). Scanning
@@ -1261,6 +1525,7 @@ final class AASession: @unchecked Sendable {
         if case .release(let why) = act { log("P-02 seed hold released: \(why)"); onVideoHold?(false) }
         sawKeyframe = false
         videoWarmShrunk = false
+        codecConfigs.reset()
         decoder.maxDecodeDepth = Self.aaStartupDecodeDepth
         decoder.flush()
     }
@@ -1272,6 +1537,9 @@ import Darwin
 
 final class AATCPTransport: AAByteTransport {
     private var fd: Int32 = -1
+    private let rxLock = NSLock()
+    private var lastRx = ProcessInfo.processInfo.systemUptime
+    var lastInboundUptime: TimeInterval? { rxLock.lock(); defer { rxLock.unlock() }; return lastRx }
 
     init?(host: String, port: UInt16) {
         fd = socket(AF_INET, SOCK_STREAM, 0)
@@ -1303,6 +1571,7 @@ final class AATCPTransport: AAByteTransport {
             }
             if r <= 0 { return nil }
             got += r
+            rxLock.lock(); lastRx = ProcessInfo.processInfo.systemUptime; rxLock.unlock()
         }
         return Data(buf)
     }
@@ -1351,6 +1620,8 @@ final class AAOCBMTransport: AAByteTransport {
     /// TLS stream cannot survive. Without this the two halves cannot be told apart from the logs.
     private var rxTotal = 0
     private var rxLastLog = Date()
+    /// P-03: uptime of the last inbound byte (init time until the first). Under `cond`.
+    private var lastRx = ProcessInfo.processInfo.systemUptime
     /// Cap on box bytes buffered but not yet read by the session thread. ~60 s of AA video at the
     /// bitrates we see, so it can only be reached by a reader that has genuinely stopped — well clear
     /// of normal jitter, which the 15 s read-stall timeout below already bounds from the other side.
@@ -1381,6 +1652,7 @@ final class AAOCBMTransport: AAByteTransport {
             } else {
                 self.buffer.append(contentsOf: bytes)
                 self.rxTotal += bytes.count
+                self.lastRx = ProcessInfo.processInfo.systemUptime
                 // The box pushes on ITS schedule; nothing here applies back-pressure, so a session
                 // thread stalled in the decoder would let this grow until the app is killed. The phone's
                 // max_unacked window bounds video but not sensor/audio/control traffic. Fail the stream
@@ -1421,19 +1693,26 @@ final class AAOCBMTransport: AAByteTransport {
     /// trade when the failure may be a RECOVERABLE transient: ending the session bounces the phone out
     /// of accessory mode via the bridge's reset, manufacturing the very outage it was meant to shorten.
     /// Override with AA_READ_STALL_S for experiments.
-    private static let readStallTimeout: TimeInterval =
-        ProcessInfo.processInfo.environment["AA_READ_STALL_S"].flatMap(Double.init) ?? 15
+    /// P-03: the bound is measured from the LAST INBOUND BYTE, not from the start of each call: a
+    /// message is 3–4 `readExact` calls, and a per-call deadline let a trickle of bytes hold the
+    /// session open indefinitely. The session's `AALinkWatchdog` acts earlier (stale at 3 s; lost at
+    /// 8 s with unanswered head-unit pings) and closes the stream; this bound is the backstop.
+    private static let readStallTimeout: TimeInterval = AALinkWatchdog.defaultHardLimit
+
+    var lastInboundUptime: TimeInterval? { cond.lock(); defer { cond.unlock() }; return lastRx }
 
     func readExact(_ n: Int) -> Data? {
         guard n > 0 else { return nil }
         cond.lock(); defer { cond.unlock() }
-        let deadline = Date().addingTimeInterval(Self.readStallTimeout)
         while buffer.count < n && !eof {
-            if !cond.wait(until: deadline) {
+            let now = ProcessInfo.processInfo.systemUptime
+            let left = lastRx + Self.readStallTimeout - now
+            if left <= 0 {
                 AASession.osLog.info("CH_IP transport closed conn=\(self.connId, privacy: .public): read stall — no box data for \(Int(Self.readStallTimeout), privacy: .public)s, giving up")
                 eof = true // don't let a later caller re-arm the wait on a stream we've given up on
                 return nil
             }
+            _ = cond.wait(until: Date().addingTimeInterval(left))
         }
         guard buffer.count >= n else { return nil } // EOF before n bytes
         let out = buffer.prefix(n)

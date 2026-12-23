@@ -575,11 +575,12 @@ answers nothing), a keyframe request (AirPlay mirroring sent one IDR per session
 | `0x0020` | VIDEO | box→host: main-screen video stream (key handoff + forward-encrypted frames; box seam `:9001`) | projection |
 | `0x0021` | MEDIA_AUDIO | box→host: media-audio streams (box seam `:9002`) | projection |
 | `0x0022` | ALT_AUDIO | box→host: voice-sink streams — telephony / speechRecognition / alert / default (box seam `:9003`, same seam framing as media) | projection |
-| `0x0023` | METADATA | box→host: session metadata, **plaintext** (box seam `:9004`; `[u32 BE "META"][u32 BE len][marker][payload]` v2 — the magic lets the host resync after a truncated frame, audit Fix #17 — with `META_CMD 0x01` / `META_JSON 0x02` (`kind` values include `iapStart` / `iapStop` / `iapTxResult`, docs/carplay/05_METADATA_AND_CONTROLS.md §5.9, and `sessionState`, same doc §4.2) / `META_ARTWORK 0x03` / `META_CORNERMASK 0x04` `[u32 BE display_width_px][PNG]`, iOS's own `topLeftCornerMask`, docs/carplay/06_AV_PIPELINE.md) | projection |
+| `0x0023` | METADATA | box→host: session metadata, **plaintext** (box seam `:9004`; `[u32 BE "META"][u32 BE len][marker][payload]` v2 — the magic lets the host resync after a truncated frame, audit Fix #17 — with `META_CMD 0x01` (the phone's `/command` plists; the phone's RTSP `FLUSH` also arrives here as a `flushAudio` command, docs/carplay/06_AV_PIPELINE.md §4) / `META_JSON 0x02` (`kind` values include `iapStart` / `iapStop` / `iapTxResult` / `iapIdentified`, docs/carplay/05_METADATA_AND_CONTROLS.md §5.9, and `sessionState`, same doc §4.2) / `META_ARTWORK 0x03` / `META_CORNERMASK 0x04` `[u32 BE display_width_px][PNG]`, iOS's own `topLeftCornerMask`, docs/carplay/06_AV_PIPELINE.md) | projection |
 | `0x0024` | ALT_VIDEO | box→host: the ALT / navigation (instrument-cluster) screen stream, decoded host-side on a **dedicated** decoder (box seam `:9005`) | projection |
-| `0x0030` | INPUT | host→box: **binary `INPUT_*` sub-frames** — `INPUT_TOUCH 0x01` (normalized u16 coords) / `INPUT_KEYFRAME 0x02` / `INPUT_MEDIA_BTN 0x03` (Consumer-Control HID uid 2) / `INPUT_COMMAND 0x04` / `INPUT_NAV 0x05` (D-Pad HID uid 3, `NAV_*`) / `INPUT_KEYFRAME_ALT 0x06` (re-IDRs the ALT/cluster stream **specifically**; a bare `INPUT_KEYFRAME` only re-IDRs main) / `INPUT_KNOB 0x07` (Knob HID uid 4) / `INPUT_TELEPHONY 0x08` (Telephony HID). `INPUT_COMMAND`'s payload is the `CMD_*` set — `CMD_REQUEST_UI 0x01`, `CMD_REQUEST_SIRI 0x02` *(deprecated, iOS ignores it)*, `CMD_SIRI_DOWN 0x03` / `CMD_SIRI_UP 0x04`, `CMD_NAV_START 0x05` / `CMD_NAV_STOP 0x06` / `CMD_NAV_CARD 0x07` / `CMD_NAV_APP 0x0A`, `CMD_LIMITED_UI_ON 0x08` / `CMD_LIMITED_UI_OFF 0x09`, `CMD_NAV_APPEARANCE 0x0B`, `CMD_NAV_ZOOM_IN 0x0C` / `CMD_NAV_ZOOM_OUT 0x0D`, `CMD_UI_APPEARANCE 0x0E` / `CMD_MAP_APPEARANCE 0x0F` / `CMD_NIGHT_MODE 0x10`, `CMD_VIEW_AREA 0x11` (`[cmd][index]` → `updateViewArea` for the MAIN display, refused if `/info` never declared the index; 2026-09-07). ocbmd relays every sub-frame opaquely to carplayd; carplayd taps the iPhone HID devices for touch/media/nav/knob/telephony, dispatches `INPUT_COMMAND` as an AirPlay `/command`, and turns `INPUT_KEYFRAME` / `INPUT_KEYFRAME_ALT` into a `forceKeyFrame` on the event channel (main / `VideoStream.Alt1`). Constants are authoritative in `crates/ocbm-proto/src/lib.rs` | all |
+| `0x0030` | INPUT | host→box: **binary `INPUT_*` sub-frames** — `INPUT_TOUCH 0x01` (normalized u16 coords) / `INPUT_KEYFRAME 0x02` / `INPUT_MEDIA_BTN 0x03` (Consumer-Control HID uid 2) / `INPUT_COMMAND 0x04` / `INPUT_NAV 0x05` (D-Pad HID uid 3, `NAV_*`) / `INPUT_KEYFRAME_ALT 0x06` (re-IDRs the ALT/cluster stream **specifically**; a bare `INPUT_KEYFRAME` only re-IDRs main) / `INPUT_KNOB 0x07` (Knob HID uid 4) / `INPUT_TELEPHONY 0x08` (Telephony HID) / `INPUT_PLAYOUT 0x09` (`[0x09][scid u64 LE][sampleTime u32 LE]`, 13 B, host audio playout position, not a HID event; use: docs/carplay/02_SESSION_LIFECYCLE.md §8). `INPUT_COMMAND`'s payload is the `CMD_*` set — `CMD_REQUEST_UI 0x01`, `CMD_REQUEST_SIRI 0x02` *(deprecated, iOS ignores it)*, `CMD_SIRI_DOWN 0x03` / `CMD_SIRI_UP 0x04`, `CMD_NAV_START 0x05` / `CMD_NAV_STOP 0x06` / `CMD_NAV_CARD 0x07` / `CMD_NAV_APP 0x0A`, `CMD_LIMITED_UI_ON 0x08` / `CMD_LIMITED_UI_OFF 0x09`, `CMD_NAV_APPEARANCE 0x0B`, `CMD_NAV_ZOOM_IN 0x0C` / `CMD_NAV_ZOOM_OUT 0x0D`, `CMD_UI_APPEARANCE 0x0E` / `CMD_MAP_APPEARANCE 0x0F` / `CMD_NIGHT_MODE 0x10`, `CMD_VIEW_AREA 0x11` (`[cmd][index]` → `updateViewArea` for the MAIN display, refused if `/info` never declared the index; 2026-09-07). ocbmd relays every sub-frame opaquely to carplayd; carplayd taps the iPhone HID devices for touch/media/nav/knob/telephony, dispatches `INPUT_COMMAND` as an AirPlay `/command`, records `INPUT_PLAYOUT` for `/feedback`, and turns `INPUT_KEYFRAME` / `INPUT_KEYFRAME_ALT` into a `forceKeyFrame` on the event channel (main / `VideoStream.Alt1`). Constants are authoritative in `crates/ocbm-proto/src/lib.rs` | all |
 | `0x0031` | MIC | host→box: mic uplink in the CT_UPLINK-negotiated format; ocbmd relays to carplayd's mic-ingest seam → RTP uplink to the iPhone | projection |
 | `0x0032` | IAP_TX | host→box: one host-authored iAP2 accessory message, `[msg id u16 BE][TLV body]` (`iap_tx_encode` / `iap_tx_decode`). Relay, gate, result records: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9 | projection |
+| `0x0033` | DATASTREAM | box↔host: relayed CarPlay DataStreams (SETUP stream type 130) of the client types the app lists in the pushed `data_streams.relay`. ocbmd is a byte pipe (box seam `:9118`, `receiver::ds_relay`); endpoint framing `[u32 BE "DSTR"][u32 BE len][msg]` carrying the `DS_*` messages below. Rides **out_hi** | projection |
 | `0x0040` | MGMT | box management, request/response (the app's adapter/management tab): host→box `MGMT_GET_INFO 0x01` / `MGMT_REBOOT 0x02` / `MGMT_FORGET_ALL 0x03` / `MGMT_FORGET_DEVICE 0x04` / `MGMT_RESTART_WIRELESS 0x05` / `MGMT_ENTER_NCM 0x06` (added 2026-09-03: box arms the persistent `/script/ncm_only` flag, drops any `/script/ocbm_trial` dead-man, ACKs, reboots into NCM maintenance mode; sticky — return over ssh with `rm /script/ncm_only; reboot`. Reachable from the app's adapter/management tab (confirmed) and from `open -a <carlink_macOS.app> carlink://box/enter-ncm` while the app holds the USB interface (the `-a` form is required for a bundle in a build directory: LaunchServices does not bind the `carlink` scheme for it, so a bare `open carlink://…` fails with kLSApplicationNotFoundErr). A box with no writable `/script` (the CCPA mainline baseline, the C2Air) runs the launcher's `OCBM_ENTER_NCM_CMD` instead: on the CCPA baseline it persists `usb-mode default ncm`, undone with `usb-mode default ocbm`); box→host `MGMT_INFO 0x81` / `MGMT_ACK 0x82` | all |
 | `0x0041` | RTSP | box↔host: the **app-driven SETUP relay** (box seam `:9106`, `receiver::relay`). ocbmd is a dumb byte pipe; the endpoint framing is `[u32 BE "RTSP"][u32 BE len][msg]` (len ≤ 512 KiB, magic-resync) carrying the `RS_*` messages below. Rides **out_hi** with the control plane (timing-critical pair/SETUP/RECORD phase) | projection |
 | `0x0042` | LOG | **box→host only:** the box's own logs, streamed live. Payload = one or more back-to-back entries, `[source u8][flags u8][seq u16 LE][unix_ms u64 LE][len u16 LE][text]`, packed up to a 4096 B payload per frame. Off until the host sends `CT_LOG_CTL`. See below | all |
@@ -695,6 +696,10 @@ iPhone's own per-VideoFrame nonce counter and advances on opcode-0 messages only
 even for cluster frames it gates away, so **a host that increments a local counter instead of reading
 `seq` desyncs permanently at the first gap and fails every Poly1305 tag thereafter** (the `ocbm-host`
 #678 fix). A `seq` jump is the loss signal — resync the counter from it and request a keyframe.
+An opcode-0 body of 1..15 bytes (shorter than the 16-byte Poly1305 tag, so not AEAD output) is not
+forwarded and does not advance `seq`; the on-box decrypt path (`OCBM_FWD_ENC=0`) skips it without advancing
+its counter (`receiver::session::classify_screen_frame`). The key message is re-sent on the open connection
+after a host re-subscribe: docs/carplay/06_AV_PIPELINE.md §2.
 `SEAM_MAGIC` is these lanes' only resync marker: on a torn message, scan forward for it and re-align on
 `magic − 4`.
 
@@ -814,6 +819,36 @@ Stage-0 transparency: it echoes every local response verbatim. `--author` is Sta
 each response host-side and diff it against the box's local one. `--mute-once` deliberately DROPS the
 first `RS_REQ` (authors and sends nothing) to exercise the box's 3 s timeout → sticky-local fallback.
 The YAML must set `accessoryConfig.appDrivenSetup: true`, see `tools/setup_relay_cfg.yaml`.
+
+### DATASTREAM channel (`0x0033`) — relayed type-130 DataStreams
+
+For each type-130 stream whose `clientTypeUUID` is in the pushed `data_streams.relay`
+(`docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §What's applied vs parse-only), carplayd decrypts the phone's RemoteControlSession
+messages and passes the envelope fields and the payload to the host unparsed; it builds the 32-byte
+envelope from the fields the host sends, encrypts and writes. The box reads no payload. Protocols on
+these streams are implemented in the host app (macOS: `docs/host/00_MACOS_HOST_APP.md`).
+
+ocbmd connects to the `:9118` seam while a host is subscribed (the phone sends first on a relayed
+stream), chunks the seam bytes into ≤64 KiB OCBM frames box→host and writes host payloads to the seam
+verbatim. Endpoint framing (carplayd ↔ host app): `[u32 BE 0x44535452 "DSTR"][u32 BE len][msg]`,
+`len` ≤ 512 KiB (`DS_SEAM_MAX`), receivers resync by magic scan. All fields big-endian. Constants are
+defined in `receiver::ds_relay` and mirrored in `ocbm-proto` (`box/carplayd` asserts equality at
+compile time), Swift `OCBMFraming` and the Android `OcbmProto.kt` files.
+
+| Op | Message | Direction | Payload |
+|---|---|---|---|
+| `0x01` | DS_OPEN | box→host | `[stream u32][session u32][clientTypeUUID, 36 ASCII, upper case]` |
+| `0x02` | DS_CLOSE | box→host | `[stream u32][reason u8]`, 0 = the stream ended |
+| `0x03` | DS_DATA | both | `[stream u32][kind 4CC][type 4CC][messageID u64][status u32][payload]` (25-byte header incl. the op byte). box→host: the phone's envelope fields and payload as received. host→box: framed with exactly these fields; `kind` must be `asyn`, `sync` or `rply` |
+| `0x04` | DS_ERR | box→host | `[stream u32][code u8]`: a host `DS_DATA` that was not sent. 1 no stream (unknown id or key schedule not yet known), 2 malformed (not `DS_DATA`, short, other `kind`), 3 write to the phone failed (stream closed), 4 queue full, 5 too large (envelope + payload > 256 KiB, `datastream::MAX_RCS`) |
+
+- `stream` = the `streamID` of the SETUP answer; `session` = carplayd's phone-session counter.
+- A host connection that attaches while streams are open receives one `DS_OPEN` per open stream; the
+  macOS host ignores a repeated `DS_OPEN` for a known id.
+- Per stream, host messages are queued to a writer thread (cap 1 MiB unsent, then `DS_ERR` 4) and
+  written in arrival order.
+- A phone message whose RCS envelope does not parse is logged and not relayed. A phone message whose declared
+  RCS length exceeds `MAX_RCS` (256 KiB): `session.rs` `drain_rcs` drops the buffered bytes, nothing relayed.
 
 Because the A/V channels are the **live-UI** path, ocbmd carries them on dedicated **per-stream**
 queues (video / alt-video / audio) with **backpressure, not drop**: the poll loop only pulls a

@@ -28,6 +28,10 @@ run "receiver"   cargo test --manifest-path crates/vendor/receiver/Cargo.toml --
 # only ever exercises the Android one -- a `local-mfi`-only break would ship to the box unseen.
 run "receiver (box: local-mfi)" cargo test --manifest-path crates/vendor/receiver/Cargo.toml \
   --no-default-features --features local-mfi --quiet
+# ...and with `mic-uplink` (box default, no fdk-aac needed): `uplink.rs` and its tests are behind
+# that feature, so neither line above compiles or runs them.
+run "receiver (mic-uplink)" cargo test --manifest-path crates/vendor/receiver/Cargo.toml \
+  --no-default-features --features mic-uplink --quiet
 run "ocbm-proto" cargo test -p ocbm-proto --quiet
 run "ocbmd"      cargo test -p ocbmd --quiet
 # airplayd (AirPlay-only mode receiver): the whole control path and the tunnel onto the seams, driven

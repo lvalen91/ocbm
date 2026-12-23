@@ -610,6 +610,15 @@ other state still gets the full probe.
 so an existence test proves the file is there, not that it is ours, and running the vendor copy
 is the destructive case in §3.
 
+**AP IPv6.** `radio_ap_up.sh` writes `disable_ipv6=1` for the AP interface on every AP start, except while
+`/tmp/carplay_ap_ipv6` exists: then it writes `0` and logs `IPv6 link-local kept on <if>
+(carplay_start_session.wireless)`. `btd` owns the marker (`box_common::net::set_ap_ipv6`, called when it arms each
+Bluetooth session): pushed `carplay_start_session.wireless` on = create the marker and write `disable_ipv6=0` at once;
+lever off with a marker present = remove it and write `1`; lever never on = nothing touched. Reason: `0x4301` hands
+the phone the AP interface's `fe80::` address (../carplay/02_SESSION_LIFECYCLE.md §4.5). Without IPv6 on the AP
+interface the `0x4301` is not sent (`no link-local address on "wlan0"`, device-observed). Marker path: not tested
+on device.
+
 ### 5. Hardware-validated results (RTL8822CS, 2026-08-15)
 
 Detection and mapping, on a chipset with **no repo backend**:

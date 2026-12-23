@@ -127,7 +127,12 @@ fn handle_inbound_event(pt: &[u8]) {
         let code = rest.split_whitespace().next().unwrap_or("");
         let ok = code.starts_with('2');
         if !ok {
-            eprintln!("[events] command response NOT OK: '{first}'");
+            // Name the command this answers (the response carries our request's CSeq).
+            let which = inbound_cseq(&text)
+                .and_then(|c| c.parse::<u32>().ok())
+                .map(|c| format!(" (CSeq {c}, {})", sent_command_type(c).unwrap_or_else(|| "command not recorded".into())))
+                .unwrap_or_default();
+            eprintln!("[events] command response NOT OK: '{first}'{which}");
         } else if events_log() {
             eprintln!("[events] command response: '{first}'");
         }
@@ -473,6 +478,24 @@ struct EventSender {
     stream: TcpStream,
     chan: ControlChannel,
     cseq: u32,
+    /// The last [`SENT_TYPES_KEPT`] outbound commands as (CSeq, plist `type`), for naming the
+    /// command a non-2xx response answers.
+    sent: std::collections::VecDeque<(u32, String)>,
+}
+
+const SENT_TYPES_KEPT: usize = 32;
+
+/// The `type` of a `POST /command` body (binary plist), or a placeholder.
+fn command_type(body_plist: &[u8]) -> String {
+    plist::Value::from_reader(std::io::Cursor::new(body_plist))
+        .ok()
+        .and_then(|v| v.as_dictionary().and_then(|d| d.get("type")).and_then(|t| t.as_string()).map(str::to_string))
+        .unwrap_or_else(|| "type unreadable".into())
+}
+
+/// The `type` of the command sent with `cseq` on the current event channel.
+fn sent_command_type(cseq: u32) -> Option<String> {
+    crate::plock(&EVENT).as_ref()?.sent.iter().find(|(c, _)| *c == cseq).map(|(_, t)| t.clone())
 }
 
 /// Spawn the event channel's inbound reader for phone session `session`. The thread reports
@@ -606,7 +629,7 @@ pub(crate) fn setup_for(session: u32, stream: TcpStream, shared: [u8; 32], alive
     // docs/carplay/02_SESSION_LIFECYCLE.md: not started until `record()` says so. Cleared HERE as well as in `clear()` so a session
     // that reconnects without a clean teardown can't inherit the previous session's started state.
     SESSION_STARTED.store(false, Ordering::Release);
-    *crate::plock(&EVENT) = Some(EventSender { stream, chan, cseq: 0 });
+    *crate::plock(&EVENT) = Some(EventSender { stream, chan, cseq: 0, sent: Default::default() });
     crate::session_state::emit_for(session, crate::session_state::Event::EventChannelUp);
     if let Some(reader) = reader {
         spawn_event_reader(session, reader, &shared, alive);
@@ -643,6 +666,10 @@ pub fn send_command(body_plist: &[u8]) -> bool {
         return false;
     };
     ev.cseq += 1;
+    if ev.sent.len() == SENT_TYPES_KEPT {
+        ev.sent.pop_front();
+    }
+    ev.sent.push_back((ev.cseq, command_type(body_plist)));
     let header = format!(
         "POST /command RTSP/1.0\r\nCSeq: {}\r\nContent-Type: application/x-apple-binary-plist\r\nContent-Length: {}\r\n\r\n",
         ev.cseq,
@@ -808,7 +835,8 @@ pub(crate) fn send_wireless_metadata_subscriptions() {
     // sent for the project's entire history with 0x4158/0x4171 undeclared.
     let features = iap2_core::features::active(
         iap2_core::features::Policy::active().subscribe,
-        iap2_core::metadata::start_now_playing,
+        // `metadata.add: [now_playing_set]` adds 0x5001 group-1 selector 13 (L08).
+        iap2_core::metadata::now_playing_body_for(&iap2_core::features::ambient_add()),
         iap2_core::metadata::start_route_guidance,
     );
     let subs: Vec<(u16, String, Vec<u8>)> = features
@@ -1096,7 +1124,7 @@ pub fn send_force_key_frame_stream(stream_id: Option<&str>) -> bool {
 /// `+` button), **1 = out** (the `-` button). Returns false if no event channel is active or the write fails.
 pub fn send_change_map_zoom(direction: u8) -> bool {
     let mut params = Dictionary::new();
-    params.insert("uuid".into(), Value::String(CLUSTER_STREAM_ID.into()));
+    params.insert("uuid".into(), Value::String(cluster_stream_id()));
     params.insert("zoomDirection".into(), Value::Integer(i64::from(direction).into()));
     let mut d = Dictionary::new();
     d.insert("type".into(), Value::String("changeMapZoomLevel".into()));
@@ -1167,6 +1195,12 @@ pub fn send_request_ui() -> bool {
 /// passed as `streamID` (app offsets 0x100012008–0x100012044). Main console = "VideoStream.Main",
 /// cluster #1 (type-111) = "VideoStream.Alt1", cluster #2 (type-112) = "VideoStream.Alt2".
 pub const CLUSTER_STREAM_ID: &str = crate::info::ALT_DISPLAY_UUID;
+
+/// The cluster stream id in force: [`CLUSTER_STREAM_ID`] unless the app pushed `display_uuids`
+/// (`info::alt_display_uuid`). Commands that address the cluster use this, never the constant.
+pub fn cluster_stream_id() -> String {
+    crate::info::alt_display_uuid()
+}
 
 // ⚠️ VALUE CORRECTED 2026-07-30. This was the literal `"VideoStream.Alt1"`, copied from the
 // Simulator's own config. That is the SIMULATOR's display uuid — it matches NOTHING in our session.
@@ -1556,6 +1590,16 @@ pub fn send_hid_report(uid: u32, report: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_type_names_the_sent_command() {
+        let mut d = plist::Dictionary::new();
+        d.insert("type".into(), plist::Value::String("requestUI".into()));
+        let mut buf = Vec::new();
+        plist::Value::Dictionary(d).to_writer_binary(&mut buf).unwrap();
+        assert_eq!(command_type(&buf), "requestUI");
+        assert_eq!(command_type(b"not a plist"), "type unreadable");
+    }
 
     /// Build one `resources[]` entry in the shape every `modesChanged` in
     /// `docs/ops/captures/2026-07-24_carplay_cmd_capture.bin` uses: `{resourceID, entity,

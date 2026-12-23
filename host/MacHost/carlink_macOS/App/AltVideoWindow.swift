@@ -23,8 +23,25 @@ private final class AltVideoView: NSView {
         videoLayer?.removeFromSuperlayer()
         new.frame = bounds
         if let display = new as? AVSampleBufferDisplayLayer { display.videoGravity = .resizeAspect }
-        layer?.addSublayer(new)
+        // Below the statistics label (cluster video).
+        layer?.insertSublayer(new, at: 0)
         videoLayer = new
+    }
+
+    /// Cluster video statistics (frames / fps / waiting-stalled); hidden outside cluster mode.
+    let statsLabel: NSTextField = {
+        let l = NSTextField(labelWithString: "")
+        l.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        l.textColor = NSColor(white: 1, alpha: 0.85)
+        l.backgroundColor = NSColor(white: 0, alpha: 0.45)
+        l.drawsBackground = true
+        l.isHidden = true
+        return l
+    }()
+
+    func installStatsLabel() {
+        guard statsLabel.superview == nil else { return }
+        addSubview(statsLabel)
     }
 
     // NOTE (05-M2/12-L1 fix): iOS never delegates cornerMasks to the alt/cluster display — box-side
@@ -34,6 +51,8 @@ private final class AltVideoView: NSView {
     override func layout() {
         super.layout()
         videoLayer?.frame = bounds
+        statsLabel.sizeToFit()
+        statsLabel.setFrameOrigin(NSPoint(x: 8, y: 8))
     }
 }
 
@@ -66,7 +85,7 @@ final class AltVideoWindowController: NSWindowController {
             contentRect: NSRect(x: 0, y: 0, width: 800, height: 480),
             styleMask: [.borderless, .closable, .resizable, .miniaturizable],
             backing: .buffered, defer: false)
-        win.title = "Nav / Alt Video"
+        win.title = AltVideoWindowController.altTitle
         win.isReleasedWhenClosed = false
         win.level = .normal     // ordinary window level — not always-on-top over other apps
         win.backgroundColor = .clear    // non-opaque → rounded corners show the desktop (Phase 3 card)
@@ -84,6 +103,86 @@ final class AltVideoWindowController: NSWindowController {
                                 minimize: { [weak win] in win?.miniaturize(nil) })
     }
 
+    // MARK: Cluster video (Ultra; `UltraProbeOptions.clusterVideoWanted`)
+
+    /// Cluster mode: the window is the "CarPlay Cluster" window — titled so, sized to the cluster
+    /// display, opened when the cluster forward gate opens, with frame / fps statistics. Off = the
+    /// Nav / Alt Video window, unchanged.
+    private(set) var clusterMode = false
+    private var clusterDisplaySize: (Int, Int)?
+    private var decodedSize: (Int, Int)?
+    private var stats = ClusterStreamStats()
+    private var statsTimer: Timer?
+    /// Asks the box for a cluster IDR (AppDelegate: `OCBMClient.requestAltKeyframe`).
+    var requestKeyframe: (() -> Void)?
+
+    static let clusterTitle = "CarPlay Cluster"
+    static let altTitle = "Nav / Alt Video"
+
+    /// Per OCBM link, from the committed config. `width`×`height` = the cluster display pushed.
+    func configureCluster(_ on: Bool, width: Int, height: Int) {
+        guard let window else { return }
+        clusterMode = on
+        stats.reset()
+        decodedSize = nil
+        window.title = on ? Self.clusterTitle : Self.altTitle
+        contentViewImpl.installStatsLabel()
+        contentViewImpl.statsLabel.isHidden = !on
+        statsTimer?.invalidate()
+        statsTimer = nil
+        guard on else { return }
+        clusterDisplaySize = (width, height)
+        let screen = (window.screen ?? NSScreen.main)?.visibleFrame.size ?? .zero
+        let sz = ClusterWindowSizing.contentSize(width: width, height: height,
+                                                 screenW: Double(screen.width), screenH: Double(screen.height))
+        window.contentAspectRatio = NSSize(width: width, height: height)
+        var frame = window.frameRect(forContentRect: NSRect(x: 0, y: 0, width: sz.w, height: sz.h))
+        let old = window.frame
+        frame.origin = NSPoint(x: old.midX - frame.width / 2, y: old.midY - frame.height / 2)
+        window.setFrame(frame, display: false)
+        updateStats()
+        let t = Timer(timeInterval: 1, repeats: true) { _ in
+            MainActor.assumeIsolated { AltVideoWindowController.shared.updateStats() }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        statsTimer = t
+    }
+
+    /// Every arriving cluster frame (main actor). A frame after a gap (first frame, or after a
+    /// stall) asks for an IDR so the stream decodes from there.
+    func noteFrame() {
+        guard clusterMode else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        if stats.state(now: now) != .live { requestKeyframe?() }
+        stats.frame(now: now)
+    }
+
+    /// The cluster forward gate opened (`ControlsBridge.setClusterContent`): show the window.
+    func clusterGateOpened() {
+        guard clusterMode, let win = window else { return }
+        stats.reset()
+        updateStats()
+        if !win.isVisible { win.orderFront(nil) }
+    }
+
+    private func updateStats() {
+        let now = ProcessInfo.processInfo.systemUptime
+        _ = stats.tick(now: now)
+        contentViewImpl.statsLabel.stringValue = " " + stats.text(now: now, size: decodedSize ?? clusterDisplaySize) + " "
+        contentViewImpl.needsLayout = true
+    }
+
+    /// `get session` → `ultraPresentation.clusterWindow`.
+    var clusterSnapshot: [String: Any] {
+        let now = ProcessInfo.processInfo.systemUptime
+        return ["clusterMode": clusterMode, "title": window?.title ?? "", "visible": window?.isVisible ?? false,
+                "state": stats.state(now: now).rawValue, "fps": stats.fps, "frames": stats.total,
+                "decoded": decodedSize.map { "\($0.0)x\($0.1)" } ?? NSNull(),
+                "display": clusterDisplaySize.map { "\($0.0)x\($0.1)" } ?? NSNull(),
+                "content": window.map { w -> Any in
+                    let r = w.contentRect(forFrameRect: w.frame); return "\(Int(r.width))x\(Int(r.height))" } ?? NSNull()]
+    }
+
     /// Attach the alt decoder's display layer (called per session when the alt decoder is created).
     func attach(layer: CALayer) {
         contentViewImpl.setVideoLayer(layer)
@@ -99,6 +198,7 @@ final class AltVideoWindowController: NSWindowController {
     /// not the requested config. Called on the main queue from the alt decoder's `onDimensions`.
     func applyVideoSize(width: Int, height: Int) {
         guard let window, width > 0, height > 0 else { return }
+        decodedSize = (width, height)
         let w = CGFloat(width), h = CGFloat(height)
         let aspect = w / h
 
@@ -142,6 +242,7 @@ final class AltVideoWindowController: NSWindowController {
     /// This is the ONLY thing that hides the window — inactivity no longer does.
     func sessionEnded() {
         window?.orderOut(nil)
+        if clusterMode { stats.reset() }
     }
 
     /// Manual open (Window ▸ Alt Video) — for testing without a live stream.

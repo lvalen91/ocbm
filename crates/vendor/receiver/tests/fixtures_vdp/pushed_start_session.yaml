@@ -1,0 +1,8 @@
+carplay_start_session:
+  wired: true
+  wireless: true
+  source_version: "950.7.1"
+  sdk_version: "19.0"
+  security_type: 2
+  mutual_auth: true
+  theme_assets: true

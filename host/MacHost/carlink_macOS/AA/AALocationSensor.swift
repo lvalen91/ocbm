@@ -136,7 +136,11 @@ extension AAWire {
                                      metadata: cap.metadata,
                                      hevc: cap.videoCodecHEVC,
                                      touchscreen: cap.declaresTouchscreen,
-                                     extraSensorTypes: cap.locationSensorTypes)
+                                     extraSensorTypes: cap.locationSensorTypes + cap.evDeclaration.sensorTypes,
+                                     fuelTypes: cap.evDeclaration.fuelTypes,
+                                     evConnectorTypes: cap.evDeclaration.connectorTypes,
+                                     uiConfig: cap.insetsPlan.uiConfig,
+                                     cluster: cap.cluster)
     }
 }
 

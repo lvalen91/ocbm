@@ -34,11 +34,31 @@ final class CarPlayView: NSView {
     /// frame is centre-cropped to it on both axes (gearhead splits margins evenly), and touch is
     /// mapped bounds-relative — i.e. straight into the visible rect the phone laid its UI out in.
     var aaMarginCrop = false
+    /// LV-156: AA session with multi-touch on — the two-finger paths (scroll, wheel, pinch) are
+    /// delivered through `didMultiTouchTwo` instead of being ignored.
+    var aaMultiTouch = false
     /// P-04: where the visible rect sits inside the codec frame. Centred = the device-verified
     /// `.resizeAspectFill` path; any other placement positions the layer explicitly (`AACropMath`).
     var aaCropPlacement = AACropPlacement.centered { didSet { needsLayout = true } }
     /// Codec and visible sizes of the running margin-cropped AA session (for `AACropMath`).
     var aaCropGeometry: (codecW: Int, codecH: Int, visibleW: Int, visibleH: Int)?
+    /// CarPlay: the phone's view area is a sub-rect of the coded frame (`ViewAreaCrop`): the view
+    /// shows only that rect (the window is locked to its aspect) and touch maps into it. nil =
+    /// the whole coded frame, as before.
+    var viewAreaCrop: ViewAreaCrop? {
+        didSet {
+            guard viewAreaCrop != oldValue else { return }
+            if viewAreaCrop == nil { videoLayer?.videoGravity = .resizeAspect }
+            needsLayout = true
+        }
+    }
+
+    /// Layer frame for `viewAreaCrop`; nil = none (or Android Auto).
+    private func viewAreaCropLayerFrame() -> CGRect? {
+        guard !isAndroidAuto, let c = viewAreaCrop, bounds.width > 0, bounds.height > 0 else { return nil }
+        let f = c.layerFrame(boundsW: Double(bounds.width), boundsH: Double(bounds.height))
+        return CGRect(x: f.x, y: f.y, width: f.w, height: f.h)
+    }
 
     /// AA MOVE throttle — 17ms interval matching AutoKit (~60fps)
     private static let aaTouchThrottleNs: UInt64 = 17_000_000
@@ -223,7 +243,13 @@ final class CarPlayView: NSView {
         super.layout()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        videoLayer.frame = aaAnchoredLayerFrame() ?? bounds
+        if let crop = viewAreaCropLayerFrame() {
+            videoLayer.videoGravity = .resize
+            layer?.masksToBounds = true
+            videoLayer.frame = crop
+        } else {
+            videoLayer.frame = aaAnchoredLayerFrame() ?? bounds
+        }
         statusOverlay.frame = bounds
         if let l = layer { CarPlayCornerMask.apply(to: l, bounds: bounds) }
         updateAAVideoGravity()
@@ -552,8 +578,17 @@ final class CarPlayView: NSView {
 
     // The video lives in a borderless, floating window that is clicked to focus constantly. Without
     // this, the click that re-activates the window is swallowed and the first CarPlay tap after any
-    // focus loss is eaten.
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+    // focus loss is eaten. "Pass window-activating click to the phone" (`FocusClickPolicy`, default
+    // on) keeps that; off returns false, so the activating click only activates the window.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        let pass = FocusClickPolicy.passes(.standard)
+        if pass, let event, event.type == .leftMouseDown { firstMouseEventNumber = event.eventNumber }
+        return pass
+    }
+
+    /// `eventNumber` of the mouse-down AppKit asked `acceptsFirstMouse` about (the window-activating
+    /// click); its touch is logged with origin `focus click`.
+    private var firstMouseEventNumber: Int?
 
     // MARK: - Single-Finger (Mouse Click/Drag)
 
@@ -583,11 +618,16 @@ final class CarPlayView: NSView {
             window?.performDrag(with: event)
             return
         }
-        if isAndroidAuto {
-            sendAATouch(event: event, action: .down)
-        } else {
-            endWheelGesture()   // the click's finger 0 must not join a wheel drag still held down
-            sendTouch(event: event, action: .down)
+        let origin: TouchOrigin = event.eventNumber == firstMouseEventNumber ? .focusClick : .mouse
+        firstMouseEventNumber = nil
+        TouchOriginContext.run(origin) {
+            if isAndroidAuto {
+                if aaMultiTouch { endWheelGesture() }   // the click must not join a two-finger wheel drag
+                sendAATouch(event: event, action: .down)
+            } else {
+                endWheelGesture()   // the click's finger 0 must not join a wheel drag still held down
+                sendTouch(event: event, action: .down)
+            }
         }
     }
 
@@ -699,8 +739,8 @@ final class CarPlayView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        // AA only supports single-touch — ignore two-finger gestures
-        if isAndroidAuto { return }
+        // AA: two-finger gestures only with multi-touch on (LV-156; `aaMultiTouch`), else ignored.
+        if isAndroidAuto && !aaMultiTouch { return }
 
         // End/cancel first: these replay the latched center, so they must
         // fire even when the pointer has left the video rect — dropping the
@@ -791,8 +831,8 @@ final class CarPlayView: NSView {
     private var pinchSpread: Float32 = 0.1
 
     override func magnify(with event: NSEvent) {
-        // AA only supports single-touch — ignore pinch gestures
-        if isAndroidAuto { return }
+        // AA: pinch only with multi-touch on (LV-156; `aaMultiTouch`), else ignored.
+        if isAndroidAuto && !aaMultiTouch { return }
 
         // End/cancel first — same rationale as scrollWheel: the .up replays
         // the latched center and must never be dropped by the location guard.
@@ -910,6 +950,13 @@ final class CarPlayView: NSView {
         // omitted `vRect.origin.y`, mapping taps too high with error growing toward the bottom (audit M-i).
         // Continuation points (drag/up) are pre-clamped into vRect by the caller and pass
         // skipContainmentCheck, since contains() would reject the clamped max-edge coordinate.
+        if !isAndroidAuto, let crop = viewAreaCrop {
+            // View-area crop: the view IS the view area; map into the coded frame.
+            guard bounds.width > 0, bounds.height > 0 else { return nil }
+            let (cx, cy) = crop.touch(u: Double(locationInView.x / bounds.width),
+                                      v: Double(1.0 - locationInView.y / bounds.height))
+            return (Float32(max(0, min(1, cx))), Float32(max(0, min(1, cy))))
+        }
         if aaMarginCrop {
             // Visible rect == the view (window aspect is locked to it): bounds-relative is the phone's
             // coordinate space, no overflow arithmetic needed.
@@ -930,6 +977,7 @@ final class CarPlayView: NSView {
     /// - AA crop mode (landscape wider than 16:9): rect extends beyond bounds (resizeAspectFill).
     /// - All other cases (CarPlay, AA portrait): rect fits within bounds (resizeAspect).
     private var videoRect: CGRect {
+        if !isAndroidAuto && viewAreaCrop != nil { return bounds }
         let viewAspect = bounds.width / bounds.height
 
         if isAACropMode {

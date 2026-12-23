@@ -601,9 +601,7 @@ stamps a per-frame `seq` and the host resyncs from it, with no implicit incremen
 multi-touch landed box-side and is driven by the **Android** host (hardware-verified 2026-08-15).
 `CH_INPUT` + `INPUT_TOUCH` live in `crates/ocbm-proto`, ocbmd relays to `127.0.0.1:9110`, carplayd owns
 that listener and drives `hid::touch_report_normalized` → `events::send_hid_report`, and the macOS host
-sends via `OCBMClient.sendTouch`. **Remaining gap:** the macOS host's two-finger delegate
-`AppDelegate.carPlayView(_:didMultiTouchTwo:)` is an empty stub, so the box's two-finger descriptor is
-exercised from `CarlinkAndroid` but never from macOS. §2's claim that carplayd builds without
+sends via `OCBMClient.sendTouch`. macOS two-finger handler: docs/ops/04_OPEN_ITEMS.md "Multi-touch handler (macOS)". §2's claim that carplayd builds without
 `mic-uplink` was true when written and is FALSE today — see the correction there.
 
 ## docs/host/00_MACOS_HOST_APP.md — Host-app CarPlay-SDK adherence audit + plan (12-agent)

@@ -47,8 +47,8 @@ Open, none blocking:
 - **Density as a real setting — landed.** `density` is declared from the profile's `display.panel.dpi`
   (Settings → Vehicle, clamped 80…640; `AACapability.swift`), with `AA_DENSITY` kept as a bench override
   (2026-09-04: 240 on the 2400×960 panel scaled the UI ×1.5 with the rail 80→120 px, same visible rect).
-- **`ui_config.margins`** (four-sided) for asymmetric placement. The phone always splits codec
-  margins evenly, which the app's centre-crop assumes. Needed only for an off-centre visible rect.
+- **`ui_config.margins` with margin anchor `top`:** device verification open. Mechanism:
+  [`../androidauto/01_SESSION_AND_AV.md`](../androidauto/01_SESSION_AND_AV.md) "Safe area and content insets".
 - **Priority-ordered configuration list.** `MediaSinkService.video_configs` is repeated; gearhead
   takes the first it allows. Declaring e.g. [tier+margins, 1920×1080+margins] would keep the session
   up when the phone's encoder refuses the first choice. The Config reply's `configuration_indices` would
@@ -74,18 +74,15 @@ Distinct from the landed **data** path (T2: `NavigationStatusService`, where the
 its own cluster from maneuver/distance/ETA messages): the video path shows the phone's own map on
 the cluster.
 
-**Plan.**
+**Status: implemented in the macOS host behind `androidAuto.clusterDisplay` (default off); not
+tested on device.** Wire layout, tier selection and focus order: `../androidauto/01_SESSION_AND_AV.md`
+§1 "Cluster video sink". Remaining step: read gearhead's `CAR.WM "Configuring display: %s, %s"` and
+`GH.DisplayLayout` lines for what it chose; check that the cluster component appears when a route is
+active.
 
-1. Behind a lever, declare a second `MediaSinkService`: new channel id, `display_id 1`,
-   `display_type 1`, its own `VideoConfiguration` (tier/margins/density computed for the cluster panel).
-2. Run the channel-open / SETUP / CONFIG / START / CODEC_CONFIG / DATA / VideoFocus sequence a second time,
-   on that channel, feeding the app's existing alternate decoder (`altDecoder`, the CarPlay alt-video path)
-   into a second window.
-3. Read gearhead's `CAR.WM "Configuring display: %s, %s"` and `GH.DisplayLayout` lines for what it
-   chose; check that the cluster component appears when a route is active.
-
-**Unknowns:** whether a session without a route shows anything on the cluster; whether input is
-expected on that display (`InstrumentClusterInput`); focus behaviour between the two displays.
+**Unknowns:** whether the phone accepts the declared second sink; whether a session without a route
+shows anything on the cluster; whether input is expected on that display (`InstrumentClusterInput`;
+no input is declared for display 1); focus behaviour between the two displays.
 
 **Done means** the phone's map renders in a second window while the main display keeps projecting,
 recorded with the phone-side lines.

@@ -459,6 +459,36 @@ struct AACapability: Sendable {
     /// Sensor types declared after driving status (13) and night mode (10).
     var locationSensorTypes: [UInt64] { provideLocation ? AASensorFeed.types : [] }
 
+    /// Profile option `androidAuto.shareEVData` as authored.
+    let shareEVData: Bool
+    /// What service discovery declares for it (AAEVSensor.swift): sensor types 6 and 23, fuel types,
+    /// EV connector types. Empty when the option is off or the powertrain has no electric engine.
+    let evDeclaration: AAEV.Declaration
+
+    /// Plan A04: a second video sink with `display_type = CLUSTER`, declared from the profile's
+    /// second display when `androidAuto.clusterDisplay` is on. nil = not declared (default).
+    struct ClusterDisplay: Equatable, Sendable {
+        /// `DisplayType` CLUSTER (gearhead 17.5 `xjc`, xjc.java:6).
+        static let displayTypeCluster: UInt64 = 1
+        var channel: UInt8 = AAWire.chClusterVideo
+        var displayId: UInt32 = 1
+        var displayType: UInt64 = ClusterDisplay.displayTypeCluster
+        var resolution: Resolution
+        var frameRate: FrameRate
+        var density: UInt32
+    }
+    /// The cluster panel as the profile describes it (pixels, Hz, dpi), before tier selection.
+    struct ClusterPanel: Equatable, Sendable {
+        var width: Int
+        var height: Int
+        var maxFPS: Int
+        var dpi: Int
+    }
+    let cluster: ClusterDisplay?
+    /// LV-156: two-finger gestures are sent as multi-pointer TouchEvents (POINTER_DOWN/UP). From the
+    /// neutral profile's `input.touchscreen.multiTouch` (default off); no service-discovery field.
+    let multiTouch: Bool
+
     /// Visible (margin-cropped) size inside the codec tier, or 0×0 when the tier is declared whole
     /// (exact tier, or margins disabled). This is the size gearhead lays the UI out in and the space
     /// touch is sent in (`jjd` adds dispLeft/dispTop to incoming pointers; the InputSourceService
@@ -471,6 +501,12 @@ struct AACapability: Sendable {
         return (resolution.size.w - visibleWidth, resolution.size.h - visibleHeight)
     }
     var hasMargins: Bool { margins.w > 0 || margins.h > 0 }
+
+    /// Content insets / stable content insets / `UiConfig.margins` as resolved against the
+    /// negotiated geometry (`AAInsetsRule.plan`). `insetsPlan.uiConfig == nil` (the default) leaves
+    /// `VideoConfiguration` without field 11. A layout hint to the phone only: the visible rect,
+    /// the crop and the touch space (`touchSize`) do not depend on it (AaCapability.kt:153-155).
+    let insetsPlan: AAInsetsRule.Plan
 
     /// The profile's `VideoCodecPolicy.hevcAllowed` (Apple's `enablesHEVC`), as consumed by THIS
     /// renderer. Defect 5 (2026-09-04): it was a CarPlay-only toggle that AA ignored. Now false
@@ -557,10 +593,15 @@ struct AACapability: Sendable {
          nightMode: Bool, driverSeat: DriverSeat = .left,
          hevcAllowed: Bool = true, preferHEVC: Bool = false, fitPanelWithMargins: Bool = true,
          marginAnchor: AAMarginAnchor = .auto,
+         contentInsets: AAInsetsRequest = .off, stableContentInsets: AAEdgeInsets? = nil,
          drivingMask: DrivingRestrictions = .drivingDefault,
          voiceRateHz: Int = 48000, telephonySink: Bool = false,
          metadata: MetadataServices = .all, touchscreen: Bool = true,
          provideLocation: Bool = false,
+         shareEVData: Bool = false,
+         powertrain: Powertrain = Powertrain(),
+         clusterPanel: ClusterPanel? = nil,
+         multiTouch: Bool = false,
          notes: [String] = [],
          warn: (String) -> Void = { NSLog("[AA] \($0)") }) {
         let env = ProcessInfo.processInfo.environment
@@ -738,6 +779,16 @@ struct AACapability: Sendable {
         }
         self.videoCodecHEVC = hevc
 
+        // ── Content insets / UiConfig ───────────────────────────────────────────────────────────
+        // Resolved in the touch space (visible size, or the codec size when the tier is whole).
+        let plan = AAInsetsRule.plan(content: contentInsets, stable: stableContentInsets,
+                                     codecW: Int(res.size.w), codecH: Int(res.size.h),
+                                     visibleW: visible.w > 0 ? visible.w : Int(res.size.w),
+                                     visibleH: visible.h > 0 ? visible.h : Int(res.size.h),
+                                     anchor: self.marginAnchor)
+        self.insetsPlan = plan
+        for n in plan.notes { note(n) }
+
         // ── Frame rate ──────────────────────────────────────────────────────────────────────────
         // AA_FORCE_FPS=30|60 overrides the profile's rate (T4 tier verification: a refused tier and a
         // refused rate look the same from here — the phone closes the transport after VIDEO CONFIG).
@@ -857,12 +908,46 @@ struct AACapability: Sendable {
             note("AA_NO_TOUCH override -> no touchscreen declared (controller-only head unit)")
         }
         self.declaresTouchscreen = touch
+        self.multiTouch = multiTouch && touch
+        if multiTouch && touch {
+            note("multi-touch on -> two-finger gestures sent as POINTER_DOWN/POINTER_UP touch events; not verified on a phone")
+        }
 
         // ── Location / speed sensors (profile option `androidAuto.provideLocation`) ─────────────
         self.provideLocation = provideLocation
         if provideLocation {
             note("provideLocation on -> declaring SENSOR_LOCATION (1) and SENSOR_SPEED (3), fed from the "
                  + "host location source (Window > Vehicle Data); not verified on a phone")
+        }
+
+        // ── EV sensors (profile option `androidAuto.shareEVData`) ───────────────────────────────
+        self.shareEVData = shareEVData
+        self.evDeclaration = AAEV.declaration(share: shareEVData, powertrain: powertrain)
+        if shareEVData {
+            if evDeclaration.sensorTypes.isEmpty {
+                note("shareEVData on but the powertrain has no electric engine -> no EV sensor declared")
+            } else {
+                note("shareEVData on -> declaring SENSOR_FUEL (6) and SENSOR_VEHICLE_ENERGY_MODEL (23), fuel types "
+                     + evDeclaration.fuelTypes.map(String.init).joined(separator: ",") + ", EV connector types "
+                     + (evDeclaration.connectorTypes.isEmpty ? "none" : evDeclaration.connectorTypes.map(String.init).joined(separator: ","))
+                     + ", fed from Window > Vehicle Data; not verified on a phone")
+            }
+        }
+
+        // ── Cluster display (plan A04, profile option `androidAuto.clusterDisplay`) ─────────────
+        // H.264 tiers only (≤1080p, no margins): one codec per display, and gearhead rejects a display
+        // with several codec types (ivc.java:146-149). The phone renders Maps on it
+        // (docs/ops/08_FUTURE_TASKS.md T5); not run on a phone from this app.
+        if let cp = clusterPanel, cp.width > 0, cp.height > 0 {
+            let tier = Resolution.nearest(width: cp.width, height: cp.height, allowHEVC: false)
+            let cfps = FrameRate.nearest(cp.maxFPS)
+            let cdpi = UInt32(min(max(cp.dpi, 80), 640))
+            self.cluster = ClusterDisplay(resolution: tier, frameRate: cfps, density: cdpi)
+            note("cluster display on -> declaring a second video sink ch=\(AAWire.chClusterVideo) display_id 1 "
+                 + "display_type CLUSTER, \(tier.size.w)x\(tier.size.h)@\(cfps == .fps60 ? 60 : 30) H.264 density \(cdpi) "
+                 + "(panel \(cp.width)x\(cp.height)); not verified on a phone")
+        } else {
+            self.cluster = nil
         }
 
         self.negotiationNotes = notes

@@ -48,9 +48,9 @@ PROFILE=${1:-c2air}; shift || true
 STEPS=("$@"); [[ ${#STEPS[@]} -gt 0 ]] || STEPS=(source config build pack check)
 
 # The kernel pin is the one of every baseline board: KVER, KERNEL_URL, KERNEL_SHA256 in ../../common/versions.env
-# (owner 2026-11-30: 7.2.15 for every board; iter1-20 built 7.2.10, iter21 7.2.13). Only those lines and the
+# (2026-12-22: 7.3.10 for every board; owner 2026-11-30: 7.2.15; iter1-20 built 7.2.10, iter21 7.2.13). Only those lines and the
 # wireless-regdb pin (CONFIG_EXTRA_FIRMWARE="regulatory.db", config/c2air.cfg) are read. The pin is hashed into
-# the build id. tarball/ keeps the signature record: kernel.org sha256sums.asc (checked 2026-11-30: good signature
+# the build id. tarball/ keeps the signature record: kernel.org sha256sums.asc (checked 2026-12-22 for 7.3.10: good signature
 # from the checksum autosigner B8868C80BA62A1FFFAF5FDA9632D3A06589DA6B1, key by WKD) and linux-$KVER.tar.sign (good
 # signature over the uncompressed tar from Greg Kroah-Hartman 647F28654894E3BD457199BE38DBBDC86092693E); the
 # pinned sha256 must be the one that file lists. The tarball is fetched from kernel.org into $TOP/src.

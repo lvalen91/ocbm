@@ -14,6 +14,63 @@ private func isAbort(_ o: AAVersionCheck.Outcome) -> Bool { if case .abort = o {
 
 func runPhase3Tests() {
 
+    section("L14 — PlayoutReporter (host playout position for /feedback)")
+    do {
+        check(OCBM.inputPlayout == 0x09, "inputPlayout is CH_INPUT sub-type 0x09 (ocbm-proto INPUT_PLAYOUT)")
+        let p = PlayoutReporter.payload(scid: 0x1122_3344_5566_7788, sampleTime: 0xDEAD_BEEF)
+        check(p == [0x09, 0x88, 0x77, 0x66, 0x55, 0x44, 0x33, 0x22, 0x11, 0xEF, 0xBE, 0xAD, 0xDE],
+              "payload = [0x09][scid u64 LE][sampleTime u32 LE] (receiver::playout::decode_input_playout)")
+        // 480 frames fed at ts 48000; 0.5 s queued + 0.01 s output latency at 48 kHz = 24480 behind.
+        let f = PlayoutReporter.Fed(rtpTs: 48_000, frames: 480, rate: 48_000)
+        check(PlayoutReporter.sampleTime(f, queuedSeconds: 0.5, outputLatency: 0.01) == 24_000,
+              "sampleTime = ts + frames - (queued + latency) * rate")
+        let w = PlayoutReporter.Fed(rtpTs: 100, frames: 0, rate: 48_000)
+        check(PlayoutReporter.sampleTime(w, queuedSeconds: 0.01, outputLatency: 0) == UInt32.max - 379,
+              "wraps like an RTP timestamp")
+        var r = PlayoutReporter()
+        check(r.report(scid: 1, queuedSeconds: 0, outputLatency: 0, nowNs: 0) == nil, "nothing fed: no report")
+        r.noteFed(scid: 1, rtpTs: 1000, frames: 100, rate: 16_000)
+        check(r.report(scid: 1, queuedSeconds: 0, outputLatency: 0, nowNs: 5_000_000_000)?.suffix(4) == [0x4C, 0x04, 0, 0],
+              "first report is due at once (1100 LE)")
+        check(r.report(scid: 1, queuedSeconds: 0, outputLatency: 0, nowNs: 5_500_000_000) == nil, "rate-limited to 1/s")
+        check(r.report(scid: 1, queuedSeconds: 0, outputLatency: 0, nowNs: 6_000_000_000) != nil, "due again after 1 s")
+        r.forget(scid: 1)
+        check(r.report(scid: 1, queuedSeconds: 0, outputLatency: 0, nowNs: 9_000_000_000) == nil, "forgotten stream")
+    }
+
+    section("RTSP FLUSH forward — flushAudio from the box + RTPFlushGate")
+    do {
+        func viaPlist(_ d: [String: Any]) -> [String: Any] {
+            let data = try! PropertyListSerialization.data(fromPropertyList: d, format: .binary, options: 0)
+            return (try! PropertyListSerialization.propertyList(from: data, format: nil)) as! [String: Any]
+        }
+        // The shape receiver::playout::flush_command_plist emits.
+        let bare = viaPlist(["type": "flushAudio", "params": ["source": "rtspFlush"]])
+        check(PhoneAudioCommand.parse(bare) == .flush, "box-forwarded FLUSH drives the existing flushAudio handling")
+        check(RTPFlushGate.flushPoint(bare) == nil, "no range: no gate")
+        let hdr = viaPlist(["type": "flushAudio", "params": ["source": "rtspFlush", "rtpInfo": "seq=10;rtptime=4800",
+                                                              "rtpInfoSeq": 10, "rtpInfoRtptime": 4800]])
+        check(RTPFlushGate.flushPoint(hdr) == 4800, "RTP-Info rtptime is the flush point")
+        let body = viaPlist(["type": "flushAudio", "params": ["source": "rtspFlush", "flushUntilTS": 9600, "rtpInfoRtptime": 1]])
+        check(RTPFlushGate.flushPoint(body) == 9600, "flushUntilTS wins over RTP-Info")
+        check(RTPFlushGate.flushPoint(viaPlist(["type": "duckAudio", "params": ["flushUntilTS": 1]])) == nil, "other commands: none")
+
+        var g = RTPFlushGate()
+        check(!g.shouldDrop(rtpTs: 1), "unarmed gate drops nothing")
+        g.arm(untilTS: 4800)
+        check(g.shouldDrop(rtpTs: 4000) && g.shouldDrop(rtpTs: 4799), "packets before the flush point are dropped")
+        check(!g.shouldDrop(rtpTs: 4800) && g.untilTS == nil, "the first packet at the point passes and disarms")
+        check(!g.shouldDrop(rtpTs: 100), "disarmed: later packets pass")
+        g.arm(untilTS: 100)
+        check(g.shouldDrop(rtpTs: UInt32.max - 10), "serial arithmetic across the 2^32 wrap")
+        check(!g.shouldDrop(rtpTs: 200), "after the point (wrapped) passes")
+    }
+
+    section("P-16 — iAP2 EndCall")
+    do {
+        check(OCBM.iapEndCall == 0x415C, "EndCall id 0x415C (iap2-core spec::MSG_END_CALL)")
+    }
+
     section("AA F-06 — VERSION_RESPONSE admission")
     do {
         check(AAVersionCheck.evaluate(body: versionBody(6, 2, 0), requestedMajor: 6)

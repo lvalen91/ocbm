@@ -388,8 +388,9 @@ tagged with an iteration (iterN) were taken on the research images (4).
 
 Owner rules (engineering constraints):
 
-- Kernel 7.2.x only. 7.3.x and later are skipped unless a release carries fixes of value; stay on 7.2.x past its
-  end-of-life until the next proper LTS; a 7.2.x bump only when a stable release carries fixes that reach this build.
+- Kernel: one LTS line, bumped only within it. 7.2.x was kept past its end-of-life until the next proper LTS.
+  2026-12-22: 7.3 is the announced next LTS, so the pin moved to 7.3.10 (owner session of that date). Later
+  mainline lines (7.4 and on) are skipped. A 7.3.x bump only when a stable release carries fixes that reach this build.
 - Never write mtd0 (uboot, 0x000000..0x060000) or mtd1 (env, 0xEA0000; the only working bootcmd). Env changes go
   over FEL after a readback backup.
 - Wear rule: the writable flash takes configuration, pairing state and software only; never logs, counters,
@@ -439,7 +440,7 @@ Same MTD names and numbers as the CCPA (`baseline/README.md`); offsets differ wh
 
 | Item | Value |
 |---|---|
-| Kernel source | Linux 7.2.15, the pin of every board in `baseline/common/versions.env` (KVER, URL, sha256), fetched from kernel.org into `$TOP`; signature record in `kernel/tarball/` (sha256sums.asc from the kernel.org checksum autosigner, tar.sign from Greg Kroah-Hartman; checked 2026-11-30). iter1-20 built 7.2.10, iter21 7.2.13 |
+| Kernel source | Linux 7.3.10, the pin of every board in `baseline/common/versions.env` (KVER, URL, sha256), fetched from kernel.org into `$TOP`; signature record in `kernel/tarball/` (sha256sums.asc from the kernel.org checksum autosigner, tar.sign from Greg Kroah-Hartman; checked 2026-12-22). 7.3 needs `patches-ours-aic8800/0011` (cfg80211 cookies) and `CONFIG_SYSCTL` in place of `PROC_SYSCTL`. The C2Air hardware still runs 7.2.15 (the rows above); the 7.3.10 kernel passed the qemu profile (build, check, smoke) only. iter1-20 built 7.2.10, iter21 7.2.13, the 2026-11-30 baseline 7.2.15 |
 | f-io patches | `patches-fio/` (11, reference copy whole). Our profiles apply 9 (SKIP_FIO = 0008 `livi,v821b-led` spidev entries, dead; 0011 hvc_riscv_sbi noinput, HVC_RISCV_SBI off). Kept: 0001 Andes page-table sfence, 0002 Andes LLC driver (L2 0x49000000), 0003/0004 V821 arch symbol + CCU/AON CCU/pinctrl/spif Kconfig, 0005 SMHC (mmc1 SDIO host), 0006 USB PHY tune 0x2e8, 0007 musb glue (5 endpoints, bus gates), 0009 uncached DMA alias for spif and SMHC coherent buffers (without it both probes fail -ENOMEM), 0010 awbase heartbeat |
 | f-io overlay | `overlay-fio/`: CCU, AON CCU, pinctrl, spif driver, SoC dtsi; pin table trimmed by patches-ours/0012 |
 | Our patches | `patches-ours/` (16): 0001 CCU gates/resets uart0/uart1/dma; 0002 dtsi uart0/uart1/watchdog/dma + PRCM reset line; 0003 spidev `carlinkit,c2air-led`; 0004 sun6i-dma IRQ handler for < 8 channels; 0005 spi-sun6i no DMA warning without `dmas`; 0006 sunxi_wdt V821 + reset release; 0007 one-function double-buffered FIFO table; 0008 f_ncm NTB window parameter; 0009 APLIC/IMSIC/SRAM/sun4i timer deselectable; 0010 spi-nor vendor tables optional; 0011 jffs2 deflate workspace on first use; 0012 V821B pin table 500 -> 135 entries; 0013 pstore unbuffered zones via `arch_dma_set_uncached()`; 0014 musb register trim; 0015 TRACE_SYSTEM classes as Kconfig bools; 0016 musb gadget keeps OUT packets when a request is queued (2.8.7). `patches-ours-usbdma/` (controller DMA, build knob `USBDMA=1`, experimental) |

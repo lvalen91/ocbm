@@ -96,6 +96,26 @@ fn probe_datastream_keys(
     None
 }
 
+/// The SETUP request's `features` array as strings. `None` = no `features` key, or not an array.
+pub fn proposed_features(request: &Dictionary) -> Option<Vec<String>> {
+    request.get("features").and_then(|v| v.as_array()).map(|a| {
+        a.iter()
+            .map(|v| match v.as_string() {
+                Some(s) => s.to_string(),
+                None => format!("<non-string {v:?}>"),
+            })
+            .collect()
+    })
+}
+
+/// The log line for a phase-1 request's proposed features, without a prefix.
+pub fn proposed_log_line(proposed: Option<&[String]>) -> String {
+    match proposed {
+        Some(p) => format!("SETUP proposed features: {p:?}"),
+        None => "SETUP proposed features: [] [request has no features array]".to_string(),
+    }
+}
+
 /// Drain every COMPLETE RCS message from the reassembly buffer.
 ///
 /// One RCS message can span several crypto frames. The DataStream frames at 16384 bytes
@@ -106,10 +126,10 @@ fn probe_datastream_keys(
 /// failed `declared == pt.len()` and was dropped. Observed consequence: album artwork Setup and the
 /// final small fragment parsed, the two 65525-byte data fragments did not, and the transfer was
 /// acknowledged as complete while holding a truncated JPEG.
-fn drain_rcs(buf: &mut Vec<u8>, is_iap: bool) {
-    /// Refuse to buffer more than this. `totalLength` is a u32 from the peer; without a ceiling a
-    /// corrupt length would let a remote party drive allocation on a 123 MB box.
-    const MAX_RCS: usize = 256 * 1024;
+fn drain_rcs(buf: &mut Vec<u8>, is_iap: bool, relay: Option<&mut crate::ds_relay::Stream>) {
+    let mut relay = relay;
+    // Refuse to buffer more than this (see the constant).
+    const MAX_RCS: usize = crate::datastream::MAX_RCS;
     loop {
         if buf.len() < 4 {
             return;
@@ -128,7 +148,11 @@ fn drain_rcs(buf: &mut Vec<u8>, is_iap: bool) {
         }
         // Handle the message in place, then drain — no per-message copy (the old
         // `buf.drain(..).collect()` copied every RCS message just to hand it to a `&[u8]` sink).
-        log_datastream_frame(&buf[..declared], is_iap);
+        match relay.as_deref_mut() {
+            // Relayed stream (`ds_relay`): handed to the host unparsed; never the iAP2 path.
+            Some(stream) => stream.on_message(&buf[..declared]),
+            None => log_datastream_frame(&buf[..declared], is_iap),
+        }
         buf.drain(..declared);
     }
 }
@@ -340,6 +364,15 @@ pub trait SessionDelegate: Send {
     /// consolidated "SETUP negotiated" troubleshooting line; no delegate needs it to function. Default
     /// no-op so `NoSession`/`RemoteSession` (which log their own SETUP summary) are unaffected.
     fn set_resolution(&mut self, _w: i64, _h: i64, _fps: i64) {}
+
+    /// RTSP `FLUSH` (the phone paused/skipped). The server still answers it 200 with no body; a
+    /// delegate with a host forwards it ([`crate::playout::flush_command_plist`]). Default no-op.
+    fn flush(&mut self, _rtp_info: Option<&str>, _body: &[u8]) {}
+
+    /// `POST /feedback` reply body (L14). `None` (default) = the empty `200`.
+    fn feedback(&mut self) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// No-op delegate (default / tests): returns empty responses.
@@ -416,6 +449,9 @@ pub struct AvSession {
     /// consolidated "SETUP negotiated" troubleshooting line (features and streams land in two
     /// separate RTSP requests, so phase 2 has no other way to name what phase 1 already negotiated).
     negotiated_features: Vec<String>,
+    /// The `features` array of the last phase-1 SETUP request (CarPlay Ultra step D1), empty when
+    /// the request carried none. Read by the conditional `vehicleStateProtocol` echo.
+    proposed_features: Vec<String>,
     /// `(width, height, max_fps)` from the advertised `DeviceConfig`, via [`SessionDelegate::set_resolution`].
     /// `(0, 0, 0)` = unset (never threaded in — e.g. under `NoSession`/tests).
     resolution: (i64, i64, i64),
@@ -487,6 +523,7 @@ impl AvSession {
             #[cfg(feature = "voice-tag-v2")]
             voice_causes: Mutex::new(HashMap::new()),
             negotiated_features: Vec::new(),
+            proposed_features: Vec::new(),
             resolution: (0, 0, 0),
         }
     }
@@ -551,6 +588,7 @@ impl AvSession {
     /// Stop all spawned stream threads and reset per-session global state (event channel, mic uplink,
     /// A/V sinks). Idempotent — safe to call from both TEARDOWN and `Drop` (abrupt connection loss).
     fn reset(&self) {
+        crate::playout::reset_session();
         // Plan v5.8 V1a: every live voice stream ends with reason `session reset` — the causes are
         // stored before the drain below clears the flags.
         #[cfg(feature = "voice-tag-v2")]
@@ -783,6 +821,11 @@ impl AvSession {
         if crate::levers::mainbuffered() {
             feats.push(Value::String("mainBuffered".into()));
         }
+        // Conditional tokens (plan G4): each token of the app-pushed `setup_features.if_proposed`
+        // is answered only when the phone proposed it in this request — the box-fallback twin of
+        // the app's SETUP author. Slotted before the two box-only tokens so the host author (which
+        // appends those last) produces the same order.
+        crate::info_ext::echo_proposed(&mut feats, &self.proposed_features);
         // iAPChannel: must be echoed here (the SETUP-response side of the feature-intersection gate)
         // to match `iAPChannelInfo` in `/info` (info.rs) — see the comment there for why both sides are
         // required. Same env gate as the tunnel send (events.rs) and the /info advertisement.
@@ -795,6 +838,7 @@ impl AvSession {
         if std::env::var("CARPLAY_SESSION_MGMT").is_ok() {
             feats.push(Value::String("sessionManagement".into()));
         }
+        crate::info_ext::dedupe_features(&mut feats);
         if crate::relay::features_reverse() {
             feats.reverse();
         }
@@ -1196,7 +1240,16 @@ impl AvSession {
                     // 127.0.0.1:9004 seam — the SAME seam wired `iap2d` feeds. That is a real
                     // contamination path, and "no capture shows it" is a weaker guarantee than a gate.
                     // The wireless spawn site (`wireless/src/av.rs`) is the only setter of this var.
-                    130 if std::env::var_os("CARPLAY_WIRELESS_METADATA").is_some() => {
+                    // DataStream relay (plan G3): client types the app listed in the pushed
+                    // `data_streams.relay` are admitted as well, on either transport; they take the
+                    // relay path below and never reach `log_datastream_frame`, so the wired inertness
+                    // of the iAP path is unchanged (`ds_relay::admits_130`).
+                    130 if crate::ds_relay::admits_130(
+                        std::env::var_os("CARPLAY_WIRELESS_METADATA").is_some(),
+                        crate::ds_relay::relays(
+                            sd.get("clientTypeUUID").and_then(|v| v.as_string()).unwrap_or(""),
+                        ),
+                    ) => {
                         // DataStream / RemoteControlSession (docs/carplay/05_METADATA_AND_CONTROLS.md). THE wireless-metadata blocker:
                         // modern iOS carries iAP2 over a dedicated RCS *channel*, not over the 2017-era
                         // `iAPSendMessage` POST /command. The phone calls `carEndpoint_createiAPChannelIfNeeded`
@@ -1283,7 +1336,13 @@ impl AvSession {
                         // should be unreachable — the phone logs `clientTypeUUID=(-)` at RCS-creation
                         // time but does send it in the SETUP request, and docs/carplay/05_METADATA_AND_CONTROLS.md §1.3 says to gate on
                         // the request, not the log line — so this is belt-and-braces for the live path.
-                        const IAP_CLIENT_TYPE: &str = "E9459FD0-BCAD-4C45-820F-1E72447EF2F2";
+                        const IAP_CLIENT_TYPE: &str = crate::ds_relay::IAP_CLIENT_TYPE;
+                        // Relay path: every message goes to the host unparsed, no iAP2 routing.
+                        let relayed = crate::ds_relay::relays(&client_type);
+                        // Admitted by the pushed `data_streams.relay_unlisted_except` (probe), not
+                        // by the `relay` list: named in the log line so the capture shows which.
+                        let unlisted = relayed && !crate::ds_relay::listed(&client_type);
+                        let relay_client_type = client_type.clone();
                         let is_iap =
                             client_type.is_empty() || client_type.eq_ignore_ascii_case(IAP_CLIENT_TYPE);
                         eprintln!(
@@ -1291,7 +1350,15 @@ impl AvSession {
                              clientTypeUUID={client_type:?} controlType={control_type} \
                              wantsDedicatedSocket={wants_socket} seed={seed} reqKeys={all_keys:?} \
                              → streamID={stream_id}{}",
-                            if is_iap { "  [iAP channel]" } else { "  [NON-iAP channel]" }
+                            if is_iap {
+                                "  [iAP channel]"
+                            } else if unlisted {
+                                "  [UNLISTED client type, relayed to the host (probe)]"
+                            } else if relayed {
+                                "  [relayed to the host]"
+                            } else {
+                                "  [NON-iAP channel]"
+                            }
                         );
                         let mut r = Dictionary::new();
                         r.insert("type".into(), Value::Integer(ty.into()));
@@ -1441,9 +1508,22 @@ impl AvSession {
                                                     // exit of this arm, releases the sink, resets
                                                     // the tunnel if the stream died mid-session
                                                     // and reports dataStreamDown.
-                                                    let mut ds = DataStreamGuard::accepted(
-                                                        crate::session_state::current(),
-                                                    );
+                                                    // A relayed stream reports DS_OPEN/DS_CLOSE on the
+                                                    // relay seam instead of `dataStreamUp`/
+                                                    // `dataStreamDown`, which the host reads as the
+                                                    // iAP2 DataStream.
+                                                    let mut relay_stream = relayed.then(|| {
+                                                        crate::ds_relay::Stream::accepted(
+                                                            stream_id as u32,
+                                                            crate::session_state::current(),
+                                                            &relay_client_type,
+                                                        )
+                                                    });
+                                                    let mut ds = (!relayed).then(|| {
+                                                        DataStreamGuard::accepted(
+                                                            crate::session_state::current(),
+                                                        )
+                                                    });
                                                     let mut acc: Vec<u8> = Vec::new();
                                                     // RCS reassembly buffer. One RCS message can span
                                                     // MULTIPLE crypto frames: the DataStream frames at
@@ -1523,10 +1603,15 @@ impl AvSession {
                                                                                     // every subsequent send simply takes the
                                                                                     // RCS path from here.
                                                                                     if is_iap {
-                                                                                        ds.registered(
-                                                                                            crate::datastream::register(tx, keys),
-                                                                                        );
+                                                                                        let generation =
+                                                                                            crate::datastream::register(tx, keys);
+                                                                                        if let Some(ds) = ds.as_mut() {
+                                                                                            ds.registered(generation);
+                                                                                        }
                                                                                         crate::iap_tunnel::datastream_up();
+                                                                                    } else if let Some(v) = relay_stream.as_mut() {
+                                                                                        // The host's messages are written on this stream.
+                                                                                        v.register_sink(tx, keys);
                                                                                     } else {
                                                                                         eprintln!(
                                                                                             "[datastream] non-iAP client type — not registering the iAP2 sink"
@@ -1587,7 +1672,7 @@ impl AvSession {
                                                                         Ok(Some((pt, used))) => {
                                                                             acc.drain(..used);
                                                                             rcs.extend_from_slice(&pt);
-                                                                            drain_rcs(&mut rcs, is_iap);
+                                                                            drain_rcs(&mut rcs, is_iap, relay_stream.as_mut());
                                                                         }
                                                                         Ok(None) => break, // need more
                                                                         Err(e) => {
@@ -1624,7 +1709,9 @@ impl AvSession {
                                                                 // tunnel that SYN-ACKed then went silent —
                                                                 // the wedge start() (record/modesChanged
                                                                 // one-shots) never re-examines.
-                                                                crate::iap_tunnel::tick();
+                                                                if !relayed {
+                                                                    crate::iap_tunnel::tick();
+                                                                }
                                                                 if !alive.load(Ordering::Acquire) {
                                                                     // `ds` releases OUR sink on the
                                                                     // way out (its Drop) rather than
@@ -1639,6 +1726,7 @@ impl AvSession {
                                                         }
                                                     }
                                                     drop(ds);
+                                                    drop(relay_stream);
                                                     // The one connection this SETUP's key schedule
                                                     // permits has ended. Do NOT go back to accepting:
                                                     // the old loop kept the listener open and refused
@@ -1760,6 +1848,17 @@ impl SessionDelegate for AvSession {
 
     fn set_resolution(&mut self, w: i64, h: i64, fps: i64) {
         self.resolution = (w, h, fps);
+    }
+
+    fn flush(&mut self, rtp_info: Option<&str>, body: &[u8]) {
+        let plist = crate::playout::flush_command_plist(rtp_info, body);
+        eprintln!("[receiver] FLUSH -> host flushAudio (RTP-Info {:?}, {} B body)", rtp_info, body.len());
+        // Same `META_CMD` path every phone `/command` plist takes to the host Metadata store.
+        iap2_core::metadata::emit_command_plist(&plist);
+    }
+
+    fn feedback(&mut self) -> Option<Vec<u8>> {
+        crate::playout::reply()
     }
 
     /// Capture: log + dump every POST /command (duckAudio/unduckAudio/flushAudio/setVolume/… — the
@@ -2014,6 +2113,11 @@ impl SessionDelegate for AvSession {
             if let Some(d) = dict.as_ref() {
                 publish_phone_identity(d);
             }
+            // The phone's proposed feature list, verbatim, once per phase-1 request. Logged here
+            // (the box session runs for box-driven and app-driven SETUP alike).
+            let proposed = dict.as_ref().and_then(proposed_features);
+            eprintln!("[session] {}", proposed_log_line(proposed.as_deref()));
+            self.proposed_features = proposed.unwrap_or_default();
         }
         let keep_alive = dict
             .as_ref()
@@ -2338,6 +2442,64 @@ fn spawn_timing(sock: UdpSocket, alive: Arc<AtomicBool>) {
 /// tagged AUs, a different wire with no markers, and is deliberately untouched.
 pub const SEAM_MAGIC: [u8; 4] = [0x53, 0x45, 0x41, 0x56]; // "SEAV"
 
+/// ChaCha20-Poly1305 tag length: the smallest body an encrypted screen VideoFrame (opcode 0) can have.
+const AEAD_TAG_LEN: usize = 16;
+
+/// What the screen loop does with one frame (P-06). ONE rule for both paths: the forward-encrypted
+/// path used to forward a 1..15-byte opcode-0 body and advance `enc_seq` for it, while the on-box
+/// decrypt path skipped it without advancing its counter. Such a body cannot be AEAD output (it is
+/// shorter than the tag), so the sender spent no nonce on it: skip it on both paths and leave the
+/// counter alone. Forwarding it and advancing `enc_seq` made the host decrypt every later frame with
+/// a counter one ahead of the phone's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenFrame {
+    /// Zero-length body: nothing to do (unchanged).
+    Empty,
+    /// opcode 0 with `1..AEAD_TAG_LEN` bytes: skip, no counter advance.
+    ShortVideo,
+    /// opcode 0 with a full AEAD body: forward / decrypt; the counter advances.
+    Video,
+    /// Any other opcode (VideoConfig etc.): handled per path; no counter advance.
+    Other,
+}
+
+fn classify_screen_frame(opcode: u8, body_size: usize) -> ScreenFrame {
+    match (opcode, body_size) {
+        (_, 0) => ScreenFrame::Empty,
+        (0, n) if n < AEAD_TAG_LEN => ScreenFrame::ShortVideo,
+        (0, _) => ScreenFrame::Video,
+        _ => ScreenFrame::Other,
+    }
+}
+
+/// P-11: A/V key re-issue epoch. The forward-encrypted screen and audio threads hand the seam their
+/// key only when THEIR seam connection (re)connects; ocbmd keeps that connection across a host app
+/// relaunch, so a new host that SUBSCRIBEs mid-session never received a key and dropped every frame.
+/// carplayd bumps this on each host-present 0->1 edge ([`reissue_av_keys`]); every forwarding
+/// thread compares it per frame/packet and re-sends its key (+ audio format) on the open connection
+/// when it moved. In-band, same framing as the reconnect re-send, so the host needs no change.
+static AV_KEY_EPOCH: AtomicU64 = AtomicU64::new(0); // portable_atomic: riscv32 has no 64-bit std atomics
+
+/// Ask every live forward-encrypted A/V thread to re-send its key on its next frame/packet.
+pub fn reissue_av_keys() {
+    AV_KEY_EPOCH.fetch_add(1, Ordering::AcqRel);
+}
+
+fn av_key_epoch() -> u64 {
+    AV_KEY_EPOCH.load(Ordering::Acquire)
+}
+
+/// `true` when the thread that last saw `*seen` must re-send its key; updates `*seen`.
+fn key_reissue_due(seen: &mut u64) -> bool {
+    let now = av_key_epoch();
+    if now != *seen {
+        *seen = now;
+        true
+    } else {
+        false
+    }
+}
+
 /// Seam-v2 `SEAM_KEY`, framed exactly as the audio thread writes it:
 /// `[u32 BE len][SEAM_MAGIC][0x00][key 32][scid 8 LE]`, len == 45.
 ///
@@ -2435,7 +2597,7 @@ fn forward_screen2(
                 // mid-stream join sees P-frames only = black screen). Name the CLUSTER stream for the
                 // :9005 (type-111) seam (#129) — a bare forceKeyFrame only re-IDRs the main console, so
                 // the cluster would stay black on resume.
-                let sid = if port == 9005 { Some(crate::events::CLUSTER_STREAM_ID) } else { None };
+                let sid = if port == 9005 { Some(crate::events::cluster_stream_id()) } else { None };
                 // Fire-and-forget on a DETACHED thread — never inline. `send_force_key_frame_stream` ->
                 // `send_command` takes the process-global EVENT mutex and holds it across a socket write
                 // that can spin up to the 6 s `write_frame_or_fail` DEADLINE (events.rs) on a stalled or
@@ -2447,7 +2609,7 @@ fn forward_screen2(
                 // short-lived thread per reconnect is cheap; a dropped keyframe request only costs a
                 // slightly longer wait for iOS's next natural IDR.
                 std::thread::spawn(move || {
-                    if crate::events::send_force_key_frame_stream(sid) {
+                    if crate::events::send_force_key_frame_stream(sid.as_deref()) {
                         eprintln!("[screen] requested ForceKeyFrame for the new :{port} consumer");
                     }
                 });
@@ -2595,6 +2757,8 @@ fn spawn_screen(
         // forever, and each one races any concurrent set_var.
         let screen_dump = std::env::var("CARPLAY_SCREEN_DUMP").is_ok();
         let mut key_sent = false; // fwd-enc: whether the current seam connection has been handed the key
+        let mut key_epoch = av_key_epoch(); // P-11: re-issue marker seen by this thread
+        let mut short_logged = 0u32; // P-06: bounded log of skipped short opcode-0 bodies
         loop {
             if !read_full(&mut sock, &mut hdr, &alive) {
                 break;
@@ -2602,7 +2766,8 @@ fn spawn_screen(
             activity.store(now_ms(), Ordering::Relaxed); // A/V progress → feeds the idle watchdog
             let body_size = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
             let opcode = hdr[4];
-            if body_size == 0 {
+            let class = classify_screen_frame(opcode, body_size);
+            if class == ScreenFrame::Empty {
                 continue;
             }
             // Bound the UNAUTHENTICATED wire length before allocating (audit R1, CRITICAL). This header
@@ -2642,7 +2807,23 @@ fn spawn_screen(
             // is (re)sent whenever the seam (re)connects (not just once), so a mid-stream reconnect never
             // leaves the host without the decrypt key. `out.is_none()` = the next write will reconnect;
             // a failed write resets `out` to None so we resend on the following frame.
+            if class == ScreenFrame::ShortVideo {
+                // P-06: not AEAD output — skipped on BOTH paths without advancing `enc_seq` /
+                // `counter` (see `classify_screen_frame`).
+                if short_logged < 6 {
+                    short_logged += 1;
+                    eprintln!(
+                        "[screen] opcode-0 body too short to be an AEAD frame ({body_size} B) — skipping, counter not advanced"
+                    );
+                }
+                continue;
+            }
             if fwd_enc {
+                // P-11: a host that subscribed since this seam connection was opened has no key.
+                if key_reissue_due(&mut key_epoch) && key_sent {
+                    key_sent = false;
+                    eprintln!("[screen] host re-subscribed — re-issuing video key (scid={stream_connection_id})");
+                }
                 // Cluster (type-111 → :9005) bandwidth gate: unless the host has toggled nav video on,
                 // DROP the cluster frames here so the second stream never enters the OCBM/USB pipe and
                 // stalls the main 4K video. Keep `enc_seq` advancing (it must equal the iPhone's
@@ -2720,7 +2901,8 @@ fn spawn_screen(
             // VideoFrame decrypts.
             let annexb = match opcode {
                 0 => {
-                    let plain = if body_size >= 16 {
+                    // `classify_screen_frame` already skipped 1..15-byte bodies above (P-06).
+                    let plain = if body_size >= AEAD_TAG_LEN {
                         let mut nonce = [0u8; 12];
                         nonce[4..].copy_from_slice(&counter.to_le_bytes());
                         counter += 1;
@@ -3386,6 +3568,7 @@ fn spawn_audio(
             (&VOICE_SINK, 9003, "voice")
         };
         eprintln!("[audio] stream {stream_type} {codec:?} → {label} :{port} ({sr}Hz {ch}ch)");
+        crate::playout::register(scid, stream_type, sr); // L14 /feedback timing
         // Plan v5.8 V1a: BEGIN on entry, before the first recv — so the app learns of the stream at
         // SETUP, not at its first AU. Re-sent (begin_seq + 1) ahead of the next AU whenever the
         // connection changed or a write failed; see `forward_to_sink_with`.
@@ -3433,6 +3616,7 @@ fn spawn_audio(
         let mut frames: u64 = 0;
         let mut drops: u64 = 0;
         let mut key_sent = false; // fwd-enc: whether the current seam connection has been handed the key
+        let mut key_epoch = av_key_epoch(); // P-11: re-issue marker seen by this thread
         // Reused per-packet framing buffer (opt #3): hoisted out of the loop + clear()'d each packet so the
         // fwd-enc path does NO per-RTP-packet heap alloc (grown once, kept). Wired PCM 48k is the highest
         // packet-rate audio case, so this removes the one remaining audio-lane alloc there.
@@ -3487,6 +3671,8 @@ fn spawn_audio(
             }
             activity.store(now_ms(), Ordering::Relaxed); // A/V progress → feeds the idle watchdog
             let pkt = &buf[..n];
+            // L14: RTP timestamp (plaintext header bytes 4..8) for the box-only /feedback fallback.
+            crate::playout::note_rtp(scid, u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]));
             if frames == 0 && drops == 0 {
                 if let Ok(p) = std::env::var("CARPLAY_AUDIO_CAPTURE") {
                     let mut cap = Vec::new();
@@ -3514,6 +3700,10 @@ fn spawn_audio(
                 // the session (device-proven: bogus keys, a "1469658167Hz 232ch" format, no audio).
                 // ocbmd's F_NEW_SOURCE flag covers the normal case; the magic is what lets a host
                 // re-align without it. Wire order and every field are otherwise unchanged.
+                if key_reissue_due(&mut key_epoch) && key_sent {
+                    key_sent = false; // P-11: a newly subscribed host has neither key nor format
+                    eprintln!("[audio] host re-subscribed — re-issuing {label} key+format (scid={scid})");
+                }
                 if !key_sent {
                     key_sent = forward_to_sink(sink, port, &seam_audio_key_msg(&key, scid));
                     if key_sent {
@@ -3631,6 +3821,7 @@ fn spawn_audio(
             // No per-frame/per-100 running log (churn): the session-boundary total below is enough.
         }
         eprintln!("[audio] stream {stream_type} ended after {frames} frames ({drops} drops)");
+        crate::playout::unregister(scid);
         // Plan v5.8 V1a: END, in no-connect mode, on the connection that carried this stream's BEGIN
         // only (never after a clear_sinks, never an END-only connection). Otherwise skipped, and the
         // app's reconnect rule covers the stream.
@@ -3727,6 +3918,45 @@ fn ntp_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// P-06: one classification for both screen paths. 1..15-byte opcode-0 bodies are skipped
+    /// without a counter advance; 16+ is a VideoFrame; other opcodes never advance the counter.
+    #[test]
+    fn short_opcode0_bodies_are_skipped_without_a_counter_advance() {
+        assert_eq!(classify_screen_frame(0, 0), ScreenFrame::Empty);
+        assert_eq!(classify_screen_frame(1, 0), ScreenFrame::Empty);
+        for n in 1..AEAD_TAG_LEN {
+            assert_eq!(classify_screen_frame(0, n), ScreenFrame::ShortVideo, "{n} B");
+        }
+        assert_eq!(classify_screen_frame(0, 16), ScreenFrame::Video);
+        assert_eq!(classify_screen_frame(0, 4096), ScreenFrame::Video);
+        assert_eq!(classify_screen_frame(1, 5), ScreenFrame::Other);
+        // The fwd-enc sequence model: frames [16, 7, 16] -> the two real frames get seq 0 and 1.
+        let mut enc_seq = 0u64;
+        let mut stamped = Vec::new();
+        for n in [16usize, 7, 16] {
+            if classify_screen_frame(0, n) == ScreenFrame::Video {
+                stamped.push(enc_seq);
+                enc_seq += 1;
+            }
+        }
+        assert_eq!(stamped, vec![0, 1]);
+    }
+
+    /// P-11: a re-issue bump is seen exactly once by every thread, whenever it next looks.
+    #[test]
+    fn key_reissue_is_seen_once_per_bump_by_each_thread() {
+        let mut a = av_key_epoch();
+        let mut b = av_key_epoch();
+        // Other tests may bump concurrently; only assert relative behaviour after our own bump.
+        reissue_av_keys();
+        assert!(key_reissue_due(&mut a));
+        assert!(key_reissue_due(&mut b));
+        let after = av_key_epoch();
+        if after == a {
+            assert!(!key_reissue_due(&mut a), "a second look without a new bump is not due");
+        }
+    }
 
     /// The audio seam's control messages must be MAGIC-tagged and exactly the lengths the host's
     /// resync treats as structural (45 / 21). Both ends hardcode those numbers; this is the only

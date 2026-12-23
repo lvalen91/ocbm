@@ -42,6 +42,28 @@ object Ocbm {
 
     /** host->box iAP2 accessory message: `[msg id u16 BE][TLV body]`. Results return as CH_METADATA JSON. */
     const val CH_IAP_TX: Int = 0x0032
+
+    /**
+     * box<->host relayed CarPlay DataStreams (SETUP stream type 130). The box hands every message of the
+     * streams listed in the pushed `data_streams.relay` to the host unparsed and writes what the host
+     * sends. Seam framing `[u32 BE DS_SEAM_MAGIC][u32 BE len][msg]`; msg = `[op u8][stream u32 BE]…`
+     * (all big-endian): DS_OPEN `[session u32][clientTypeUUID 36 ASCII]`, DS_CLOSE `[reason u8]`,
+     * DS_DATA `[kind 4CC][type 4CC][messageID u64][status u32][payload]` (both directions),
+     * DS_ERR `[code u8]` (a host DS_DATA the box did not send). This client does not use the channel.
+     */
+    const val CH_DATASTREAM: Int = 0x0033
+    const val DS_SEAM_MAGIC: Int = 0x44535452
+    const val DS_SEAM_MAX: Int = 524288
+    const val DS_OPEN: Int = 0x01
+    const val DS_CLOSE: Int = 0x02
+    const val DS_DATA: Int = 0x03
+    const val DS_ERR: Int = 0x04
+    const val DS_ERR_NO_STREAM: Int = 1
+    const val DS_ERR_MALFORMED: Int = 2
+    const val DS_ERR_WRITE_FAILED: Int = 3
+    const val DS_ERR_QUEUE_FULL: Int = 4
+    const val DS_ERR_TOO_LARGE: Int = 5
+    const val DS_DATA_HEADER_LEN: Int = 25
     const val CH_MGMT: Int = 0x0040
 
     /** App-driven SETUP relay. Inert with `appDrivenSetup: false` — the box only relays when asked. */
@@ -67,6 +89,7 @@ object Ocbm {
             CH_INPUT -> "INPUT"
             CH_MIC -> "MIC"
             CH_IAP_TX -> "IAP_TX"
+            CH_DATASTREAM -> "DATASTREAM"
             CH_MGMT -> "MGMT"
             CH_RTSP -> "RTSP"
             CH_LOG -> "LOG"

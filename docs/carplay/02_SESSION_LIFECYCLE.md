@@ -231,8 +231,8 @@ Apple's archives (external *and* internal) publish no WPA2 label, but GM's shipp
 if (securityType == 1) return (byte) 2;   // Android SECURITY_TYPE_WPA2_PSK → 2 ("Reserved" per Apple)
 ```
 passed directly to `CarPlayStartSession.setSecurityType()`. Whether iOS accepts 2 is unproven either way.
-**Do not hardcode a 3-or-4-only check** when the wireless start-session path is wired up. (No live conflict
-today: our `0x4301` wireless builder in `iap2-core/src/session.rs` is exercised only by its own unit tests.)
+**Do not hardcode a 3-or-4-only check.** OCBM's `0x4301` sends sub 4 only when the app pushes
+`carplay_start_session.security_type` (any 0–255; §4.5).
 
 #### 4.3 `0x4E0D WirelessCarPlayUpdate` (device → accessory) — CONFIRMED verbatim
 
@@ -260,6 +260,78 @@ The phone revoking or restoring wireless availability mid-life. We do not act on
 
 Confirmed unrelated: `0xEA00`/`0xEA01`/`0xEA03` `*ExternalAccessoryProtocolSession` key on
 `ExternalAccessoryProtocolIdentifier` — generic MFi app-protocol channels, not the CarPlay session.
+
+#### 4.5 OCBM `0x4300` → `0x4301` path (`carplay_start_session` lever)
+
+Code: `crates/vendor/iap2-core/src/session.rs` (`StartSessionValues`, `StartSessionFlow`), `config.rs`
+(`StartSessionLever`), `message.rs` (`declare_start_session_pair`, `declare_transport_theme_assets`); wired arm
+`box/iap2d/src/main.rs`, Bluetooth arm `crates/vendor/wireless/src/bt_driver.rs`, AirPlay-tunnel Identify
+`crates/vendor/receiver/src/iap_tunnel.rs` (`set_pushed_start_session`). Pushed keys:
+04_CAPABILITIES_AND_CONFIG.md §What's applied vs parse-only.
+
+- **Default off.** Without the pushed lever no Identify declares the pair, no `0x4301` is sent, and every Identify
+  is byte-identical to the lever-less build. Identify sizes per arm: 05_METADATA_AND_CONTROLS.md §5.2 (Bluetooth);
+  wired = `build_ident_info(…, declare_wired)` (+ sub 5 in param 16 with `theme_assets`); AirPlay tunnel = no
+  `0x4300`/`0x4301` declaration, + 4 B (sub 5 `TransportSupportsThemeAssets` in param 24) with `wireless` and
+  `theme_assets` both on, also in the `0x1D03` retry form (test
+  `theme_assets_lever_adds_sub_5_to_param_24_of_the_tunnel_identify`).
+- **Snapshot.** Wired: once per `iap2d` process (a change applies at the next replug). Bluetooth: at each
+  RFCOMM session's `SendIdentify`; the Identify, its `0x1D03` retry and the `0x4300` handling use one snapshot.
+- **Sequence.** RX `0x4300` → parse (`parse_carplay_availability`; unknown params kept raw and logged) → wait for a
+  zoneless `fe80::/10` address on the phone-facing interface (`/proc/net/if_inet6`, scope link, tentative and
+  DAD-failed skipped; polled every 250 ms) → TX `0x4301`. Wired: interface `RX_IFACE` (default `ncm0`), bound 5 s.
+  Bluetooth: running AP config (hostapd, as for `0x5703`) plus the link-local address of `wlan_iface()`, bound 30 s.
+  No address within the bound = nothing sent; log `0x4301 CarPlayStartSession not sent: <reason>` and a host record.
+  After a Bluetooth send the box raises the Wi-Fi handoff phase and starts the A/V layer, as after `0x5703`.
+- **Log / record.** `TX 0x4301 CarPlayStartSession ip=… port=… device_id=… pk=… src=… asset=… [ssid= ch= sec=]
+  [sdk=] (N B)`; the passphrase is not logged. Host record `{"kind":"carPlayStartSession","arm":"usb"|"bt",…}`
+  (macOS app Metadata ▸ Session).
+
+| Param | OCBM value | Source of the field / value |
+|---|---|---|
+| 0 WiredAttributes.IPAddress | `ncm0` link-local, no zone | Apple §4.2 |
+| 1 WirelessAttributes 0–3 | AP SSID, passphrase, channel; `wlan_iface()` link-local | Apple §4.2 |
+| 1 WirelessAttributes 4 SecurityType | only with pushed `security_type`; default absent | Apple: required, 0–2 Reserved. [3P] LIVI omits it for WPA2; [3P] GM always sends it (2 for WPA2, §4.2) |
+| 2 Port | 5000 (`carplayd` listens on `[::]:5000`) | Apple §4.2 |
+| 3 DeviceIdentifier | Bonjour `deviceid`: Bluetooth = `box_identity::derive()`; wired = `CARPLAY_DEVICE_ID`, else `AA:BB:CC:DD:EE:01` | [3P] LIVI: Bonjour deviceid |
+| 4 PublicKey | pairing id `pi`, UTF-8 (Bluetooth = box identity; wired = `CARPLAY_PI`, else a fixed UUID) | [3P] LIVI: pi UUID string; [3P] GM: its pairing identity |
+| 5 SourceVersion | pushed `source_version`, else `320.17` (= `/info` `sourceVersion`, Bonjour `srcvers`) | [3P] LIVI `950.7.1` |
+| 6 CarPlaySDKVersion | only with a pushed `theme_asset`: lever `sdk_version`, else the asset's `sdk_version` | [3P] LIVI |
+| 7 AssetInformation | only with a pushed `theme_asset` `{identifier, version}` | [3P] LIVI |
+| 8 SupportsMutualAuthentication | `true` only with pushed `mutual_auth`; default absent | Apple §4.2 |
+
+- With the lever defaults the message carries the bearer group and params 2–5: the field set of [3P] GM production
+  `GMCarPlay` `CarPlayStartSession.java` (no params 6, 7, 8).
+- **`mutual_auth`.** Param 8 declares MFi4 mutual authentication (owner). OCBM implements one-way MFi-SAP only
+  (accessory proves itself to the phone; ../ocbm/01_ROLES_AND_MFI_SOURCE.md); `mutual_auth: true` is not supported.
+  Observed iPhone log with param 8 absent: carkitd `starting wireless session with mutual auth disabled
+  (supportsMutualAuth absent, defaulting to NO); HU may reject the session.` (session proceeded to SETUP).
+  Device result with param 8 = 1 (C2Air overlay `20261209T0855Z` (`6d6b790`), macOS app build 24, iPhone19,2 iOS
+  27.3, wireless): iPhone capabilities `supportsMutualAuth: YES`; airplayd `APAuthenticationClientMFiMutualAuth
+  created`, `Initializing MFi4 Authentication`; accessoryd `MFi4Auth accessory attached!`, first MFi4Auth payload
+  36 B; box `POST /auth-setup (enc, 36 B body)` → `auth-setup FAILED: BadInput` (the box `/auth-setup`
+  handles MFi-SAP only) → airplayd `-6753/0xFFFFE59F kConnectionErr`, session failed before RECORD.
+- AP IPv6 for the Bluetooth arm: ../wireless/01_BT_AND_RADIO.md §4. Transport classification of a link-local
+  control peer: ../wireless/00_WIRELESS_CARPLAY.md §2.2.
+
+**Device results, Bluetooth arm.** Test conditions: C2Air, overlay BUNDLE `commit=777db82`
+(`built=20261209T0736Z`), macOS app build 19, iPhone19,2 iOS 27.3, wireless; box log and iPhone syslog, not
+archived in the repo.
+
+| Pushed | Result |
+|---|---|
+| `wireless: true` | `TX 0x1D01 … (305 B, wireless transport)` → `IdentifyAccept`; `RX 0x4300`; after 30 s `0x4301 CarPlayStartSession not sent: no address (no link-local address on "wlan0")` (AP IPv6 disabled by `radio_ap_up.sh` in this overlay) |
+| + `theme_assets: true`, `theme_asset` `44C9FA31EC:985` | 309 B Identify accepted; `RX 0x4300 … themeAssets{available=1}`; same not-sent line without AP IPv6 |
+| same, `wlan0` `disable_ipv6=0` set by hand over UART | `TX 0x4301 … ip=fe80::… port=5000 … src=320.17 asset=44C9FA31EC:985 ssid=… ch=36 sec=- (185 B)`; control TCP accepted; `auth-setup (MFi-SAP) OK`; SETUP phase 1/2, ALT screen (111) `uuid=Cluster_Display`, main (110) `uuid=Center_Display`. `carplayd` classified the fe80 peer as wired (this overlay's IPv4-subnet-only rule); the app showed video after `/tmp/carplay_transport` was set to `wireless` by hand |
+
+**Device result, AirPlay-tunnel arm.** Test conditions: C2Air, overlay `20261209T0830Z` (`fda1e68`), macOS app
+build 21, iPhone19,2 iOS 27.3, wireless; pushed `wireless`, `theme_assets`. Tunnel `TX 0x1D01 … (431 B)` with the
+lever off, `(435 B, AirPlay tunnel)` with it → `IdentifyAccept`; after `Updating vehicle transportation type from: BT
+to: AirPlay` the iPhone kept logging `vehicle supports theme assets: YES` (lever-off session: `NO`). Theme asset
+transfer that follows: 05_METADATA_AND_CONTROLS.md §1.9.
+
+The AP IPv6 marker and the link-local wireless classification (main `6132057`) are not tested on device. Wired arm:
+not tested on device.
 
 ---
 
@@ -610,7 +682,21 @@ in 2026's method-dispatch table). Our
 `server.rs`'s `Public:` method list advertises both, a superset of Apple's.
 
 **Endpoints**: `/info`, `/command`, `/feedback`, `/logs`, `/diag-info`, `/metrics`, `/pair-setup`,
-`/pair-verify`, `/auth-setup`.
+`/pair-verify`, `/auth-setup`. `/info` `sourceVersion` and Bonjour TXT `srcvers` are `320.17`
+(`receiver/src/info.rs` `DeviceConfig::default`, `box/carplayd/src/discovery.rs`); the SDK binary's own value is
+509.11 (`docs/carplay/03_SDK_GROUND_TRUTH.md`).
+
+**`POST /feedback` reply (carplayd, `receiver::playout`).** Default: `200` with no body. The reply becomes
+a binary plist `{streams: [{type, sampleRate, streamConnectionID, timestamp (NTP64), timestampRawNs,
+sampleTime}]}`, one entry per live audio stream (the last four keys only when a position is known), once a
+host has sent an `INPUT_PLAYOUT` report in the current session (`docs/ocbm/00_PROTOCOL.md` `CH_INPUT`) or
+`CARPLAY_FEEDBACK_TIMING=1` is set; it returns to the empty `200` at session reset. `sampleTime` = the last
+host-reported playout sample extrapolated at the stream rate, else the box's last received RTP timestamp
+extrapolated the same way. The macOS app sends reports only with Settings → Diagnostics → "Audio Timing
+(experimental)" on (default off), at most one per stream per second
+(`Audio/AudioBacklog.swift` `PlayoutReporter`). The schema is [3P] (LIVI `livi-cp/src/stack/feedback.rs`);
+CarPlaySDK contains the strings `timestampRawNs`, `streamConnectionID`, `sampleTime`, but which message
+owns them is unverified. Not tested on device. `FLUSH` handling: `docs/carplay/06_AV_PIPELINE.md` §4.
 
 ---
 
@@ -664,7 +750,10 @@ counterpart to the Simulator's 30 s connection watchdog. Also on `CARSession`: `
 | `sessionUUID` | **Not handled.** The `session.rs` line once cited as handling it (the doc comment above `publish_phone_identity`) is a **comment** citing Apple's source while documenting `name`/`deviceID`; `publish_phone_identity` never reads it, and repo-wide that comment is the only occurrence of the string |
 | `sessionWillBeHijacked` / `sessionCorrelationUUID` / `hijackID` | Not read. `sessionCorrelationUUID` is confirmed live on the wire (§5.4) |
 | Connection hijack on SETUP | Not implemented as such; `events::setup()` handles re-SETUP-without-TEARDOWN defensively (`iap_tunnel::reset()` in `crates/vendor/receiver/src/events.rs`'s `setup`), covering the same hazard from the other side |
-| `WirelessCarPlayUpdate` (0x4E0D), `0x5700`–`0x5703` | Not acted on |
+| `WirelessCarPlayUpdate` (0x4E0D) | Not acted on |
+| Phone's non-2xx answer to a box event-channel command | Logged, never acted on: `[events] command response NOT OK: '<status line>' (CSeq <n>, <command type>)` (`receiver/src/events.rs`; the type comes from the last sent commands, else `command not recorded`) |
+| `0x5702` → `0x5703` | `btd` answers each `0x5702` with the live hostapd config (`bt_driver.rs`, `wifi_handoff.rs`) |
+| `0x4300` → `0x4301` | Behind the pushed `carplay_start_session` lever, default off (§4.5); wired arm not run on device, Bluetooth arm reached SETUP only with AP IPv6 enabled by hand |
 | Idle timeouts | `AV_IDLE_TEARDOWN_MS = 30_000` (`net.rs`) is a *stated* decision: its doc comment reads "Mirrors the C's `kAirPlayDataTimeoutSecs` (30 s)". We **do** implement the fast path: `arm_keepalive` (`carplayd/src/main.rs`) is armed unconditionally on every control connection at 3/3/3 ≈ 12 s. What we do not model is Apple's *gating* of that fast path on stream-active state. |
 
 **Highest-value fix: the `stopSession` handler.** We declare a five-value reason

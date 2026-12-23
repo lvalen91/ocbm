@@ -180,6 +180,7 @@ parameter id when this file states it.
 |---|---|
 | `reference/ios27_extract/` (15 MB) | Distilled: `CARPLAY_FEATURE_REFERENCE.md`, `METADATA_FINDINGS.md`, `headers/`, `mined/` (strings), `dyld_extract.log`. **`METADATA_FINDINGS.md`'s endorsement of `iAPSendMessage` as the wireless iAP2 carrier is inbound-refuted (docs/carplay/05_METADATA_AND_CONTROLS.md §1.1); its strings-level observations stand.** `reference/` is gitignored: nothing under it is version-controlled or swept by a docs pass |
 | `ios27_extract_24A5390f/` (raw extract, outside the repo) | **UNVERIFIED 2026-10-19: not found on the maintainer's machine; only the distilled `reference/ios27_extract/` above is confirmed on disk.** The raw dyld/`mnt_fs` dumps (**8.3 GB**) — `AirPlaySender`, `accessoryd`, `CarKit`, `CoreAccessories` |
+| Xcode iOS DeviceSupport symbols, iPhone19,2 27.3 (24C5049f) (outside the repo; written by Xcode in the user's Xcode Developer directory when the phone is connected) | Mach-O images of the connected phone's iOS 27.3 frameworks (`arm64e.x1/Symbols/System/Library/…`), with symbols; addresses as unslid image addresses. Used: `PrivateFrameworks/CarKit.framework/CarKit` (`-[CARDisplayInfo _showsInstrumentsFromCapabilitiesWithIdentifier:defaultValue:]` @0x1c30e0c84; docs/ops/04_OPEN_ITEMS.md CarPlay Ultra). Daemon executables (carkitd) are not in it |
 
 Basis for `docs/carplay/05_METADATA_AND_CONTROLS.md`'s chain analysis. **§D ranks below §A only where §A
 actually speaks.** R14G17 is a 2017 drop, silent on everything added since: SETUP stream type 130,

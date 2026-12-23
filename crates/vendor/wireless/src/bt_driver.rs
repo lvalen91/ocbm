@@ -14,7 +14,7 @@
 
 use carplay_iap2_core::{
     link::{self, Link},
-    message, spec,
+    message, session, spec,
     state::{self, Action, State},
 };
 // MFi comes from the box's LOCAL i2c chip (crate::mfi_local), NOT carplay_iap2_core::mfi (the PoC's
@@ -110,6 +110,144 @@ fn accessory_bt_mac() -> [u8; 6] {
     }
 }
 
+/// The `CarPlayAvailability` (0x4300) -> `CarPlayStartSession` (0x4301) sequence of the current
+/// RFCOMM session. Armed at `SendIdentify` from the app-pushed `carplay_start_session` lever and
+/// `theme_asset`, so the Identify, its retry and the 0x4300 handling use one snapshot; cleared
+/// when the session starts and ends. `None` or lever off = the Bluetooth-time Identify is the
+/// byte-pinned body and no 0x4301 is sent.
+static START_FLOW: std::sync::Mutex<Option<session::StartSessionFlow>> = std::sync::Mutex::new(None);
+
+fn start_flow() -> std::sync::MutexGuard<'static, Option<session::StartSessionFlow>> {
+    START_FLOW.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Arm the flow for this session from the pushed config. Returns whether the lever is on.
+fn arm_start_flow() -> bool {
+    let cfg = carplay_iap2_core::config::Iap2Config::load();
+    let lever = cfg.start_session_lever();
+    let theme = cfg.theme_asset();
+    let on = lever.wireless;
+    // 0x4301 hands the phone the AP interface's link-local address, so that interface needs IPv6:
+    // enabled with the lever (marker for `radio_ap_up.sh`, which otherwise disables it on every AP
+    // start), restored when a previously pushed lever is off again. Never-on = nothing touched.
+    if let Some(line) = box_common::net::set_ap_ipv6(on, &box_common::net::wlan_iface()) {
+        log(&line);
+    }
+    if on {
+        log(&format!(
+            "carplay_start_session.wireless on: Identify declares 0x4301 / 0x4300; 0x4300 is answered \
+             (source_version={:?} sdk_version={:?} mutual_auth={} theme_assets={} theme_asset={:?})",
+            lever.source_version,
+            lever.sdk_version,
+            lever.mutual_auth,
+            lever.theme_assets,
+            theme.as_ref().map(|a| format!("{}:{}", a.identifier, a.version)),
+        ));
+    }
+    // The identity `av.rs` hands `carplayd` (`CARPLAY_DEVICE_ID` / `CARPLAY_PI`), i.e. the Bonjour
+    // `deviceid` / `pi` of the receiver the phone is pointed at.
+    let id = crate::box_identity::derive();
+    *start_flow() = Some(session::StartSessionFlow::new(
+        session::StartArm::Wireless,
+        lever,
+        theme,
+        session::ReceiverIdentity { device_identifier: id.device_id, pairing_id: id.pi },
+    ));
+    on
+}
+
+/// Whether the armed lever declares the pair (false before `SendIdentify` armed it).
+fn start_session_declared() -> bool {
+    start_flow().as_ref().map(|f| f.enabled()).unwrap_or(false)
+}
+
+/// The Bluetooth-time Identify body: the byte-pinned `Wireless` arm; with the lever on, plus the
+/// 0x4301 / 0x4300 pair in params 6 / 7, and with `theme_assets` also pushed, plus sub 5
+/// `TransportSupportsThemeAssets` in param 24.
+fn bt_identify(body: Vec<u8>, declare_pair: bool, theme_assets: bool) -> Vec<u8> {
+    if !declare_pair {
+        return body;
+    }
+    let body = message::declare_start_session_pair(&body);
+    if theme_assets {
+        message::declare_transport_theme_assets(&body)
+    } else {
+        body
+    }
+}
+
+/// Whether the armed lever also declares `TransportSupportsThemeAssets`.
+fn theme_assets_declared() -> bool {
+    start_flow().as_ref().map(|f| f.declares_theme_assets()).unwrap_or(false)
+}
+
+/// The running access point for `CarPlayStartSession` WirelessAttributes: the hostapd config
+/// 0x5703 also describes, and the link-local address of the Wi-Fi interface (`carplayd` listens
+/// on `[::]:5000`). SecurityType is not a box fact here: it is the pushed
+/// `carplay_start_session.security_type`, absent by default (`StartSessionValues::compose`).
+fn wireless_bearer_from(
+    cfg: Option<crate::wifi_handoff::AccessoryWiFiConfig>,
+    iface: &str,
+    link_local: Option<String>,
+) -> Result<session::Bearer, String> {
+    let cfg = cfg.ok_or_else(|| "no address (access point config not readable)".to_string())?;
+    let passphrase = cfg.passphrase.ok_or_else(|| "access point has no passphrase".to_string())?;
+    let channel = cfg.channel.ok_or_else(|| "access point channel unknown".to_string())?;
+    let ip = link_local.ok_or_else(|| format!("no address (no link-local address on {iface:?})"))?;
+    Ok(session::Bearer::Wireless { ssid: cfg.ssid, passphrase, channel, ip, security_type: None })
+}
+
+fn wireless_bearer() -> Result<session::Bearer, String> {
+    let iface = box_common::net::wlan_iface();
+    let ll = session::link_local(&iface);
+    wireless_bearer_from(crate::wifi_handoff::read_hostapd_ap_config(), &iface, ll)
+}
+
+/// Carry out one step of the flow. Returns `false` when the link write failed.
+fn run_flow_step<W: Write>(
+    step: session::FlowStep,
+    flow: &session::StartSessionFlow,
+    link: &mut Link,
+    sock: &mut W,
+    abort: &dyn Fn() -> bool,
+) -> bool {
+    let (line, record, ok, sent) = match step {
+        session::FlowStep::Report { line, record } => (line, record, true, false),
+        session::FlowStep::Send { body, line, record } => {
+            if write_interruptible(sock, &link.build_msg(1, spec::MSG_CAR_PLAY_START_SESSION, &body), abort) {
+                (line, record, true, true)
+            } else {
+                match flow.not_sent("link write failed") {
+                    session::FlowStep::Report { line, record } => (line, record, false, false),
+                    session::FlowStep::Send { .. } => return false,
+                }
+            }
+        }
+    };
+    log(&line);
+    carplay_iap2_core::metadata::emit_json_oneshot(&record);
+    if sent && !abort() {
+        // The phone has been pointed at the receiver on the access point: stand the A/V layer up,
+        // as after 0x5703 (idempotent).
+        publish_bt_phase(ocbm_proto::BTP_WIFI_HANDOFF);
+        crate::av::ensure_av_layer();
+    }
+    ok
+}
+
+/// Session-loop tick: send the owed 0x4301 once the access point is up, or report why not.
+/// Returns `false` when the link write failed.
+fn poll_start_session<W: Write>(link: &mut Link, sock: &mut W, abort: &dyn Fn() -> bool) -> bool {
+    let mut guard = start_flow();
+    let Some(flow) = guard.as_mut() else {
+        return true;
+    };
+    match flow.poll(Instant::now(), &mut wireless_bearer) {
+        Some(step) => run_flow_step(step, flow, link, sock, abort),
+        None => true,
+    }
+}
+
 /// Write `data` fully to `w`, checking `should_abort` between attempts -- same discipline as the
 /// wired driver's `write_interruptible`, generic over `Write` for the same reason (unit-testable
 /// without real hardware).
@@ -170,7 +308,11 @@ fn session(mut sock: File, name: &str, shutdown: &AtomicBool) {
             || (!identified_flag.load(Ordering::Relaxed) && start.elapsed() >= budget)
     };
 
+    *start_flow() = None; // armed at SendIdentify, per session
+
     let mut link = Link::new();
+    // P-15: observe the iPhone's acks against our data packets (no wire change; see link.rs).
+    link.watch = link::AckWatch::from_syn_params(&link::SYN_PARAMS);
     if !write_interruptible(&mut sock, &link::DETECT, &abort) {
         log("failed to write detect prelude (shutdown, budget, or I/O error) -- aborting session start");
         return;
@@ -243,6 +385,19 @@ fn session(mut sock: File, name: &str, shutdown: &AtomicBool) {
             log("handshake budget expired before Identify");
             break;
         }
+        match link.liveness() {
+            link::Liveness::Ok => {}
+            link::Liveness::Stalled(ms) => {
+                log(&format!("iAP2 link: no ack progress from the iPhone for {ms} ms (packets outstanding)"));
+            }
+            link::Liveness::Dead => {
+                log("iAP2 link: iPhone stopped acknowledging for the whole declared retransmit budget -- closing RFCOMM session");
+                break;
+            }
+        }
+        if !poll_start_session(&mut link, &mut sock, &abort) {
+            break;
+        }
         match sock.read(&mut buf) {
             Ok(0) => {
                 log("peer closed the RFCOMM connection");
@@ -254,6 +409,7 @@ fn session(mut sock: File, name: &str, shutdown: &AtomicBool) {
                 // complete frames and RETAINS the partial tail for the next read (the old code passed a
                 // fresh `&buf[..n]` each read, dropping any split frame + everything behind it).
                 acc.extend_from_slice(&buf[..n]);
+                link.note_acks(&acc); // P-15 (complete packets only; the partial tail is skipped)
                 if process(&mut acc, &mut link, &mut st, &mut sock, name, &abort, &identified_flag) {
                     break; // Abort
                 }
@@ -279,6 +435,7 @@ fn session(mut sock: File, name: &str, shutdown: &AtomicBool) {
             }
         }
     }
+    *start_flow() = None;
     log(&format!("exit state={st:?}"));
 }
 
@@ -464,6 +621,24 @@ fn process_one(
     // real Wi-Fi MAC + device-id string — as iAP2 params (#189). It arrives every wireless handshake;
     // parse + log the identifiers instead of dumping it as "unrecognized". Only ARP's private MAC is
     // otherwise visible on wlan0, so this is the one place the phone's true Wi-Fi MAC is exposed.
+    if msg_id == spec::MSG_CAR_PLAY_AVAILABILITY {
+        // Report the fields; with the pushed lever on, owe the phone a 0x4301 (sent from the
+        // session loop once the access point is up). 0x5702 / 0x5703 are not affected.
+        let mut guard = start_flow();
+        let flow = guard.get_or_insert_with(|| {
+            session::StartSessionFlow::new(
+                session::StartArm::Wireless,
+                Default::default(),
+                None,
+                session::ReceiverIdentity { device_identifier: String::new(), pairing_id: String::new() },
+            )
+        });
+        for step in flow.on_availability(session::message_body(&rx.payload), Instant::now()) {
+            if !run_flow_step(step, flow, link, sock, abort) {
+                return true;
+            }
+        }
+    }
     if msg_id == spec::MSG_DEVICE_TRANSPORT_IDENTIFIER_NOTIFICATION {
         let ids = parse_transport_identifiers(&rx.payload);
         if !ids.is_empty() {
@@ -602,12 +777,17 @@ fn execute(
             None => ExecResult::NoCommit,
         },
         Action::SendIdentify => {
-            let ib = message::build_ident_info(
-                name,
-                message::TransportComponent::Wireless {
-                    bt_mac: accessory_bt_mac(),
-                },
-                false,
+            let declare_pair = arm_start_flow();
+            let ib = bt_identify(
+                message::build_ident_info(
+                    name,
+                    message::TransportComponent::Wireless {
+                        bt_mac: accessory_bt_mac(),
+                    },
+                    false,
+                ),
+                declare_pair,
+                theme_assets_declared(),
             );
             // IdentificationInformation (0x1D01, Source::Accessory). The wireless bearer is declared
             // via param 24 WirelessCarPlayTransportComponent (+ companion param 17
@@ -629,13 +809,17 @@ fn execute(
             // 0x1D03 IdentificationRejected recovery (Apple's reference behavior, BEHAVIORAL_REFERENCE
             // §1.4): rebuild 0x1D01 without the rejected params and re-send once. State is already
             // State::IdentRetried, so a second reject -> Action::Abort (the retry fires at most once).
-            let ib = message::build_ident_info_excluding(
-                name,
-                message::TransportComponent::Wireless {
-                    bt_mac: accessory_bt_mac(),
-                },
-                false,
-                &excluded,
+            let ib = bt_identify(
+                message::build_ident_info_excluding(
+                    name,
+                    message::TransportComponent::Wireless {
+                        bt_mac: accessory_bt_mac(),
+                    },
+                    false,
+                    &excluded,
+                ),
+                start_session_declared(), // the same snapshot as the original Identify
+                theme_assets_declared(),
             );
             if !write_interruptible(
                 sock,
@@ -825,5 +1009,81 @@ mod tests {
             ocbm_proto::BTP_IDLE.to_string(),
             "the loop exit must un-latch the phase mirror"
         );
+    }
+
+    fn ap(passphrase: Option<&str>, channel: Option<u8>) -> crate::wifi_handoff::AccessoryWiFiConfig {
+        crate::wifi_handoff::AccessoryWiFiConfig {
+            ssid: "CarLink-b0df".into(),
+            passphrase: passphrase.map(str::to_string),
+            security_type: Some(crate::wifi_handoff::AccessoryWiFiSecurityType::Wpa2OrWpa3Personal),
+            channel,
+        }
+    }
+
+    /// Lever off: the Bluetooth-time Identify is the builder's pinned body, untouched.
+    #[test]
+    fn bt_identify_is_the_pinned_body_unless_the_lever_is_on() {
+        let pinned = message::build_ident_info(
+            "CarLink-b0df",
+            message::TransportComponent::Wireless { bt_mac: [0x02, 0, 0, 0, 0, 0x01] },
+            false,
+        );
+        assert_eq!(pinned.len(), 301);
+        assert_eq!(bt_identify(pinned.clone(), false, false), pinned);
+        assert_eq!(bt_identify(pinned.clone(), false, true), pinned, "theme_assets alone changes nothing");
+        let on = bt_identify(pinned.clone(), true, false);
+        assert_eq!(on, message::declare_start_session_pair(&pinned));
+        assert_eq!(on.len(), 305);
+        assert_eq!(message::declared_sent_ids(&on), vec![0x5703, 0x4301]);
+        assert_eq!(bt_identify(pinned, true, true).len(), 309);
+    }
+
+    #[test]
+    fn wireless_bearer_needs_the_running_ap_and_a_link_local_address() {
+        let ll = || Some("fe80::1234:56ff:fe78:9abc".to_string());
+        assert_eq!(
+            wireless_bearer_from(Some(ap(Some("12345678"), Some(36))), "wlan0", ll()),
+            Ok(session::Bearer::Wireless {
+                ssid: "CarLink-b0df".into(),
+                passphrase: "12345678".into(),
+                channel: 36,
+                ip: "fe80::1234:56ff:fe78:9abc".into(),
+                security_type: None,
+            })
+        );
+        assert_eq!(
+            wireless_bearer_from(None, "wlan0", ll()),
+            Err("no address (access point config not readable)".into())
+        );
+        assert_eq!(
+            wireless_bearer_from(Some(ap(Some("12345678"), Some(36))), "wlan0", None),
+            Err("no address (no link-local address on \"wlan0\")".into())
+        );
+        assert!(wireless_bearer_from(Some(ap(None, Some(36))), "wlan0", ll()).is_err());
+        assert!(wireless_bearer_from(Some(ap(Some("12345678"), None)), "wlan0", ll()).is_err());
+    }
+
+    /// RX 0x4300 with the lever on and no access point address: nothing is written to the link.
+    #[test]
+    fn no_address_means_no_0x4301_on_the_link() {
+        let lever = carplay_iap2_core::config::Iap2Config::from_slice(b"carplay_start_session:\n  wireless: true\n")
+            .start_session_lever();
+        let mut f = session::StartSessionFlow::new(
+            session::StartArm::Wireless,
+            lever,
+            None,
+            session::ReceiverIdentity { device_identifier: "A2:00:00:00:00:01".into(), pairing_id: "00000000-0000-4000-8000-000000000001".into() },
+        );
+        let body = [0x00, 0x09, 0x00, 0x01, 0x00, 0x05, 0x00, 0x00, 0x01]; // wireless{available=1}
+        let (mut link, mut wire) = (Link::new(), Vec::<u8>::new());
+        let t0 = Instant::now();
+        f.on_availability(&body, t0);
+        let mut none = || wireless_bearer_from(None, "wlan0", None);
+        assert!(f.poll(t0, &mut none).is_none());
+        let step = f.poll(t0 + session::WIRELESS_AP_WAIT, &mut none).expect("bounded at 30 s");
+        assert!(matches!(&step, session::FlowStep::Report { line, .. }
+            if line == "0x4301 CarPlayStartSession not sent: no address (access point config not readable)"));
+        assert!(run_flow_step(step, &f, &mut link, &mut wire, &|| false));
+        assert!(wire.is_empty());
     }
 }

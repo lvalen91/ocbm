@@ -121,18 +121,20 @@ the measured state (2026-10-19); re-verify before relying on it.
 | Declaration content | Decided by | Evidence |
 |---|---|---|
 | Identify params 6/7 + subscribes — **tier word and `skip` names** | **App-pushed** `metadata: {tier, skip}`, armed first-arm-wins per process. macOS app pushes tier and `skip`; the Android app pushes `tier` only, no `skip` (`VehicleConfigYaml.render`, `metadata:` block). `rx-only`/unparseable refused → falls to bench levers → compiled `proven`. | `iap2-core/src/features.rs` `arm_pushed_policy`, `iap2-core/src/config.rs` `arm_metadata_policy`; callers `box/iap2d/src/main.rs` (startup arm and SendIdentify arm), `box/carplayd/src/main.rs` `load_device_config`; emitters `host/MacHost/carlink_macOS/App/SettingsWindow.swift` `metadataYAML`, `host/CarlinkAndroid/app/src/main/kotlin/com/carlink/ocbm/VehicleConfigYaml.kt` `render` (`metadata:` block, tier only) |
-| Identify params 6/7 — **opt-in rows** (`location`, `vehicle_status`) | **App-pushed `metadata.add`** (names only; requires `tier` in the same push, else refused). Absent = no change on any arm. Declaration conditions, host emitters, hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `features.rs` `resolve_add`, `active_for`, `arm_pushed_policy_with_add`; `config.rs` `arm_metadata_policy`; `message.rs` `effective_add`, `build_ident_info_full`; docs/carplay/05_METADATA_AND_CONTROLS.md §2.1, §5.9 |
+| Identify params 6/7 — **opt-in rows** (`location`, `vehicle_status`, `now_playing_set`, `power_source`) | **App-pushed `metadata.add`** (names only; requires `tier` in the same push, else refused). Absent = no change on any arm. Declaration conditions, host emitters, hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `features.rs` `resolve_add`, `active_for`, `arm_pushed_policy_with_add`; `config.rs` `arm_metadata_policy`; `message.rs` `effective_add`, `build_ident_info_full`; docs/carplay/05_METADATA_AND_CONTROLS.md §2.1, §5.9 |
 | Identify params 6/7 — **which message ids exist, tier membership, subscribe shapes/field selectors** | **Compiled in the box** (`features::table`). The app can only choose a tier and drop features by name. | `features.rs` `table` and the per-tier entries it builds |
 | Wired params 6/7 floor (e.g. call-control cluster 0x415A-0x4161, 0x4E0A/B/E, plus the Start/Stop and update ids) | **Compiled, unconditional** on the wired arm: the WHOLE `SENT_MSG_IDS`/`RCV_MSG_IDS` lists (not only these ids) are unioned with the table; `skip` cannot remove a floor id. The AirPlayTunnel arm uses table ids only (no floor). | `iap2-core/src/message.rs` `SENT_MSG_IDS`/`RCV_MSG_IDS` (floor), unioned in the wired arm of the Identify builder; the AirPlayTunnel arm is the sibling branch |
 | BT-time (`Wireless`) params 6/7 | **Compiled, byte-pinned**; never consults the pushed tier. | `message.rs` Wireless arm of the Identify builder (hardcoded id list) |
-| Identify param 30 (RouteGuidanceDisplayComponent) sub-params | **Compiled** | `message.rs` param 30 (RouteGuidanceDisplayComponent) block |
-| Identify param 20 vehicle identity (engine types, connectors, colour) | **App-pushed `iapConfig.vehicleInfo`, WIRED and AirPlayTunnel arms.** Tunnel: carplayd calls `iap_tunnel::set_pushed_identity` at config load; read once per tunnel session, used for the Identify and its `0x1D03` retry; no pushed `iapConfig` → baseline bytes (test `default_config_tunnel_identify_is_byte_identical_to_the_baseline`). gm_ccpa (in-process receiver) does not call `set_pushed_identity` → baseline. The BT-time Identify ignores the pushed identity. | wired: `box/iap2d/src/main.rs` (`build_ident_info_with` calls); tunnel `crates/vendor/receiver/src/iap_tunnel.rs` `set_pushed_identity`, `tunnel_ident_body`, caller `box/carplayd/src/main.rs`; BT `crates/vendor/wireless/src/bt_driver.rs` (`build_ident_info` / `build_ident_info_excluding` calls) |
-| Identify param 21 (VehicleStatus) | **Not emitted by the shipping app**: the macOS app control is compile-time disabled (`SettingsWindow.swift` `vehicleStatusUnlocked = false`, ANDed into the YAML emitter as `emitStatus`). The box itself has no guard: any YAML carrying `iapConfig.vehicleStatus:` (hand-edited via `CARPLAY_CFG_FILE`, or another host) arms param 21 (`message.rs`, the `status_caps` branch of the Identify builder). Emission rule and hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `message.rs` "SESSION-CRITICAL, OPT-IN identify components (params 21 & 22)" comment block |
+| Identify param 30 (RouteGuidanceDisplayComponent) sub-params | Subs 0/1 (Identifier 42, Name) **compiled**. Limit subs 2-8 **app-pushed `iapConfig.routeGuidanceDisplay`**, u16 each, each key absent = sub not emitted; out-of-range value = document fails to parse. Usb and AirPlayTunnel arms; BT-time arm unchanged. Keys → sub: `maxCurrentRoadNameLength` 2, `maxDestinationNameLength` 3, `maxAfterManeuverRoadNameLength` 4, `maxManeuverDescriptionLength` 5, `maxGuidanceManeuverStorageCapacity` 6, `maxLaneGuidanceDescriptionLength` 7, `maxLaneGuidanceStorageCapacity` 8 (`tools/i2mspec_dump.py --message 0x1D01 --text`). macOS emitter: Settings "Route guidance display limits", default off (`YamlEmit.routeGuidanceDisplayBlock`). iOS handling: AirPlayTunnel arm accepted, Usb arm not tested on device; docs/carplay/05_METADATA_AND_CONTROLS.md §5.8. | `config.rs` `RouteGuidanceDisplayConfig`, test `route_guidance_display_limits_resolve_to_param30_subs`; `message.rs` param 30 block in `build_ident_info_full`; `host/MacHost/carlink_macOS/App/VehicleConfig.swift` `routeGuidanceLimitKeys` |
+| Identify param 20 vehicle identity (engine types, connectors, colour) | **App-pushed `iapConfig.vehicleInfo`, WIRED and AirPlayTunnel arms.** Tunnel: carplayd calls `iap_tunnel::set_pushed_identity` at config load; read once per tunnel session, used for the Identify and its `0x1D03` retry; no pushed `iapConfig` → baseline bytes (test `default_config_tunnel_identify_is_byte_identical_to_the_baseline`). gm_ccpa (in-process receiver) does not call `set_pushed_identity` → baseline. The BT-time Identify ignores the pushed identity. EV declaration (EV routing, docs/carplay/05_METADATA_AND_CONTROLS.md §5.9): `engineTypes: [electric]` + `chargingConnectors[{type, powerWatts}]` (param 20) with `vehicleStatus.capabilities` `rangeElectric`/`electricChargeInfo`/`maxRangeInfo` (param 21 subs 11/21/30); app-pushed, default off; no EV keys → default Identify bytes (`message.rs` test `ev_routing_yaml_reaches_params_20_and_21_and_off_is_default`). Not tested on device. | wired: `box/iap2d/src/main.rs` (`build_ident_info_with` calls); tunnel `crates/vendor/receiver/src/iap_tunnel.rs` `set_pushed_identity`, `tunnel_ident_body`, caller `box/carplayd/src/main.rs`; BT `crates/vendor/wireless/src/bt_driver.rs` (`build_ident_info` / `build_ident_info_excluding` calls) |
+| Identify param 21 (VehicleStatus) | **App-pushed `iapConfig.vehicleStatus`**: macOS "Declare vehicle status" (default off) emits it together with `metadata.add: [vehicle_status]` (`SettingsWindow.swift` `vehicleStatusUnlocked = true`, ANDed into the YAML emitter as `emitStatus`). The box itself has no guard: any YAML carrying `iapConfig.vehicleStatus:` (hand-edited via `CARPLAY_CFG_FILE`, or another host) arms param 21 (`message.rs`, the `status_caps` branch of the Identify builder). Emission rule and hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `message.rs` "SESSION-CRITICAL, OPT-IN identify components (params 21 & 22)" comment block |
 | Identify param 22 (LocationInformation) | **App-pushed `iapConfig.location.sentences`**. Accepted names (case-insensitive) → capability sub: `globalPositioningSystemFixData`/`gga`/`gpgga` 17, `recommendedMinimumSpecificGPSTransitData`/`rmc`/`gprmc` 18, `gpsSatellitesInView` 19, `vehicleSpeedData`/`pascd` 20, `vehicleGyroData` 21, `vehicleAccelerometerData` 22, `vehicleHeadingData` 23. Unknown names refused with a log line; deduped, ascending; nothing resolved → param 22 not declared. Emission conditions, host emitters, hardware status: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. | `config.rs` `LocationConfig`, `location_cap_id`; `message.rs` param 22 block; sub ids `tools/i2mspec_dump.py --message 0x1D01 --text` |
 | Accessory name | **Box-compiled.** `accessoryName` is parse-only; `accessory_name_bounded()` (63-byte cap) exists but has no non-test caller. iap2d Identify uses `message::accessory_name("CarLink")`. | `crates/vendor/receiver/src/vehicle_config.rs` (`accessoryName` field, `accessory_name_bounded`); `box/iap2d/src/main.rs` (`message::accessory_name` call) |
-| `/info` display geometry, FPS, safe/view areas, audio formats, OEM icon, limitedUI elements, steering side, HEVC/cornerMasks/viewAreas/logTransfer/mainBuffered/appearance/focusTransfer toggles, HID uid 3/4/5 + multi-touch descriptor | **App-pushed** and applied per control connection | `vehicle_config.rs` `VehicleConfig::apply`, `box/carplayd/src/main.rs` `load_device_config` |
+| `/info` display geometry, FPS, safe/view areas, audio formats, OEM icon, limitedUI elements, steering side, HEVC/cornerMasks/viewAreas/logTransfer/mainBuffered/appearance/focusTransfer toggles, HID uid 3/4/5 + multi-touch descriptor, HID uid 6 cluster knob (`cluster_knob`) | **App-pushed** and applied per control connection | `vehicle_config.rs` `VehicleConfig::apply`, `box/carplayd/src/main.rs` `load_device_config` |
+| `audio.formats` `in:` (microphone) tokens | **App-refused before push**: the macOS app offers and keeps only `none`, `pcm_*`, `aac_eld_*`, and only on stream type 100; any other `in:` on an imported or persisted row, or an `in:` on a type 101/102 row, becomes `none` with a validation note; the picker is disabled off type 100. Reason: the box arms the uplink only for type 100 (`session.rs` `ty == 100`) and `uplink::configure` has a PCM packetiser and an AAC-ELD encoder (an AAC-LC `in:` goes to the ELD encoder). **Box** refuses `opus_*` only (`[config] audio format opus_* refused`); other `in:` tokens and `in:` on 101/102 are advertised in `/info` unchanged. Codec vocabulary: docs/carplay/06_AV_PIPELINE.md "Codec vocabulary". | `host/MacHost/carlink_macOS/App/Settings/VehicleProfile.swift` `inputCodecs`, `inputRefusal`, `refusingUnserved`; `VehicleTab.swift` input `CodecPicker`; `crates/vendor/receiver/src/vehicle_config.rs` `parse_format_mask`; `crates/vendor/receiver/src/uplink.rs` `configure` |
 | `/info` `displays[].features` word | **Box-compiled constant** (`0x1A` if D-pad else `0x0A`); `touchpadSupport`/`steeringWheelSupport`/`mediaButtonsSupport`/`touchScreenMode` parse but nothing reads them | `crates/vendor/receiver/src/info.rs` (displays features word); `vehicle_config.rs` (hidConfig parse) |
 | SETUP negotiation | **App-driven on the macOS host** (`appDrivenSetup` defaults ON, both transports) with the box answer as sticky fallback. The **Android host does not drive it** (`appDrivenSetup = false`, no `CH_RTSP` use) — Android sessions are box-driven SETUP. | `SettingsWindow.swift` `appDrivenSetup` default; `VehicleConfigYaml.kt` `VehicleConfigSpec.appDrivenSetup` |
+| `/info` `vehicleStateProtocolInfo` / `uiSyncInfo` / `fileTransferInfo` / `displayPanels` / `showsInstrumentsIdentifier`, conditional SETUP tokens, relayed type-130 client types | **App-pushed** (`info_extensions`, `setup_features`, `data_streams`); box checks type, size and key names and authors no content | `crates/vendor/receiver/src/info_ext.rs`, `ds_relay.rs`; emitter `host/MacHost/carlink_macOS/Vehicle/VehicleDataProtocol.swift` `UltraProbe.pushedYAML` |
 | Resolution/idle fallbacks | **Box-compiled** 1920x720 and baseline identity remain (C-9 hold-IDLE not landed) | `box/carplayd/src/main.rs` `base_device_config` |
 | On-box bench levers (`/tmp/cornermask_test`, `/tmp/logtransfer_test`, `/tmp/mainbuffered_test`, `CARPLAY_APP_SETUP=1`, `/tmp/carplay_viewarea2`) | **No-config-only** since 2026-10-19 (D2/D3): reach the wire only when no host config is in force; a parsed push wins both ways | `crates/vendor/receiver/src/levers.rs` (`SubordinateLevers`), `box/carplayd/src/main.rs` (`clear_levers`, `load_device_config`), `crates/vendor/receiver/src/info.rs` (`resolve_view_area_2`) |
 | Android Auto enable (`android_auto`) | **App-pushed, explicit opt-in** since 2026-10-19 (D1): only `android_auto: true` arms it; absent key/file = OFF. Launch gates use `cfg::aa_requested`, live sessions stand down on `cfg::aa_withdrawn` (an existing document that stops requesting it — a deleted file is left to host-gone detection). macOS emits it every push; Android emits `true` when its build carries the Android Auto head-unit credential (`AaTls.credentialPresent`), else `false` | `crates/box-common/src/cfg.rs`; `tools/session_supervisor.sh` `aa_enabled`; `box/aa-bridge/src/{main,wireless}.rs`; `crates/vendor/wireless/src/main.rs` (SDP record + channel-4 accept) |
@@ -250,7 +252,7 @@ generally".
 | C-1 | Landed 2026-08-10 (plumbing, ZERO wire change) | `iapConfig:` parsing + resolved `VehicleIdentity` in `iap2-core::config`, `build_ident_info_with` threading, param-20 emission from config, param-21 gated on a pushed `vehicleStatus:` block. The wireless (BT-time) arm substitutes the baseline INSIDE the builder, so docs/wireless/00_WIRELESS_CARPLAY.md's byte-pin is structural, not conventional. Nothing read the identity until C-3. |
 | C-2 | Landed 2026-08-10 | App half: a Vehicle Identity panel emitting `accessoryName:` + `iapConfig:`. Receiver-side schema: `accessoryName` plus four `hidConfig` keys — three of which the app was ALREADY emitting and serde was silently discarding. These are parse-only: `apply()` never reads them and `info.rs` still emits the constant features word. Framing stays box-owned: param-21 capability flags are sorted onto the wire by the box, not by the app's UI grouping order. |
 | C-3 | Landed 2026-09-01 — CODE landing, not a device proof | `box/iap2d/src/main.rs` passes the app-pushed identity (`vehicle_identity_from(&cfg)` / `vehicle_identity()`) into `build_ident_info_with` / `build_ident_info_excluding_with`, so the wired Identify carries param 20 from config. The tunnel Identify (`iap_tunnel.rs` `set_pushed_identity` / `tunnel_ident_body`, called from `box/carplayd/src/main.rs`) also takes the pushed identity; the BT Identify (`bt_driver.rs`) uses the baseline identity. No iPhone acceptance of that param-20 content has been observed and logged on either arm, so it is not device-verified. |
-| C-4 | Open (box half in code) | Box: `features.rs` opt-in row `vehicle_status` (docs/carplay/05_METADATA_AND_CONTROLS.md §2.1, §5.9). App: `vehicleStatusUnlocked = false`; no host emits `vehicle_status`. Not verified on hardware. Ordered before C-5 (box rule, below). |
+| C-4 | Box and macOS app in code; AirPlayTunnel arm accepted on device (docs/carplay/05_METADATA_AND_CONTROLS.md §5.9); Usb arm not tested on device | Box: `features.rs` opt-in row `vehicle_status`. App: `SettingsWindow.swift`, `Vehicle/AccessoryFeeds.swift` `VehicleStatusFeed`. Declaration, emission and send rules: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. 0xA101 params 26/27 (`ChargingParameter` / `ConsumptionParameter`) not sent (Capability status row 4b). Ordered before C-5 (box rule, below). |
 | C-5 | Open | Ordered after C-4 (box rule, below). |
 | C-6 | PARTIAL | The 63-UTF-8-byte bounding helper `VehicleConfig::accessory_name_bounded()` exists (`crates/vendor/receiver/src/vehicle_config.rs`, with a derivation and tests), but nothing outside tests calls it. `accessoryName` is not applied anywhere; iap2d passes the literal `"CarLink"` to `message::accessory_name` in `box/iap2d/src/main.rs`. BLOCKER below. |
 | C-7, C-8, C-9 | Open | C-9 = hold-IDLE-until-config. |
@@ -260,10 +262,10 @@ without `metadata.add: [vehicle_status]` emits param 21 with none of `0xA100/0xA
 (docs/carplay/05_METADATA_AND_CONTROLS.md §5.9). Whether iOS rejects that shape: unknown (the i2mspec
 text states no dependency). A `0x1D03` is unrecoverable within a session.
 
-**Param-21 control ships DISABLED.** The app's param-21 control is behind a compile-time
-`vehicleStatusUnlocked = false`, which gates the EMITTER, not just the UI. A warning shown at
-authoring time is insufficient: the setting persists and re-pushes every connection, so it would take
-effect on the first session after C-3 with no re-consent.
+**Param-21 gate.** `vehicleStatusUnlocked` (compile-time, `SettingsWindow.swift`) gates the EMITTER, not just the
+UI; it is `true`, and the "Declare vehicle status" setting defaults off. The setting persists and re-pushes every
+connection; the Settings warning text states it is simulated, not verified on hardware, and that iOS can reject the
+whole identification (`VehicleTab.swift`).
 
 **C-6 BLOCKER — bound `accessoryName` before it reaches a `Tlv`.**
 - The overflow guards in `Tlv::str`/`Tlv::bytes` and `Link::build_msg` are `debug_assert!`s, COMPILED
@@ -393,6 +395,87 @@ construction.
   `enablesUIAppearance`/`enablesMapAppearance`/`enablesFocusTransfer`, `altVideoStreams[]` (alt screen +
   dims), and the `hidConfig` booleans `dPadSupport`, `knobSupport`, `telephonyButtonsSupport`,
   `touchScreenSupportsMultiTouch`.
+- **Applied, top-level `data_streams`, `info_extensions`, `setup_features` (our extensions;
+  `VehicleConfig::{relay_client_types, info_extensions, setup_features_if_proposed}`,
+  `receiver::{ds_relay, info_ext}`):** armed per connection in `load_device_config` only (no env or bench form),
+  cleared on every no-config path. Absent or null = none. Each block is validated where it
+  is used and refused as a whole on any failed check (nothing armed for that block, one
+  `[config] *** <key> REFUSED (<why>)` log line); the rest of the document still applies. Unknown
+  sub-keys and non-string keys refuse the block. The box authors none of the content.
+  - `data_streams: {relay: [<clientTypeUUID>, …]}`: type-130 client types relayed to the host
+    unparsed (`CH_DATASTREAM`, ../ocbm/00_PROTOCOL.md). ≤ 8 entries, each `8-4-4-4-12` hex,
+    case-insensitive, stored upper case; duplicates and the iAP client type `E9459FD0-…` refused. A
+    listed type is admitted on wired and wireless (05_METADATA_AND_CONTROLS.md §1.2).
+    `relay_unlisted_except: [<clientTypeUUID>, …]` (≤ 16, UUIDs, no duplicates; null = empty list):
+    present = every type-130 stream with a UUID client type that is neither the iAP client type nor
+    listed is relayed too (log-only on the host; `ds_relay::RelayConfig::unlisted_except`). On the box
+    because admission is decided in the SETUP answer and an unknown UUID cannot be listed in `relay`.
+  - `info_extensions: {<key>: <value>, …}`: each key merged into `/info`. Allowed keys
+    (`info_ext::ALLOWED_INFO_KEYS`): `vehicleStateProtocolInfo` (mapping), `uiSyncInfo` (mapping),
+    `displayPanels` (list of mappings), `fileTransferInfo` (mapping), `showsInstrumentsIdentifier` (string, 1–256
+    characters; `info_ext::SCALAR_INFO_KEYS`, `MAX_SCALAR_LEN`); the allowlist is the box's only check on app-added keys. Values: mappings, lists, strings,
+    booleans, integers, finite reals (null and tagged values refused); nesting ≤ 16, ≤ 8192 values,
+    binary plist ≤ 64 KiB. A key the box already wrote is not replaced (log line). Every pushed key is served
+    as pushed, log `[info] extensions served: [...]`. The feature-paired keys (`info_ext::FEATURE_PAIRED_INFO_KEYS`:
+    `uiSyncInfo`/`uiSync`, `fileTransferInfo`/`fileTransfer`) are not gated on the phone's proposal: `/info` is
+    answered before the phase-1 SETUP (device-observed, iOS 27.3 wireless), so only the SETUP token follows the
+    proposal. The app pushes each only while its Ultra probe option is on. Observed: `uiSyncInfo` served to a phone
+    that did not propose `uiSync` → `RTSP/1.0 400 Bad Request` on the event channel, TEARDOWN before A/V
+    (../ops/04_OPEN_ITEMS.md CarPlay Ultra); `fileTransferInfo` absent while the phone set `updateDataChannel = 1`
+    → `Info response validation failed; entry for fileTransferInfo expected but not found.`
+    (05_METADATA_AND_CONTROLS.md §1.9).
+  - `setup_features: {if_proposed: [<token>, …]}`: in the box-driven SETUP answer each token is added
+    to `enabledFeatures` only when the phone's request proposed it, in pushed order, before
+    `iAPChannel`/`sessionManagement`. ≤ 8 tokens, 1–64 ASCII alphanumerics, no duplicates. A token present
+    more than once in the assembled `enabledFeatures` is sent once (first kept, order kept;
+    `info_ext::dedupe_features`). With app-driven SETUP the app authors the answer (same de-duplication,
+    `AirPlaySetupSession`).
+  Pushed document size: the whole config travels in one SUBSCRIBE; the macOS app commits at most
+  `OCBM.maxSubscribeYAML` = 65514 B (65536 − opcode − newline − the `mic_host_eld` line); a larger document is not
+  committed (refusal: ../host/00_MACOS_HOST_APP.md control socket `save`). From macOS app build 29 the
+  `vehicleStateProtocolInfo` tree is emitted in flow style (one line per characteristic): tree with every Ultra
+  lever on 25787 B (block style 47725 B); Ultra blocks together 27231 B (block style 49169 B); `/info` bytes
+  identical for both forms (`info.rs` `compact_and_block_pushed_documents_give_identical_info_bytes`, fixtures
+  `tests/fixtures_vdp/pushed_ultra_all_on*.yaml`). Device (iPhone19,2 iOS 27.3 wireless, C2Air overlay
+  `20261209T1151Z`): app build 28 with `climate.full` + `clusterContent` produced 67017 B, refused; app build 29
+  with every add-on on saved, box `/tmp/carplay_cfg.yaml` 58474 B. The OEM icon set (`oemIconConfig`, base64 cap
+  48000 B) together with every Ultra lever can still exceed the limit (../ops/04_OPEN_ITEMS.md CarPlay Ultra).
+  The macOS app emits these from its Ultra probe settings (`UltraProbe.pushedYAML`): vehicle data (label "Ultra probe: vehicle data", control key `ultraprobe`; not a box key; capability status row 4), `uiSync`, `fileTransfer` (`data_streams.relay_unlisted_except`, `setup_features`, `info_extensions`), `displayPanels` with optional `displayPlugins` entries (`info_extensions`). Ultra probe options added in macOS app builds 25–28 (all default off; `UltraProbeOptions`, `App/VehicleConfig.swift`):
+  - `ultraprobe.clusteridentifier off|panel|info`: `showsInstrumentsIdentifier` = the cluster panel id on the cluster
+    `displayPanels` entry (`panel`, app-authored, needs `displayPanels`) or a top-level `/info` string = the cluster display id
+    (`info`, through `info_extensions`). Probe for the key iOS CarKit reads (`-[CARDisplayInfo
+    _showsInstrumentsFromCapabilitiesWithIdentifier:defaultValue:]`, CarKit iPhone19,2 iOS 27.3 (24C5049f) @0x1c30e0c84;
+    ../ops/03_REFERENCE_INDEX.md §D). Which `/info` field iOS copies into the capabilities it reads: unknown.
+  - `ultraprobe.clusterknob on|off`: pushes top-level `cluster_knob: true` (below).
+  - `ultraprobe.themegeometry on|off`: nothing pushed beyond the display fields it writes (main / alt `pixelDimensions`,
+    `physicalDimensions`, density, full-frame view areas from the theme package; ../host/00_MACOS_HOST_APP.md CarPlay Ultra presentation).
+  - `ultraprobe.clustervideo auto|on|off`: host presentation only, nothing pushed.
+  - `ultraprobe.accessory.climate.full`, `.radio`, `.clusterContent` and `ultraprobe.cluster.zone1|zone2`: VDP accessory tree
+    served by the app (05_METADATA_AND_CONTROLS.md §1.6), nothing added to the pushed YAML.
+  Device results (`ultraEnabled`, cluster identifier, cluster knob, accessory allocation): ../ops/04_OPEN_ITEMS.md CarPlay Ultra.
+- **Applied, top-level `cluster_knob: bool`** (our extension; `vehicle_config.rs` → `DeviceConfig::cluster_knob`):
+  true = `/info` `hidDevices[]` uid 6 "CarLink Cluster Knob", product id 6, Apple's knob descriptor (`knob_descriptor`),
+  `displayUUID` = the alt/cluster display uuid; emitted only when the alt display is present. Absent/false = no entry,
+  `/info` unchanged. [3P] LIVI binds a cluster knob to the cluster display uuid (`hid.rs` `cluster_knob_device`).
+  App source: `set ultraprobe.clusterknob`.
+- **Applied, top-level `display_uuids: {main: <id>, alt: <id>}`** (our extension; `info::parse_display_uuids`):
+  replaces the two compiled display uuids in `/info` `displays[]`, `hidDevices[].displayUUID` and every
+  `/command` that names a display. Both required, different, 1–64 of `A-Z a-z 0-9 . _ -`; refused → constants,
+  one log line. App source: `set ultraprobe.themedisplays`.
+- **Applied by the iAP2 arms, top-level `carplay_start_session: {wired, wireless, source_version?, sdk_version?,
+  security_type?, mutual_auth, theme_assets}`** (our extension; `iap2-core` `config.rs` `StartSessionLever`):
+  `wired` / `wireless` (bool) = that arm's Identify declares `0x4301`/`0x4300` and answers `0x4300` with `0x4301`;
+  `theme_assets` (bool) = Identify transport sub 5 `TransportSupportsThemeAssets` on the arms that are on;
+  `mutual_auth` (bool) = 0x4301 param 8 (not supported by OCBM; device result 02_SESSION_LIFECYCLE.md §4.5); `source_version` / `sdk_version` (1–64 printable
+  ASCII or null) = params 5 / 6 overrides; `security_type` (0–255 or null) = WirelessAttributes sub 4. Absent, null
+  or refused (unknown key, wrong type; one `carplay_start_session REFUSED` line) = all off, Identify bytes unchanged.
+  Path, values, device results: 02_SESSION_LIFECYCLE.md §4.5. App source: Settings ▸ Vehicle ▸ Data feeds "iAP2
+  CarPlayStartSession" fields, `set startsession.<option>` (../host/00_MACOS_HOST_APP.md); the app emits the block only when `wired` or
+  `wireless` is on.
+- **Applied with the lever, top-level `theme_asset: {identifier, version, sdk_version?}`** (our extension;
+  `iap2-core` `config.rs` `ThemeAsset`): identifier / sdk_version 1–64 printable ASCII, version int32; 0x4301
+  params 6 (`CarPlaySDKVersion`) / 7 (`AssetInformation`) when `carplay_start_session` sends a 0x4301; otherwise
+  logged only. App source: `set ultraprobe.themeasset`.
 - **Applied by the iAP2 reader (`crates/vendor/iap2-core/src/config.rs`, not `vehicle_config.rs`):**
   `metadata: {tier, skip, add}` and `iapConfig.{vehicleInfo, vehicleStatus, location}` (Identify params
   20/21/22); per-key arms and conditions: §2a table.
@@ -1063,10 +1146,12 @@ On = the accessory advertises `allowVideoPlayback`/`videoPlayback`, letting iOS 
 Vehicle Data Protocol (nav telemetry / route data): on = enable.
 On = advertise `vehicleStateProtocol`, opening the two-channel VehicleDataProtocol used for navigation/route status and vehicle-state exchange (VDC accessory). Off = no vehicle-data channel. Needed for turn-by-turn cluster/nav integration.
 [E] `enablesVehicleDataProtocol`; feature `vehicleStateProtocol`/`vehicleStateProtocolInfo` (SDK); carplay/03 §3,§6.
+Box: this key is not parsed. The advertisement is app-pushed through `info_extensions`, `setup_features` and `data_streams` (§What's applied vs parse-only; capability status row 4).
 
 #### enablesFileTransfer
 Update/asset data channel: on = advertise the `fileTransfer` SETUP feature.
-[E] `fileTransfer` is a SETUP feature token paired with the sender-side `enableCarPlayUpdateDataChannel`, and it maps to the RCS client type `CarPlayUpdateData`; the iOS sender requires `fileTransferInfo` in `/info`. [I] On = the accessory offers the channel so iOS can push update/asset data; the shape of `fileTransferInfo` is NOT known, so advertising it is byte-unsafe. Not present in CarPlaySDK, the Simulator or R14G17 (checked 2026-10-28).
+[E] `fileTransfer` is a SETUP feature token paired with the sender-side `enableCarPlayUpdateDataChannel`, and it maps to the RCS client type `CarPlayUpdateData`; the iOS sender requires `fileTransferInfo` in `/info`. Device-observed: the phone sends the theme asset package over this channel; `fileTransferInfo: {}` is accepted; its expected keys are unknown (05_METADATA_AND_CONTROLS.md §1.9). Not present in CarPlaySDK, the Simulator or R14G17 (checked 2026-10-28).
+Box: this key is not parsed. The advertisement is app-pushed (macOS app option "Ultra probe: fileTransfer receive", control key `ultraprobe.filetransfer`; §What's applied vs parse-only).
 [E] iOS 27 extract `reference/ios27_extract/mined/AirPlaySender.strings.txt`: strings `fileTransfer`, `enableCarPlayUpdateDataChannel`, `CarPlayUpdateData`, and the `/info` key-required check for `fileTransferInfo`. [I] `AccessoryConfig.enablesFileTransfer(supports:)->Bool` (name only, Simulator). Dossier row 8.
 
 #### enablesLogTransfer
@@ -1076,7 +1161,8 @@ On = advertise `logTransfer`/`logTransferInfo` so iOS can request diagnostic log
 
 #### enablesUISync
 Cluster Control Channel: on = advertise the `uiSync` SETUP feature.
-[E] `uiSync` is a SETUP feature token paired with the sender-side `enableCarPlayClusterControlChannel`, and it maps to the RCS client type `CarPlayClusterControl`; the iOS sender requires `uiSyncInfo` in `/info`. [I] On = the accessory offers the cluster control data channel (needs cluster hardware; the channel UUID is unrecovered). Not present in CarPlaySDK, the Simulator or R14G17 (checked 2026-10-28).
+[E] `uiSync` is a SETUP feature token paired with the sender-side `enableCarPlayClusterControlChannel`, and it maps to the RCS client type `CarPlayClusterControl`; the iOS sender requires `uiSyncInfo` in `/info`. [I] On = the accessory offers the cluster control data channel. Not present in CarPlaySDK, the Simulator or R14G17 (checked 2026-10-28).
+[D] Device (C2Air overlay `20261209T0855Z` (`6d6b790`), macOS app build 24, iPhone19,2 iOS 27.3, wireless; ../ops/04_OPEN_ITEMS.md CarPlay Ultra run U1): the phone proposes `uiSync` only with `theme_assets` in `0x4301` (run I4 without it: not proposed). With `uiSync` negotiated and `uiSyncInfo` served: airplayd `clusterControlChannel = 1`, `RCS ref creation start for: CarPlayClusterControl`; CarKit `Successfully opened remote control session for channel 07D9F906`; DashBoard `Set up UISync session … on display: Cluster_Display`. CarPlayClusterControl RCS client type = `07D9F906-8D64-4B54-A808-A20BCA2C51C2` (macOS app `get session` `dataStreams.open`); phone sent 1 message, 173 B; content not decoded. Without `uiSync` negotiated and `ultraEnabled=YES`, airplayd logs `carEndpoint_CreateRemoteControlSession:10968: false condition` for each CarKit attempt on channel `07D9F906` (about 1 per second).
 [E] iOS 27 extract `reference/ios27_extract/mined/AirPlaySender.strings.txt`: strings `uiSync`, `enableCarPlayClusterControlChannel`, `CarPlayClusterControl`, and the `/info` key-required check for `uiSyncInfo`. [I] `enablesUISync` / `_enablesUISync` (name only, Simulator). Dossier row 9.
 
 #### enablesDCX
@@ -1209,20 +1295,19 @@ every other `accessoryConfig` key on ingest; no box implementation sits behind t
 | 1 | focusTransfer | `enablesFocusTransfer` (parsed) | per-viewArea `viewAreaSupportsFocusTransfer` | **Advertised**, gated by `levers::focus_transfer()`. No `"focusTransfer"` echo in `enabledFeatures`; no runtime focus give/acquire/offer handling. |
 | 2 | logTransfer | `enablesLogTransfer` (parsed) | `/info logTransferInfo` + SETUP `"logTransfer"` | **Advertise tier done, device-proven 2026-08-07.** The chunk transfer itself is unimplemented; the RCS client-type allowlist would have to admit it. |
 | 3 | uiContext | not parsed | `/info uiContextURLs`, `uiContextLastOnDisplayURLs`, `uiContextNowOnDisplayURLs`; `changeUIContext` command | **Unbuilt.** |
-| 4 | vehicleDataProtocol (VDC route-sharing) | not parsed | RCS DataStream, VDC client types | **Unbuilt.** Blocked on the RCS allowlist-of-one and a VDC handler that does not exist. |
-| 4b | iAP2 VehicleStatus / EV telematics | Identify params 6/7 + param 20 (not this key) | iAP2 `0xA100`/`0xA101`/`0xA102`, `0xFFFA`/`0xFFFB` | **Declaration + relay in code; not verified on hardware (except `location` declaration, AirPlayTunnel arm).** Param 20 / opt-in rows: §2a; accessory feeds and `CH_IAP_TX`: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. Blocked on the `ChargingParameter`/`ConsumptionParameter` schema and Maps' `model_id` registry gate. |
+| 4 | vehicleDataProtocol (VDC route-sharing) | `enablesVehicleDataProtocol` not parsed; app-pushed `info_extensions.vehicleStateProtocolInfo`, `setup_features.if_proposed: [vehicleStateProtocol]`, `data_streams.relay: [FF4A6720-…, 3E2F3C61-…]` (macOS app setting "Ultra probe: vehicle data", default off) | `/info vehicleStateProtocolInfo` + SETUP `"vehicleStateProtocol"` + RCS DataStream client types 3/4 | **Advertise + VDP replies, opt-in, default off; macOS app only.** Box: keys `info_extensions`, `setup_features`, `data_streams` (§What's applied vs parse-only); relay ../ocbm/00_PROTOCOL.md DATASTREAM, 05_METADATA_AND_CONTROLS.md §1.2. VDP server, OPACK and write echo: macOS app (05_METADATA_AND_CONTROLS.md §1.6, ../host/00_MACOS_HOST_APP.md). Nothing pushed: `/info` and SETUP byte-identical (`info.rs` `no_extension_is_byte_identical_to_the_goldens`). Android hosts: `CH_DATASTREAM` constants only. Device: proposal 03_SDK_GROUND_TRUTH.md §3; frames and route-sharing runs 05_METADATA_AND_CONTROLS.md §1.6. |
+| 4b | iAP2 VehicleStatus / EV telematics | Identify params 6/7 + param 20 (not this key) | iAP2 `0xA100`/`0xA101`/`0xA102`, `0xFFFA`/`0xFFFB` | **Declaration, relay and macOS 0xA101 / 0xFFFB feeds in code; not verified on hardware (except `location` declaration, AirPlayTunnel arm).** Param 20 / opt-in rows: §2a; accessory feeds and `CH_IAP_TX`: docs/carplay/05_METADATA_AND_CONTROLS.md §5.9. 0xA101 params 26/27 (`ChargingParameter`/`ConsumptionParameter`) not sent: blocked on their JSON schema (`model_id`) and Maps' `model_id` registry gate; evidence search: docs/ops/04_OPEN_ITEMS.md. |
 | 5 | mainBufferedAudio | `enablesMainBufferedAudio` (parsed) | `/info mainBufferedInfo` (presence-only) + SETUP `"mainBuffered"` | **Phase A only** — advertise + echo, wired-device-proven. Phase B unbuilt: SETUP phase 2 omits MainBuffered/AuxIn/AuxOut, so no buffered stream can arrive. Blocked on the stream-type number and the `mainBufferedInfo` shape, neither captured. Default OFF: advertising without serving is the hazard. |
 | 6 | enhancedSiri | not parsed | `/info enhancedSiriInfo: {}` (Simulator evidence) | **Unimplemented.** The C2Air AuxIn experiment was rolled back. The standard microphone path uses MainAudio. |
-| 7 | videoPlayback | not parsed | feature token `"videoPlayback"`, `lunaConfig.videoPresetSizes[]` | **Unbuilt and non-code-blocked:** requires Apple to grant `com.apple.developer.carplay-video`. |
-| 8 | fileTransfer | not parsed | `/info fileTransferInfo` (shape unknown) | **Blocked-untestable.** Distinct from the iAP2 artwork path the box already implements. Even the advertise step is byte-unsafe without the dict shape. |
-| 9 | uiSync / Cluster Control Channel | not parsed | SETUP `"uiSync"` ↔ `enableCarPlayClusterControlChannel` | **Blocked-untestable.** Needs cluster hardware and the CarPlayClusterControl UUID, which is unrecovered. |
+| 7 | videoPlayback | not parsed | feature token `"videoPlayback"`, `lunaConfig.videoPresetSizes[]` | **Unbuilt and non-code-blocked:** requires Apple to grant `com.apple.developer.carplay-video`. Proposal observed: 03_SDK_GROUND_TRUTH.md §3. |
+| 8 | fileTransfer | `enablesFileTransfer` not parsed; app-pushed `info_extensions.fileTransferInfo: {}`, `setup_features.if_proposed: [fileTransfer]`, `data_streams.relay_unlisted_except` (macOS app option "Ultra probe: fileTransfer receive", default off) | `/info fileTransferInfo` + SETUP `"fileTransfer"` + RCS DataStream client type `CarPlayUpdateData` | **Theme asset receive, opt-in, default off; macOS app only; device-tested wireless** (full transfer accepted by the phone). Protocol and device results: 05_METADATA_AND_CONTROLS.md §1.9. Distinct from the iAP2 artwork path (05_METADATA_AND_CONTROLS.md §3 Album artwork). Certificate / signature not verified. |
+| 9 | uiSync / Cluster Control Channel | not parsed | SETUP `"uiSync"` ↔ `enableCarPlayClusterControlChannel` | **Stream opens on device, content not handled** (macOS app option `ultraprobe.uisync`; relayed as unlisted client type `07D9F906-8D64-4B54-A808-A20BCA2C51C2`; §enablesUISync). Message format unknown. Cluster video, cluster content accessories: ../ops/04_OPEN_ITEMS.md CarPlay Ultra. |
 | 10 | DCX (spatial audio) | not parsed | `/info DCXEnabled` | **Blocked-untestable.** Would need an APAC multichannel decode + output pipeline that does not exist. The audio ceiling is unchanged: AAC-LC 48 kHz stereo (`06_AV_PIPELINE.md`). |
 
-**Two pieces of shared infrastructure gate several rows.** The RCS DataStream client-type gate is an
-allowlist of one (the iAP client type on stream type 130); LogTransfer, the two VehicleDataProtocol
-types and CarPlayClusterControl SETUPs are accepted as streams but logged and dropped. Expanding it
-once serves rows 2, 4 and 9. The AuxIn/AuxOut/MainBuffered audio plane is shared by rows 5 and 6 and
-should be sequenced once.
+**Two pieces of shared infrastructure gate several rows.** RCS DataStream client-type admission:
+05_METADATA_AND_CONTROLS.md §1.2; relay of listed client types to the host: `CH_DATASTREAM`
+(../ocbm/00_PROTOCOL.md), used by row 4. The AuxIn/AuxOut/MainBuffered audio plane is shared by rows 5 and 6 and should be sequenced
+once.
 
 **focusTransfer scope:** focusTransfer is input-focus handoff between UI zones. It is not
 screen-ownership handoff, and a nav event does not pull CarPlay foreground through it — that is

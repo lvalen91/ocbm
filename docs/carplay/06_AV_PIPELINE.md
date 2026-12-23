@@ -192,7 +192,7 @@ Opus is not supported (CarPlay and Android Auto; supported: PCM, AAC-LC, AAC-ELD
 only)`; the row keeps its other tokens, and a row left without an output format is dropped (logged).
 `/info` never carries bits 28–30. The app offers no Opus token; an imported or persisted profile row
 with an Opus input gets `none`, a row with an Opus output is dropped, each with a validation note
-(`CarPlayExtensions.AudioFormat.refusingOpus`). Host decoders refuse codec 3 with a log line and drop
+(`CarPlayExtensions.AudioFormat.refusingOpus`, applied through `refusingUnserved`; other `in:` rules: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md`). Host decoders refuse codec 3 with a log line and drop
 its AUs (macOS `CompressedAudioDecoder`, CarlinkAndroid `AudioDecoders`).
 
 | Token | Bit | Codec / rate / channels | Status |
@@ -329,7 +329,13 @@ sharing one sink cannot clobber each other:
 - `0x01 SEAM_PKT` — `[scid 8 LE][raw encrypted RTP packet]`
 
 Key + format are **re-handed on every seam (re)connect** (`key_sent` is cleared when a write fails),
-so a mid-stream reconnect never leaves the host keyless or format-blind.
+so a mid-stream reconnect never leaves the host keyless or format-blind. They are also re-handed **on the
+open connection** after a host re-subscribe: ocbmd keeps the seam connections across a host app relaunch,
+so carplayd's host-present watcher bumps a re-issue epoch on each `/tmp/host_present` 0→1 edge
+(`receiver::session::reissue_av_keys`, before the keyframe request), and every forward-encrypted audio
+thread re-sends `SEAM_KEY` + `SEAM_FORMAT`, and every screen thread its key message, on its next
+packet/frame. Same framing as the reconnect re-send; no host change. Not tested on device (wireless C2Air: not
+reachable; `docs/ops/04_OPEN_ITEMS.md`).
 
 **Two persistent sinks, shared across every SETUP** — `MEDIA_SINK` :9002 and `VOICE_SINK` :9003. They
 are process-lifetime connections. A fresh `TcpStream::connect` per `spawn_audio` starved later,
@@ -402,7 +408,18 @@ ring buffer for clock drift (§7).
 
 **Ducking is host-side and energy-gated.** iOS's `duckAudio`/`unduckAudio`/`flushAudio`/`setVolume`
 arrive as `POST /command` and are only logged/classified (`MetadataWindow.swift` → `.audioControl`;
-`CARPLAY_CMD_DUMP` writes full plists). The actual duck fires on **voice-stream activity**: a voice
+`CARPLAY_CMD_DUMP` writes full plists). The phone's RTSP `FLUSH` is answered `200` with no body and is
+also forwarded to the host as a `flushAudio` command plist on the same `META_CMD` path
+(`receiver::playout::flush_command_plist`): `params.source = "rtspFlush"`, plus `rtpInfo` /
+`rtpInfoSeq` / `rtpInfoRtptime` from an `RTP-Info: seq=..;rtptime=..` header and the integer keys
+`flushFromSeq` / `flushFromTS` / `flushUntilSeq` / `flushUntilTS` from a plist body, each only when
+present. When the command carries `flushUntilTS` or `rtpInfoRtptime`, the app arms `RTPFlushGate`
+(`Audio/AudioBacklog.swift`): non-voice packets whose RTP timestamp is before that point (serial
+arithmetic) are dropped until the first packet at or after it. Device run (C2Air V821B, wireless; overlay `20261208T1307Z` (`1b95da1`); macOS app CFBundleVersion 17; iPhone19,2 iOS 27.3): pause (media
+button index 2) with media stream 102 open, 2 of 2 → box `[receiver] FLUSH -> host flushAudio (RTP-Info
+Some("seq=…;rtptime=…"), 0 B body)`, app `phone flush point rtp=<rtptime>` and `phone flushAudio — discarded 490 ms` /
+`511 ms of queued media`, then partial TEARDOWN of stream 102; next track (index 4) → partial TEARDOWN and re-SETUP of
+stream 102, no FLUSH. Audible effect of the gate: not observed. The actual duck fires on **voice-stream activity**: a voice
 buffer whose int16 peak clears ≈ −32 dBFS drops `mediaMixer.outputVolume` to `0.2`, with a watcher
 restoring it. The energy gate is needed because iOS keeps voice streams alive with continuous digital
 silence; gating on packet flow alone ducked media permanently (2026-07-12).
@@ -454,8 +471,9 @@ with no local encoder cannot use that fallback.
    swapped (IPv6 scope preserved) and the negotiated codec.
 2. **Gate.** The box pushes `uplink on <rate> <ch>` / `uplink off` **back** over the mic seam, so the
    app gates capture on the real SETUP edge. Siri wants the mic *before* any downlink audio, so a
-   downlink-activity gate would clip the onset. A reconnecting peer is told the armed format
-   immediately.
+   downlink-activity gate would clip the onset. No timer closes the gate: it closes on TEARDOWN /
+   session end, or when a replacing SETUP has no usable input (`uplink.rs` `arm`, `clear_host_eld`).
+   A reconnecting peer is told the armed format immediately.
 3. **Capture.** `Audio/MicCapture.swift` runs `AVAudioEngine` + `AVAudioConverter` to the
    box-negotiated rate/channels and emits **S16LE**; the engine only runs during a live turn — never
    a hot mic between turns.
@@ -481,7 +499,11 @@ with no local encoder cannot use that fallback.
      mono produces ASC `f8f03000`, byte-identical to the iPhone's own `speechRecognition` stream
      (`eld_16k_mono_asc_matches_iphone`).
 6. **One uplink at a time.** iOS re-SETUPs MainAudio each Siri turn; the newest instance's
-   key/port/codec supersede the prior, mirroring the downlink sink policy.
+   key/port/codec supersede the prior, mirroring the downlink sink policy. The INPUT key is derived from
+   the session secret and the scid, so a re-SETUP with the same scid in the same session yields the same
+   key: the uplink then continues the AEAD nonce, RTP seq and ts where the superseded or cleared uplink
+   under that key stopped, instead of restarting at 0 (no nonce reuse under one key). A new key starts
+   at 0. The last 4 keys' counters are kept (`uplink.rs` `CounterMemory`). Not tested on device.
 
 ### 6 · Android host parity
 
@@ -1342,9 +1364,15 @@ Simulator · [SDK] SDK-symbol reference · [I] inferred.
   (`OCBM/OCBMAVDecrypt.swift`), so the host always has it. `session.rs` `forward_screen` reads
   only `body_size` and `opcode` and forwards the rest verbatim. **The view-area rect already reaches
   the app.** The macOS host reads it (`OCBMAVDecrypt.swift` `ScreenGeometry`, logged and exposed via
-  ControlServer `get viewarea`); whether it is applied to rendering is **UNVERIFIED** (no consumer
-  found). Consuming it needs no new OCBM opcode, no relay route and no box-side change: four `f32`
-  reads in the host's existing header parse. A box→host event to carry this rect is not needed.
+  ControlServer `get viewarea`). Since macOS app build 26 it is applied: a view area that is a sub-rect of
+  the coded frame sets the window to the view area's aspect (`ScreenGeometry.onChange` →
+  `MainWindowController.applyResolution`), scales the coded frame so the view area fills the view and maps
+  touch into the coded frame (`ViewAreaCrop`, `App/UltraPresentation.swift`; `CarPlayView`); excluded: the
+  app's own declared second main area and Android Auto. No new OCBM opcode, relay route or box-side change.
+  Device result (C2Air overlay `20261209T1151Z`, macOS app build 26, iPhone19,2 iOS 27.3, wireless; Ultra lever
+  set, `themegeometry` off, no second area armed): coded 1920×1080, phone-reported view area 1920×720@0,0,
+  crop active (`get session` `ultraPresentation.mainCrop`). With `themegeometry` on: coded 1920×720, view area
+  full frame, no crop. Theme geometry: ../host/00_MACOS_HOST_APP.md CarPlay Ultra presentation.
 
   Apple's receiver tolerates BOTH candidate iOS behaviours; OCBM hosts must too:
   `_ScreenStreamSetSampleEntryAtom` @0x282098 `memcmp`s a new avcC/hvc1 against the stored one —
@@ -1478,9 +1506,9 @@ Simulator · [SDK] SDK-symbol reference · [I] inferred.
   also switch natively with no button at all: GM's CT5 sets `transitionControl=false` and calls
   `UpdateViewArea` itself. Only areas listed in `adjacentViewAreas` may be requested. [SIM]/[WWDC]/[CT5]
 - The OCBM AA hosts select their codec geometry at service discovery. No equivalent of the
-  CarPlay dock's runtime transition between view areas has been demonstrated. The Android host
-  can independently declare four safe content insets at setup. See the December 2026 correction
-  in [AA session and A/V](../androidauto/01_SESSION_AND_AV.md).
+  CarPlay dock's runtime transition between view areas has been demonstrated. Both AA hosts can
+  send content insets at service discovery; see [AA session and A/V](../androidauto/01_SESSION_AND_AV.md)
+  "Safe area and content insets".
 - Distinct nearby feature (do NOT couple): **Focus Transfer** (`viewAreaSupportsFocusTransfer` /
   `enablesFocusTransfer`) — knob focus moving between CarPlay and native UI; not required for resize.
 - **Local Simulator coverage:** all three (2nd cluster/112, static multi-area, runtime ViewAreaUpdate)
@@ -1832,13 +1860,10 @@ ends and only the transport between them missing; that transport landed 2026-07-
   the original carlink USB protocol. In OCBM/CarPlay mode `adapter` is nil, so **touch is captured and
   dropped**. `ocbmClient` has no input path.
   **FIXED 2026-07-25 (task #20):** `AppDelegate.carPlayView(_:didMultiTouch:x:y:)` now guards on
-  `ocbmClient` and calls `client.sendTouch(phase:nx:ny:)`. Still open: the two-finger delegate
-  `carPlayView(_:didMultiTouchTwo:)` is an **empty stub**. Its in-code comment ("the OCBM box doesn't
-  advertise a multi-touch HID descriptor yet") is partly stale: the box HAS the descriptor (§5
-  Phase 2) but advertises it only when `levers::multi_touch()` is on. The app pushes
-  `hidConfig.touchScreenSupportsMultiTouch` from Settings ▸ Vehicle "Touchscreen: multi-touch"
-  (default OFF, `SettingsWindow.swift`); with it ON the box advertises the two-finger descriptor while
-  this stub still drops two-finger gestures.
+  `ocbmClient` and calls `client.sendTouch(phase:nx:ny:)`. `carPlayView(_:didMultiTouchTwo:)` sends one
+  `INPUT_TOUCH` per finger (ids 0/1) when the pushed config arms `hidConfig.touchScreenSupportsMultiTouch`
+  (Settings ▸ Vehicle "Touchscreen: multi-touch", default OFF); otherwise nothing is sent. Status:
+  docs/host/00_MACOS_HOST_APP.md Tier 1 #5.
 
 #### The gap (only this) — ALL FOUR CLOSED (2026-07-25, task #20)
 1. ~~No host→box **OCBM input channel**.~~ `CH_INPUT = 0x0030` + `INPUT_TOUCH` (`crates/ocbm-proto/src/lib.rs`).
@@ -1882,17 +1907,16 @@ ends and only the transport between them missing; that transport landed 2026-07-
    stuck touch on drag-out (the host already clamps to the video edge on up).
 
 ### 5. Follow-on phases (after MVP) — status 2026-08-16
-- **Phase 2 — multi-touch + gestures: BOX SIDE DONE (hardware-verified 2026-08-15); the macOS HOST is the
-  only gap.** The box advertises the 12-byte two-finger descriptor
+- **Phase 2 — multi-touch + gestures: BOX SIDE hardware-verified 2026-08-15; macOS host tested on device,
+  wireless CarPlay (`docs/host/00_MACOS_HOST_APP.md` bench verbs).** The box advertises the 12-byte two-finger descriptor
   (`info.rs::touchscreen_multi_descriptor`, gated by `levers::multi_touch()` ←
   `hidConfig.touchScreenSupportsMultiTouch` / `CARPLAY_MULTITOUCH`), builds the report
   (`hid.rs::touch_report_multi` / `touch_report_multi_normalized`, unit-tested against Apple's fill
   order) and reassembles the one-finger-per-`INPUT_TOUCH` wire framing into a single two-contact report
   (carplayd's `CONTACTS` slots + `contact_slot`; a third finger is dropped, as Apple's descriptor holds
   two). The **Android** host already drives it end-to-end (`CarlinkAndroid`'s `CarlinkManager` sends one
-  `INPUT_TOUCH` per pointer with the finger id). **The remaining gap is the macOS host:**
-  `AppDelegate.carPlayView(_:didMultiTouchTwo:)` is an empty stub, so pinch / two-finger scroll are still
-  captured and dropped there.
+  `INPUT_TOUCH` per pointer with the finger id). The macOS host sends one `INPUT_TOUCH` per finger when
+  armed (`AppDelegate.carPlayView(_:didMultiTouchTwo:)`).
 - **Phase 3 — buttons/commands: DONE** (task #35). `INPUT_MEDIA_BTN` (media buttons, HID uid 2),
   `INPUT_NAV` (D-Pad, uid 3, flag-gated), `INPUT_KNOB` (uid 4), `INPUT_TELEPHONY` and `INPUT_COMMAND` all
   ride `CH_INPUT`; Siri is dispatched box-side as the `/command` `requestSiri`. See

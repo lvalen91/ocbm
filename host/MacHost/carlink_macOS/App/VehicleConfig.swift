@@ -45,6 +45,15 @@ struct VehicleConfig: Codable, Equatable {
     /// Whether the pushed YAML actually requested app-driven SETUP. Not part of the feature echo;
     /// the AppDelegate reads it to decide whether to stand up the relay at all (default OFF).
     var appDrivenSetup: Bool = false
+    /// The "Ultra probe: vehicle data" setting. With it on the pushed document carries the
+    /// VehicleDataProtocol blocks (`VDPInfo.pushedYAML`: relayed client types, the `/info`
+    /// extension, the conditional SETUP token) and this app answers the `vehicleStateProtocol`
+    /// SETUP feature when the phone proposed it (`enabledFeatures(proposed:)`).
+    /// Default false: nothing is authored or pushed.
+    var ultraProbeVehicleState: Bool = false
+    /// The further Ultra probe settings (catalog accessories, displayPanels, uiSync, theme ids).
+    /// Default = nothing: the pushed document and the SETUP answer are unchanged.
+    var ultraProbe = UltraProbeOptions()
 
     // Stream / display geometry (carried so the author can sanity-check the negotiated geometry; the
     // box still owns every socket bind, so these are advisory here — the ports come from the relayed
@@ -87,6 +96,26 @@ struct VehicleConfig: Codable, Equatable {
         return !coversFull
     }
 
+    /// `enabledFeatures()` plus the conditional tokens (plan G4): `vehicleStateProtocol` is appended
+    /// only when the phone's request proposed it AND `ultraProbeVehicleState` is on — the same rule
+    /// and the same position (after `mainBuffered`, before the box-only tokens) as the box's
+    /// fallback answer (session.rs, driven by the pushed `setup_features.if_proposed`).
+    /// `proposed` nil = the request carried no `features` array.
+    func enabledFeatures(proposed: [String]?) -> [String] {
+        var f = enabledFeatures()
+        if ultraProbeVehicleState, (proposed ?? []).contains("vehicleStateProtocol") {
+            f.append("vehicleStateProtocol")
+        }
+        // Step D7: same rule and position as the pushed `setup_features.if_proposed` order.
+        if ultraProbe.uiSyncActive, (proposed ?? []).contains("uiSync") {
+            f.append("uiSync")
+        }
+        if ultraProbe.fileTransfer, (proposed ?? []).contains("fileTransfer") {
+            f.append("fileTransfer")
+        }
+        return f
+    }
+
     func enabledFeatures() -> [String] {
         var f: [String] = []
         if enablesHEVC { f.append("hevc") }
@@ -96,6 +125,287 @@ struct VehicleConfig: Codable, Equatable {
         if enablesLogTransfer { f.append("logTransfer") }
         if enablesMainBufferedAudio { f.append("mainBuffered") }
         return f
+    }
+}
+
+/// The Ultra probe settings beyond "vehicle data" (CarPlay Ultra plan steps D4–D8 groundwork).
+/// Everything defaults to off / empty; then nothing is pushed, advertised or answered.
+///
+/// Defined here (not in Vehicle/VehicleDataProtocol.swift) because `VehicleConfig` carries it and
+/// tools/regen_app_yaml_fixture.py compiles this file alone.
+struct UltraProbeOptions: Codable, Equatable, Sendable {
+    /// Enabled catalog accessory ids (`VDPCatalog.ids`), steps D4 / D5. Used only while the
+    /// "vehicle data" setting is on.
+    var accessories: [String] = []
+    /// Step D6: push `/info` `displayPanels`.
+    var displayPanels = false
+    /// Step D6: `displayPlugins` entries in the panels ([3P] shape; needs `displayPanels`).
+    var displayPlugins = false
+    /// Step D7: advertise `uiSyncInfo`, answer the `uiSync` SETUP token when proposed and have the
+    /// adapter relay client types nobody listed. In force only with theme display ids set
+    /// ([3P] LIVI advertises `uiSyncInfo` only with a theme) or with `uiSyncWithoutTheme`.
+    var uiSync = false
+    /// Step D7: run the `uiSync` probe without theme display ids.
+    var uiSyncWithoutTheme = false
+    /// uiSync responder: cluster layout id or name ("" = the theme's first cluster layout),
+    /// palette ("" = the layout's default), appearance auto|light|dark.
+    var uiSyncLayout = ""
+    var uiSyncPalette = ""
+    var uiSyncAppearance = "auto"
+    /// `fileTransfer` receive probe: advertise `/info` `fileTransferInfo: {}`, answer the
+    /// `fileTransfer` SETUP token when proposed, have the adapter relay client types nobody
+    /// listed, and store every message of such a stream (`PhoneFileStore`). On the
+    /// `CarPlayUpdateData` stream every `sync` message is answered (`FileTransferResponder`).
+    var fileTransfer = false
+    /// The `rply` payload on the `CarPlayUpdateData` stream: a `FileTransfer.ReplyMode` raw value.
+    var fileTransferReply = "empty"
+    /// Step D8 groundwork: theme asset identifier / version / CarPlay SDK version (0x4301 params
+    /// 7 and 6), typed by the user. "" / 0 = none.
+    var themeAssetIdentifier = ""
+    var themeAssetVersion = 0
+    var themeSDKVersion = ""
+    /// Step D8 groundwork: the theme's centre and cluster display ids, typed by the user. Both
+    /// set = "theme set": they become the `/info` display uuids and the panel uids.
+    var themeMainDisplayID = ""
+    var themeClusterDisplayID = ""
+    /// iAP2 `CarPlayAvailability` (0x4300) / `CarPlayStartSession` (0x4301) lever, pushed as
+    /// `carplay_start_session`. Wired: the USB Identify declares the pair and the adapter answers
+    /// 0x4300 with 0x4301 WiredAttributes. Wireless: the same on the Bluetooth iAP2 link with
+    /// WirelessAttributes. Both off = nothing is pushed and the adapter's Identify is unchanged.
+    var startSessionWired = false
+    var startSessionWireless = false
+    /// 0x4301 param 5 override; "" = the adapter's `/info` sourceVersion.
+    var startSessionSourceVersion = ""
+    /// 0x4301 param 6 override, sent only with a theme asset; "" = the theme asset's SDK version.
+    var startSessionSDKVersion = ""
+    /// 0x4301 param 8 SupportsMutualAuthentication = true; off = param 8 absent.
+    var startSessionMutualAuth = false
+    /// Identify TransportSupportsThemeAssets (sub 5 of the transport component) on the arms
+    /// that are on.
+    var startSessionThemeAssets = false
+    /// 0x4301 WirelessAttributes SecurityType value (0 … 255); -1 = the sub-parameter is absent.
+    var startSessionSecurityType = -1
+    /// Probe for the per-screen "cluster display identifier" CarKit reads from capabilities
+    /// (`showsInstrumentsIdentifier`, iOS 27 `CarKit.strings:1142`, read by `-[CARDisplayInfo
+    /// _showsInstrumentsFromCapabilitiesWithIdentifier:defaultValue:]`): CarKit otherwise logs
+    /// "No cluster display identifier found in capabilities for screen …, using default
+    /// showsInstruments" every session. The exact `/info` field carkitd copies into its global
+    /// capabilities is not known (no carkitd binary), so each value is one placement, tested one
+    /// per session (`ultraprobe.clusteridentifier`):
+    /// * `off` — nothing added; `/info` byte-identical.
+    /// * `panel` — `showsInstrumentsIdentifier: <cluster id>` on the cluster `displayPanels` entry
+    ///   (app-authored, needs `displayPanels` on with a cluster panel).
+    /// * `info` — a top-level `/info` `showsInstrumentsIdentifier: <cluster id>` string (the box
+    ///   merges it through the `info_extensions` allowlist).
+    var clusterIdentifier = "off"
+    /// Advertise a cluster-knob HID device bound to the cluster display uuid ([3P] LIVI's "LIVI
+    /// Cluster Knob"; the box emits it only when the alt/cluster display is present, so the
+    /// `displayUUID` foreign key resolves). Pushed as `cluster_knob: true`. Off = nothing.
+    var clusterKnob = false
+
+    /// Host presentation (nothing pushed by these two; the pushed document changes only through
+    /// the display fields `ThemeGeometry` writes). Theme display geometry: with a theme in force
+    /// (`themeAsset` + `themeDisplays` + a parsed theme package), the main and cluster display
+    /// sizes, physical sizes and density are authored from the theme's displays; off restores the
+    /// user's own values (`ThemeGeometry.reconcile`). `ultraprobe.themegeometry`.
+    var themeGeometry = false
+    /// Cluster video: `auto` = on while the Ultra lever is set (theme asset + theme display ids +
+    /// a CarPlayStartSession arm); `on` / `off` force it. On = the cluster forward gate is opened
+    /// at session start (the Controls window's cluster Map command) and the cluster window opens.
+    /// `ultraprobe.clustervideo`.
+    var clusterVideo = "auto"
+    /// `clusterContent` accessory: the contentURL advertised (initialValue) and served first for
+    /// cluster zone 1 / zone 2 ("" = none, `on` false). `ultraprobe.cluster.zone1|zone2`.
+    var clusterZone1 = ""
+    var clusterZone2 = ""
+
+    /// The `clusterIdentifier` placements (`off` = none).
+    static let clusterIdentifierModes = ["off", "panel", "info"]
+    /// The `clusterVideo` modes.
+    static let clusterVideoModes = ["auto", "on", "off"]
+
+    /// The Ultra lever set: theme asset, both theme display ids and a CarPlayStartSession arm.
+    var ultraLeverSet: Bool {
+        themeAsset != nil && themeDisplays != nil && (startSessionWired || startSessionWireless)
+    }
+
+    /// Whether the cluster stream is presented (`clusterVideo`).
+    var clusterVideoWanted: Bool {
+        switch clusterVideo {
+        case "on": return true
+        case "off": return false
+        default: return ultraLeverSet
+        }
+    }
+
+    init() {}
+
+    enum CodingKeys: String, CodingKey {
+        case accessories, displayPanels, displayPlugins, uiSync, uiSyncWithoutTheme, fileTransfer, fileTransferReply
+        case uiSyncLayout, uiSyncPalette, uiSyncAppearance
+        case themeAssetIdentifier, themeAssetVersion, themeSDKVersion, themeMainDisplayID, themeClusterDisplayID
+        case startSessionWired, startSessionWireless, startSessionSourceVersion, startSessionSDKVersion
+        case startSessionMutualAuth, startSessionThemeAssets, startSessionSecurityType
+        case clusterIdentifier, clusterKnob
+        case themeGeometry, clusterVideo
+        case clusterZone1, clusterZone2
+    }
+
+    /// A key missing from stored data keeps its default.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        accessories = try c.decodeIfPresent([String].self, forKey: .accessories) ?? []
+        displayPanels = try c.decodeIfPresent(Bool.self, forKey: .displayPanels) ?? false
+        displayPlugins = try c.decodeIfPresent(Bool.self, forKey: .displayPlugins) ?? false
+        uiSync = try c.decodeIfPresent(Bool.self, forKey: .uiSync) ?? false
+        uiSyncWithoutTheme = try c.decodeIfPresent(Bool.self, forKey: .uiSyncWithoutTheme) ?? false
+        uiSyncLayout = try c.decodeIfPresent(String.self, forKey: .uiSyncLayout) ?? ""
+        uiSyncPalette = try c.decodeIfPresent(String.self, forKey: .uiSyncPalette) ?? ""
+        let ua = try c.decodeIfPresent(String.self, forKey: .uiSyncAppearance) ?? "auto"
+        uiSyncAppearance = ["auto", "light", "dark"].contains(ua) ? ua : "auto"
+        fileTransfer = try c.decodeIfPresent(Bool.self, forKey: .fileTransfer) ?? false
+        fileTransferReply = try c.decodeIfPresent(String.self, forKey: .fileTransferReply) ?? "empty"
+        themeAssetIdentifier = try c.decodeIfPresent(String.self, forKey: .themeAssetIdentifier) ?? ""
+        themeAssetVersion = try c.decodeIfPresent(Int.self, forKey: .themeAssetVersion) ?? 0
+        themeSDKVersion = try c.decodeIfPresent(String.self, forKey: .themeSDKVersion) ?? ""
+        themeMainDisplayID = try c.decodeIfPresent(String.self, forKey: .themeMainDisplayID) ?? ""
+        themeClusterDisplayID = try c.decodeIfPresent(String.self, forKey: .themeClusterDisplayID) ?? ""
+        startSessionWired = try c.decodeIfPresent(Bool.self, forKey: .startSessionWired) ?? false
+        startSessionWireless = try c.decodeIfPresent(Bool.self, forKey: .startSessionWireless) ?? false
+        startSessionSourceVersion = try c.decodeIfPresent(String.self, forKey: .startSessionSourceVersion) ?? ""
+        startSessionSDKVersion = try c.decodeIfPresent(String.self, forKey: .startSessionSDKVersion) ?? ""
+        startSessionMutualAuth = try c.decodeIfPresent(Bool.self, forKey: .startSessionMutualAuth) ?? false
+        startSessionThemeAssets = try c.decodeIfPresent(Bool.self, forKey: .startSessionThemeAssets) ?? false
+        startSessionSecurityType = try c.decodeIfPresent(Int.self, forKey: .startSessionSecurityType) ?? -1
+        let ci = try c.decodeIfPresent(String.self, forKey: .clusterIdentifier) ?? "off"
+        clusterIdentifier = Self.clusterIdentifierModes.contains(ci) ? ci : "off"
+        clusterKnob = try c.decodeIfPresent(Bool.self, forKey: .clusterKnob) ?? false
+        themeGeometry = try c.decodeIfPresent(Bool.self, forKey: .themeGeometry) ?? false
+        let cv = try c.decodeIfPresent(String.self, forKey: .clusterVideo) ?? "auto"
+        clusterVideo = Self.clusterVideoModes.contains(cv) ? cv : "auto"
+        clusterZone1 = try c.decodeIfPresent(String.self, forKey: .clusterZone1) ?? ""
+        clusterZone2 = try c.decodeIfPresent(String.self, forKey: .clusterZone2) ?? ""
+    }
+
+    struct ThemeDisplays: Equatable, Sendable {
+        let main: String
+        let cluster: String
+    }
+
+    struct ThemeAsset: Equatable, Sendable {
+        let identifier: String
+        let version: Int
+        let sdkVersion: String?
+    }
+
+    /// The adapter's rule for a pushed display id (`receiver::info::parse_display_uuids`):
+    /// 1 to 64 characters of `[A-Za-z0-9._-]`.
+    static func isDisplayID(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        return (1...64).contains(u.count) && u.allSatisfy {
+            (0x30...0x39).contains($0) || (0x41...0x5A).contains($0) || (0x61...0x7A).contains($0) || $0 == 0x2E || $0 == 0x5F || $0 == 0x2D
+        }
+    }
+
+    /// The adapter's rule for a theme asset string (`carplay_iap2_core::config::ThemeAsset`):
+    /// 1 to 64 printable ASCII characters, no space.
+    static func isAssetText(_ s: String) -> Bool {
+        let u = Array(s.utf8)
+        return (1...64).contains(u.count) && u.allSatisfy { (0x21...0x7E).contains($0) }
+    }
+
+    /// Both theme display ids, when both pass `isDisplayID` and differ; nil = no theme set.
+    var themeDisplays: ThemeDisplays? {
+        guard Self.isDisplayID(themeMainDisplayID), Self.isDisplayID(themeClusterDisplayID),
+              themeMainDisplayID != themeClusterDisplayID else { return nil }
+        return ThemeDisplays(main: themeMainDisplayID, cluster: themeClusterDisplayID)
+    }
+
+    /// The theme asset, when the identifier passes `isAssetText` and the version fits int32
+    /// (0 … 2147483647). An SDK version that does not pass is left out.
+    var themeAsset: ThemeAsset? {
+        guard Self.isAssetText(themeAssetIdentifier), (0...Int(Int32.max)).contains(themeAssetVersion) else { return nil }
+        return ThemeAsset(identifier: themeAssetIdentifier, version: themeAssetVersion,
+                          sdkVersion: Self.isAssetText(themeSDKVersion) ? themeSDKVersion : nil)
+    }
+
+    /// Whether the `uiSync` probe is in force (see `uiSync`).
+    var uiSyncActive: Bool { uiSync && (themeDisplays != nil || uiSyncWithoutTheme) }
+
+    /// `id:version[:sdk]` → the three theme asset fields ("" clears them). false = not that form.
+    mutating func setThemeAsset(_ text: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        if t.isEmpty || t.lowercased() == "none" {
+            themeAssetIdentifier = ""; themeAssetVersion = 0; themeSDKVersion = ""
+            return true
+        }
+        let parts = t.split(separator: ":", omittingEmptySubsequences: false).map(String.init)
+        guard (2...3).contains(parts.count), Self.isAssetText(parts[0]), let v = Int(parts[1]), (0...Int(Int32.max)).contains(v),
+              parts.count == 2 || Self.isAssetText(parts[2]) else { return false }
+        themeAssetIdentifier = parts[0]; themeAssetVersion = v; themeSDKVersion = parts.count == 3 ? parts[2] : ""
+        return true
+    }
+
+    /// `identifier:version[:sdk]`, or "" when no theme asset is set.
+    var themeAssetText: String {
+        guard let a = themeAsset else { return "" }
+        return "\(a.identifier):\(a.version)" + (a.sdkVersion.map { ":\($0)" } ?? "")
+    }
+
+    /// The `carplay_start_session` block of the pushed document
+    /// (`carplay_iap2_core::config::StartSessionLever`). "" while neither arm is on: the other
+    /// values have no effect without one.
+    var startSessionYAML: String {
+        guard startSessionWired || startSessionWireless else { return "" }
+        func quoted(_ s: String) -> String {
+            "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        }
+        var y = "carplay_start_session:\n  wired: \(startSessionWired)\n  wireless: \(startSessionWireless)\n"
+        if Self.isAssetText(startSessionSourceVersion) { y += "  source_version: \(quoted(startSessionSourceVersion))\n" }
+        if Self.isAssetText(startSessionSDKVersion) { y += "  sdk_version: \(quoted(startSessionSDKVersion))\n" }
+        if (0...255).contains(startSessionSecurityType) { y += "  security_type: \(startSessionSecurityType)\n" }
+        y += "  mutual_auth: \(startSessionMutualAuth)\n  theme_assets: \(startSessionThemeAssets)\n"
+        return y
+    }
+
+    /// The `set startsession.<option>` names.
+    static let startSessionOptions = ["wired", "wireless", "sourceversion", "sdkversion", "securitytype", "mutualauth", "themeassets"]
+
+    /// `set startsession.<option> <value>`: wired / wireless / mutualauth / themeassets take
+    /// on|off, sourceversion / sdkversion a string of 1 to 64 printable characters or none,
+    /// securitytype 0 … 255 or none.
+    /// false = unknown option or refused value; nothing changes.
+    mutating func setStartSession(option: String, value: String) -> Bool {
+        func bool(_ s: String) -> Bool? {
+            switch s.lowercased() {
+            case "on", "true", "1", "yes": return true
+            case "off", "false", "0", "no": return false
+            default: return nil
+            }
+        }
+        func text(_ s: String) -> String? {
+            let t = s.trimmingCharacters(in: .whitespaces)
+            if t.isEmpty || ["none", "off", "default"].contains(t.lowercased()) { return "" }
+            return Self.isAssetText(t) ? t : nil
+        }
+        switch option.lowercased() {
+        case "wired": guard let b = bool(value) else { return false }; startSessionWired = b
+        case "wireless": guard let b = bool(value) else { return false }; startSessionWireless = b
+        case "mutualauth": guard let b = bool(value) else { return false }; startSessionMutualAuth = b
+        case "themeassets": guard let b = bool(value) else { return false }; startSessionThemeAssets = b
+        case "sourceversion": guard let t = text(value) else { return false }; startSessionSourceVersion = t
+        case "sdkversion": guard let t = text(value) else { return false }; startSessionSDKVersion = t
+        case "securitytype":
+            let t = value.trimmingCharacters(in: .whitespaces).lowercased()
+            if t.isEmpty || ["none", "off", "default"].contains(t) {
+                startSessionSecurityType = -1
+            } else {
+                guard let n = Int(t), (0...255).contains(n) else { return false }
+                startSessionSecurityType = n
+            }
+        default: return false
+        }
+        return true
     }
 }
 
@@ -255,6 +565,40 @@ enum PanelRule {
     static let envelopeDescription = "each side \(minSide)–\(maxSide) px, at least "
         + "\(ViewArea2Rule.landscapeFloor.width) × \(ViewArea2Rule.landscapeFloor.height) landscape / "
         + "\(ViewArea2Rule.portraitFloor.width) × \(ViewArea2Rule.portraitFloor.height) portrait"
+}
+
+/// Per-edge inset legality, shared by the CarPlay safe-area editor (`VehicleConfigModel.clampInPlace`,
+/// `SafeAreaField`) and the Android Auto content-insets editor (`AAInsetsRule`): no negative edge,
+/// and at least `minSafeSide` px of box left on each axis.
+enum PanelInsetRule {
+    static let minSafeSide = 16
+    static let tooLittleRoom = "Insets leave too little room — each side must keep ≥\(minSafeSide) px."
+
+    static func isValid(left: Int, top: Int, right: Int, bottom: Int, width: Int, height: Int) -> Bool {
+        guard left >= 0, top >= 0, right >= 0, bottom >= 0 else { return false }
+        let (h, oh) = left.addingReportingOverflow(right)
+        let (v, ov) = top.addingReportingOverflow(bottom)
+        return !oh && !ov && h <= width - minSafeSide && v <= height - minSafeSide
+    }
+
+    /// The values Save stores: negatives to 0, then the trailing edge trimmed first and the leading
+    /// edge after it until `minSafeSide` px remain on the axis.
+    static func clamped(left: Int, top: Int, right: Int, bottom: Int,
+                        width: Int, height: Int) -> (left: Int, top: Int, right: Int, bottom: Int) {
+        func axis(_ lead: Int, _ trail: Int, _ extent: Int) -> (Int, Int) {
+            let cap = max(0, extent)
+            var a = min(max(lead, 0), cap), b = min(max(trail, 0), cap)
+            if a + b > extent - minSafeSide {
+                var over = a + b - (extent - minSafeSide)
+                let cut = min(b, over); b -= cut; over -= cut
+                if over > 0 { a = max(0, a - over) }
+            }
+            return (a, b)
+        }
+        let (l, r) = axis(left, right, width)
+        let (t, b) = axis(top, bottom, height)
+        return (l, t, r, b)
+    }
 }
 
 /// A view-area rect in the `WxH@X,Y` spelling the bench tools already use (`tools/va_limit_probe.sh`,
@@ -423,6 +767,39 @@ enum YamlEmit {
     static func metadataAddLine(_ rows: [String]) -> String {
         guard !rows.isEmpty else { return "" }
         return "  add: [\(rows.joined(separator: ", "))]\n"
+    }
+
+    /// The `metadata.add` rows for the saved feed settings, in the box table's order
+    /// (`iap2-core` `features.rs` opt-in rows): `location` (L10), `vehicle_status` (L11),
+    /// `now_playing_set` (L08, 0x5003), `power_source` (L09, 0xAE03, wired arm only on the box).
+    static func metadataAddRows(location: Bool, vehicleStatus: Bool, seek: Bool, power: Bool) -> [String] {
+        var rows: [String] = []
+        if location { rows.append("location") }
+        if vehicleStatus { rows.append("vehicle_status") }
+        if seek { rows.append("now_playing_set") }
+        if power { rows.append("power_source") }
+        return rows
+    }
+
+    /// Identify param 30 `RouteGuidanceDisplayComponent` limit subs (plan F-14) and their
+    /// `iapConfig.routeGuidanceDisplay` keys (`iap2-core` `config.rs` `RouteGuidanceDisplayConfig`).
+    /// Sub ids from `tools/i2mspec_dump.py --message 0x1D01 --text`.
+    static let routeGuidanceLimitKeys: [(sub: Int, key: String)] = [
+        (2, "maxCurrentRoadNameLength"), (3, "maxDestinationNameLength"),
+        (4, "maxAfterManeuverRoadNameLength"), (5, "maxManeuverDescriptionLength"),
+        (6, "maxGuidanceManeuverStorageCapacity"), (7, "maxLaneGuidanceDescriptionLength"),
+        (8, "maxLaneGuidanceStorageCapacity"),
+    ]
+
+    /// `  routeGuidanceDisplay:` block of `iapConfig:`, or "" when off or no limit is set. `limits`
+    /// is keyed by sub id; unknown subs and values outside u16 are dropped.
+    static func routeGuidanceDisplayBlock(enabled: Bool, limits: [Int: Int]) -> String {
+        guard enabled else { return "" }
+        let lines = routeGuidanceLimitKeys.compactMap { k -> String? in
+            guard let v = limits[k.sub], (0...0xFFFF).contains(v) else { return nil }
+            return "    \(k.key): \(v)\n"
+        }
+        return lines.isEmpty ? "" : "  routeGuidanceDisplay:\n" + lines.joined()
     }
 }
 

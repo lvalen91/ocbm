@@ -102,6 +102,52 @@ final class OCBMAVBridge: OCBMAVDelegate {
     /// appear-on-arrival / hide-on-idle behavior. The handler must hop to the main actor itself.
     var onAltFrame: (() -> Void)?
 
+    // MARK: Playout report (L14) + RTSP FLUSH gate. Audio decrypt queue only, except
+    // `armFlushGate`, which hops onto that state through `flushLock`.
+
+    /// Sends one CH_INPUT `inputPlayout` payload. Set by the session owner; nil = no reports.
+    var sendPlayout: (([UInt8]) -> Void)?
+    /// Whether playout reports are enabled (Settings; default off — the box keeps its empty
+    /// /feedback reply until a host reports). Read when a report is due, at most 1/s per stream.
+    var playoutReportsEnabled: () -> Bool = { UserDefaults.standard.bool(forKey: "feedbackPlayoutReport") }
+    private var reporter = PlayoutReporter()
+    private var pendingRTP: (scid: UInt64, ts: UInt32)?
+    private let flushLock = NSLock()
+    private var flushGate = RTPFlushGate()
+
+    /// The phone's RTSP FLUSH carried a flush point: drop in-flight media packets before it.
+    func armFlushGate(untilTS: UInt32) {
+        flushLock.lock(); flushGate.arm(untilTS: untilTS); flushLock.unlock()
+        log.info("phone flush point rtp=\(untilTS) — dropping earlier in-flight media")
+    }
+
+    func avWillReceiveAudio(scid: UInt64, rtpTimestamp: UInt32) {
+        pendingRTP = (scid, rtpTimestamp)
+    }
+
+    /// Takes the RTP timestamp announced for this AU (if any); applies the flush gate to media.
+    /// Returns nil when the packet must be dropped.
+    private func takeRTP(scid: UInt64, media: Bool) -> UInt32?? {
+        let ts: UInt32? = pendingRTP.flatMap { $0.scid == scid ? $0.ts : nil }
+        pendingRTP = nil
+        if media, let t = ts {
+            flushLock.lock(); let drop = flushGate.shouldDrop(rtpTs: t); flushLock.unlock()
+            if drop { return nil }
+        }
+        return .some(ts)
+    }
+
+    private func notePlayout(scid: UInt64, rtpTs: UInt32?, frames: Int, rate: Double, voice: Bool, channels: Int) {
+        guard let rtpTs, let send = sendPlayout else { return }
+        reporter.noteFed(scid: scid, rtpTs: rtpTs, frames: frames, rate: rate)
+        let now = DispatchTime.now().uptimeNanoseconds
+        let queued = audio.queuedSeconds(rate: Int(rate), channels: channels, voice: voice)
+        guard let payload = reporter.report(scid: scid, queuedSeconds: queued,
+                                            outputLatency: audio.outputLatencySeconds, nowNs: now),
+              playoutReportsEnabled() else { return }
+        send(payload)
+    }
+
     init(decoder: VideoDecoder, altDecoder: VideoDecoder, audio: AudioPlayer) {
         self.main = VideoLane(decoder: decoder, label: "main")
         self.alt = VideoLane(decoder: altDecoder, label: "alt")
@@ -170,6 +216,7 @@ final class OCBMAVBridge: OCBMAVDelegate {
     }
 
     func avDidReceiveAudio(_ au: Data, scid: UInt64, format: OCBMAudioStreamFormat?) {
+        guard let rtpTs = takeRTP(scid: scid, media: !(format?.isVoice ?? false)) else { return } // flushed
         // No SEAM_FORMAT (legacy box build): wired media PCM 48k/16/2 big-endian.
         guard let fmt = format else {
             audio.feedMediaPCM(au)
@@ -195,6 +242,9 @@ final class OCBMAVBridge: OCBMAVDelegate {
                           voice: fmt.isVoice, bigEndian: !fmt.plainLE,
                           preroll: fmt.plainLE ? AudioPlayer.telephonyPrerollSeconds : 0)
             if fmt.plainLE { noteTelephonyFrame(au.count, format: fmt) }
+            let ch = max(1, Int(fmt.channels))
+            notePlayout(scid: scid, rtpTs: rtpTs, frames: au.count / (2 * ch), rate: Double(fmt.sampleRate),
+                        voice: fmt.isVoice, channels: ch)
         } else if let dec = compressedDecoders[scid], let pcm = dec.decode(au) {
             // Decoded output is host-endian at the stream's rate/channels. Compressed voice-class
             // audio arrives over Wi-Fi with inter-arrival jitter of the order of one packet, so it
@@ -205,6 +255,8 @@ final class OCBMAVBridge: OCBMAVDelegate {
                 : 0
             audio.feedPCM(pcm, rate: Int(dec.sampleRate), channels: Int(dec.channels),
                           voice: fmt.isVoice, bigEndian: false, preroll: preroll)
+            notePlayout(scid: scid, rtpTs: rtpTs, frames: Int(frames), rate: Double(dec.sampleRate),
+                        voice: fmt.isVoice, channels: Int(dec.channels))
         }
     }
 

@@ -431,7 +431,16 @@ impl<'a, P: Pairings, S: MfiSigner> ControlServer<'a, P, S> {
                 forward_corner_mask(self.display_width, &req.body);
                 Ok(Response::ok(req, None, Vec::new()))
             }
-            Route::Flush | Route::Feedback | Route::DiagInfo | Route::Log => {
+            Route::Flush => {
+                // Answered exactly as before (200, no body); additionally forwarded to the host.
+                self.session.flush(req.header("RTP-Info"), &req.body);
+                Ok(Response::ok(req, None, Vec::new()))
+            }
+            Route::Feedback => match self.session.feedback() {
+                Some(body) => Ok(Response::ok(req, Some(BPLIST), body)),
+                None => Ok(Response::ok(req, None, Vec::new())),
+            },
+            Route::DiagInfo | Route::Log => {
                 Ok(Response::ok(req, None, Vec::new()))
             }
             Route::NotFound => Ok(Response::status(req, 404, "Not Found")),
@@ -720,5 +729,62 @@ mod tests {
             "encrypted SETUP must be delegated (200), got status line: {:?}",
             text.lines().next()
         );
+    }
+
+    /// FLUSH / feedback delegate probe: records what the server handed it.
+    struct FlushProbe {
+        seen: std::sync::Arc<std::sync::Mutex<Vec<(Option<String>, Vec<u8>)>>>,
+        feedback: Option<Vec<u8>>,
+    }
+    impl crate::session::SessionDelegate for FlushProbe {
+        fn setup(&mut self, _r: &[u8]) -> Result<Vec<u8>, crate::session::SetupError> {
+            Ok(Vec::new())
+        }
+        fn flush(&mut self, rtp_info: Option<&str>, body: &[u8]) {
+            self.seen.lock().unwrap().push((rtp_info.map(str::to_string), body.to_vec()));
+        }
+        fn feedback(&mut self) -> Option<Vec<u8>> {
+            self.feedback.clone()
+        }
+    }
+
+    fn client_for(secret: &[u8]) -> ControlChannel {
+        let sk = derive_control_keys(secret);
+        ControlChannel::new(ControlKeys { read: sk.write, write: sk.read })
+    }
+
+    fn roundtrip(srv: &mut ControlServer<'_, DummyPeers, DummySigner>, client: &mut ControlChannel, req: &[u8]) -> String {
+        let out = srv.feed(&client.encrypt_frame(req)).expect("no server error");
+        let (plain, _) = client.decrypt_frame(&out).expect("decrypt").expect("one frame");
+        String::from_utf8_lossy(&plain).into_owned()
+    }
+
+    /// FLUSH: the phone still gets 200 with no body; the delegate (host forward) gets the RTP-Info
+    /// header and body. /feedback: empty 200 unless the delegate returns a body.
+    #[test]
+    fn flush_is_forwarded_and_answered_unchanged_and_feedback_is_delegate_owned() {
+        let secret = [11u8; 32];
+        let identity = Identity::new(b"testdev".to_vec(), [6u8; 32]);
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut srv = server_with_channel(&identity, &secret)
+            .session(Box::new(FlushProbe { seen: seen.clone(), feedback: None }));
+        let mut client = client_for(&secret);
+        let text = roundtrip(
+            &mut srv,
+            &mut client,
+            b"FLUSH rtsp://x RTSP/1.0\r\nCSeq: 3\r\nRTP-Info: seq=10;rtptime=4800\r\nContent-Length: 0\r\n\r\n",
+        );
+        assert!(text.starts_with("RTSP/1.0 200"), "{text:?}");
+        assert!(!text.to_ascii_lowercase().contains("content-type"), "no body: {text:?}");
+        assert_eq!(seen.lock().unwrap().as_slice(), &[(Some("seq=10;rtptime=4800".to_string()), Vec::new())]);
+
+        let text = roundtrip(&mut srv, &mut client, b"POST /feedback RTSP/1.0\r\nCSeq: 4\r\nContent-Length: 0\r\n\r\n");
+        assert!(text.starts_with("RTSP/1.0 200") && !text.to_ascii_lowercase().contains("content-type"), "{text:?}");
+
+        let mut srv = server_with_channel(&identity, &secret)
+            .session(Box::new(FlushProbe { seen, feedback: Some(b"bplist00x".to_vec()) }));
+        let mut client = client_for(&secret);
+        let text = roundtrip(&mut srv, &mut client, b"POST /feedback RTSP/1.0\r\nCSeq: 5\r\nContent-Length: 0\r\n\r\n");
+        assert!(text.starts_with("RTSP/1.0 200") && text.contains("bplist00x"), "{text:?}");
     }
 }

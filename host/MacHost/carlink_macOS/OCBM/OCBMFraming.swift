@@ -59,6 +59,20 @@ enum OCBM {
     static let ipClose: UInt8 = 0x03      // no data
     static let chMic: UInt16 = 0x0031     // host->box mic uplink PCM (S16LE @ negotiated rate); box RTP-uplinks to iPhone
     static let chIapTx: UInt16 = 0x0032   // host->box iAP2 accessory message: [msg id u16 BE][TLV body]; results/Start/Stop return as CH_METADATA JSON
+    static let chDatastream: UInt16 = 0x0033 // box<->host relayed CarPlay DataStreams (SETUP type 130): DS_* messages over the "DSTR"-magic seam (DataStreamRelay.swift)
+    // CH_DATASTREAM seam: [u32 BE dsSeamMagic][u32 BE len][msg], msg = [op u8][stream u32 BE]… (all big-endian); mirror ocbm-proto DS_*.
+    static let dsSeamMagic: UInt32 = 0x4453_5452 // "DSTR"
+    static let dsSeamMax = 524288            // largest seam message
+    static let dsOpen: UInt8 = 0x01          // box->host [session u32][clientTypeUUID 36 ASCII]
+    static let dsClose: UInt8 = 0x02         // box->host [reason u8]
+    static let dsData: UInt8 = 0x03          // both: [kind 4CC][type 4CC][messageID u64][status u32][payload]
+    static let dsErr: UInt8 = 0x04           // box->host [code u8]: a host DS_DATA that was not sent
+    static let dsErrNoStream: UInt8 = 1
+    static let dsErrMalformed: UInt8 = 2
+    static let dsErrWriteFailed: UInt8 = 3
+    static let dsErrQueueFull: UInt8 = 4
+    static let dsErrTooLarge: UInt8 = 5
+    static let dsDataHeaderLen = 25          // DS_DATA bytes before the payload
     static let chMgmt: UInt16 = 0x0040    // box management (the adapter/management tab): request/response, see mgmt* below
     static let chRtsp: UInt16 = 0x0041    // app-driven SETUP control relay (plan P3) — box<->host RTSP/SETUP seam
     static let chLog: UInt16 = 0x0042     // box->host: the box's universal log stream (/tmp/box.log), see LogEntry below
@@ -384,6 +398,10 @@ enum OCBM {
     static let inputKeyframeAlt: UInt8 = 0x06 // [inputKeyframeAlt] -> box forces a keyframe on the ALT/cluster
                                               // stream (VideoStream.Alt1) specifically; a bare inputKeyframe only re-IDRs the main console.
     static let inputMediaBtn: UInt8 = 0x03 // [inputMediaBtn][index] -> box taps media-buttons HID uid 2 (task #35)
+    static let inputPlayout: UInt8 = 0x09  // [inputPlayout][scid u64 LE][sampleTime u32 LE] -> host audio playout
+                                           // position for the box's POST /feedback reply (L14; receiver::playout).
+    /// iAP2 `EndCall` (0x415C), authored by the host on CH_IAP_TX with an empty body (P-16).
+    static let iapEndCall: UInt16 = 0x415C
     static let inputCommand: UInt8 = 0x04  // [inputCommand][cmd] -> box sends the mapped /command (task #35)
     static let inputNav: UInt8 = 0x05      // [inputNav][nav] -> box taps the D-Pad HID uid 3 (SDK HIDDPad)
 
@@ -689,6 +707,12 @@ extension OCBM {
     /// a separating newline and the appended `mic_host_eld` line. ocbmd commits a SUBSCRIBE from a
     /// single frame, so this is the whole budget.
     static let maxSubscribeYAML = maxPayload - 1 - 1 - micHostEldLineMax
+
+    /// Why a config document of `size` bytes cannot be committed, or nil when it fits one SUBSCRIBE.
+    /// The control-socket `save` returns this text as `reason`; the Settings Save shows it in an alert.
+    static func subscribeYAMLRefusal(size: Int) -> String? {
+        size <= maxSubscribeYAML ? nil : "config too large: \(size) > \(maxSubscribeYAML)"
+    }
 
     /// The bytes that follow `ctSubscribe` on the wire: the YAML, a newline when it does not end in
     /// one, then `mic_host_eld: <bool>\n`. ocbmd writes exactly these bytes to the session config

@@ -1,0 +1,1731 @@
+data_streams:
+  relay:
+    - FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634
+    - 3E2F3C61-AAD0-42CB-A8AA-BF22186DA62E
+  relay_unlisted_except:
+    - E9459FD0-BCAD-4C45-820F-1E72447EF2F2
+    - 75AD9926-4777-42B2-A7D8-823EBEECF7AA
+    - A6B27562-B43A-4F2D-B75F-82391E250194
+    - E3DC3EA6-E6C3-4B30-847C-B7ACFEBEA654
+    - BB493F61-A6B8-4769-8D74-80C23A9F71C4
+setup_features:
+  if_proposed:
+    - vehicleStateProtocol
+    - uiSync
+    - fileTransfer
+info_extensions:
+  vehicleStateProtocolInfo:
+    protocolVersion: "1.0"
+    pluginCount: 1
+    pluginMapping:
+      "Communication Plug-in": 0
+    pluginConfigs:
+      - name: "Communication Plug-in"
+        pluginID: 0
+        accessories:
+          - iid: 256
+            type: 234881026
+            version: "1.0"
+            services:
+              - iid: 257
+                type: 503316740
+                characteristics:
+                  - iid: 258
+                    type: 1157628163
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    supportsInvalid: true
+                  - iid: 259
+                    type: 1157628178
+                    format: 3
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4294967295
+                    stepValue: 1
+                    supportsInvalid: true
+                  - iid: 260
+                    type: 1157628169
+                    format: 13
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    maximumLength: 65535
+                    supportsInvalid: true
+                  - iid: 261
+                    type: 1157628173
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4
+                    stepValue: 1
+                  - iid: 262
+                    type: 1157628164
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    supportsInvalid: true
+                  - iid: 263
+                    type: 1157628174
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "OCBM"
+                  - iid: 264
+                    type: 1157628165
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+              - iid: 265
+                type: 503316738
+                characteristics:
+                  - iid: 266
+                    type: 1157628168
+                    format: 12
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    maximumLength: 65535
+                    supportsInvalid: true
+                  - iid: 267
+                    type: 1157628166
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                  - iid: 268
+                    type: 1157628167
+                    format: 12
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    maximumLength: 65535
+                    supportsInvalid: true
+                  - iid: 269
+                    type: 1157628176
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 6
+                    stepValue: 1
+                  - iid: 270
+                    type: 1157628161
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 255
+                    stepValue: 1
+                  - iid: 271
+                    type: 1157628162
+                    format: 10
+                    mutable: true
+                    writable: true
+                    oemWritable: false
+                    priority: 1
+                    maximumLength: 65535
+                    supportsInvalid: true
+              - iid: 272
+                type: 503316739
+                characteristics:
+                  - iid: 273
+                    type: 1157628172
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 5
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 274
+                    type: 1157628170
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "OCBM"
+                  - iid: 275
+                    type: 1157628177
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "OCBM"
+          - iid: 768
+            type: 150994945
+            version: "1.0"
+            services:
+              - iid: 769
+                type: 436207625
+                characteristics:
+                  - iid: 770
+                    type: 805306438
+                    format: 3
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 300
+                    stepValue: 1
+                    units: 1032
+                    initialValue: 0
+                  - iid: 771
+                    type: 805306439
+                    format: 3
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 186
+                    stepValue: 1
+                    units: 1033
+                    initialValue: 0
+                  - iid: 772
+                    type: 805306440
+                    format: 3
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 300
+                    stepValue: 1
+                    units: 1032
+                    initialValue: 300
+                  - iid: 773
+                    type: 805306441
+                    format: 3
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 186
+                    stepValue: 1
+                    units: 1033
+                    initialValue: 186
+                  - iid: 774
+                    type: 1174405122
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 775
+                    type: 805306401
+                    format: 3
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 300
+                    stepValue: 1
+                    units: 1032
+                    initialValue: 0
+          - iid: 1024
+            type: 150994947
+            version: "1.0"
+            services:
+              - iid: 1025
+                type: 436207619
+                characteristics:
+                  - iid: 1026
+                    type: 1090519057
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 255
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 1027
+                    type: 1090519058
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 10
+                    stepValue: 1
+                    initialValue: 0
+          - iid: 1280
+            type: 234881025
+            version: "1.0"
+            services:
+              - iid: 1281
+                type: 503316484
+                characteristics:
+                  - iid: 1282
+                    type: 805306438
+                    format: 3
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 300
+                    stepValue: 1
+                    units: 1032
+                    initialValue: 0
+                  - iid: 1283
+                    type: 805306439
+                    format: 3
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 186
+                    stepValue: 1
+                    units: 1033
+                    initialValue: 0
+                  - iid: 1284
+                    type: 1157627909
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 1285
+                    type: 1157627932
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+          - iid: 1536
+            type: 150994951
+            version: "1.0"
+            services:
+              - iid: 1537
+                type: 436207622
+                characteristics:
+                  - iid: 1538
+                    type: 805306417
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 100
+                    stepValue: 1
+                    units: 1205
+                    initialValue: 0
+                  - iid: 1539
+                    type: 805306444
+                    format: 1
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 100
+                    stepValue: 1
+                    units: 1205
+                    initialValue: 10
+                  - iid: 1540
+                    type: 805306421
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                    initialValue: 0
+              - iid: 1541
+                type: 436207638
+                characteristics:
+                  - iid: 1542
+                    type: 805306442
+                    format: 4
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4294967295
+                    stepValue: 1
+                    units: 151
+                    initialValue: 0
+                  - iid: 1543
+                    type: 805306443
+                    format: 4
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4294967295
+                    stepValue: 1
+                    units: 164
+                    initialValue: 0
+                  - iid: 1544
+                    type: 905969699
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+          - iid: 1792
+            type: 67108865
+            version: "1.0"
+            services:
+              - iid: 1793
+                type: 436207627
+                characteristics:
+                  - iid: 1794
+                    type: 805306442
+                    format: 4
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4294967295
+                    stepValue: 1
+                    units: 151
+                    initialValue: 0
+                  - iid: 1795
+                    type: 805306443
+                    format: 4
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4294967295
+                    stepValue: 1
+                    units: 164
+                    initialValue: 0
+                  - iid: 1796
+                    type: 905969699
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+          - iid: 2048
+            type: 23068673
+            version: "1.0"
+            services:
+              - iid: 2049
+                type: 285212681
+                characteristics:
+                  - iid: 2050
+                    type: 805306397
+                    format: 9
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -50.0
+                    maximumValue: 70.0
+                    stepValue: 0.5
+                    units: 1082
+                    initialValue: 15.0
+                  - iid: 2051
+                    type: 1358954501
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 1
+                    stepValue: 1
+                    initialValue: 0
+          - iid: 2304
+            type: 16777217
+            version: "1.0"
+            services:
+              - iid: 2305
+                type: 285212673
+                characteristics:
+                  - iid: 2306
+                    type: 822083586
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 2307
+                    type: 822083587
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 2308
+                    type: 822083618
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 2309
+                    type: 822083625
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+              - iid: 2310
+                type: 285212674
+                characteristics:
+                  - iid: 2311
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 2312
+                    type: 822083607
+                    format: 9
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 16.0
+                    maximumValue: 28.0
+                    stepValue: 0.5
+                    units: 1082
+                    initialValue: 21.0
+                  - iid: 2313
+                    type: 822083609
+                    format: 9
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -40.0
+                    maximumValue: 85.0
+                    stepValue: 0.5
+                    units: 1082
+                    initialValue: 21.0
+                  - iid: 2314
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "seat_front_left"
+              - iid: 2315
+                type: 285212674
+                characteristics:
+                  - iid: 2316
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 2317
+                    type: 822083607
+                    format: 9
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 16.0
+                    maximumValue: 28.0
+                    stepValue: 0.5
+                    units: 1082
+                    initialValue: 21.0
+                  - iid: 2318
+                    type: 822083609
+                    format: 9
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -40.0
+                    maximumValue: 85.0
+                    stepValue: 0.5
+                    units: 1082
+                    initialValue: 21.0
+                  - iid: 2319
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "seat_front_right"
+              - iid: 2320
+                type: 285212679
+                characteristics:
+                  - iid: 2321
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 2322
+                    type: 822083602
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 7
+                    stepValue: 1
+                    initialValue: 3
+                  - iid: 2323
+                    type: 805306463
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 2324
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "seat_front"
+              - iid: 2325
+                type: 285212689
+                characteristics:
+                  - iid: 2326
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+              - iid: 2327
+                type: 285212680
+                characteristics:
+                  - iid: 2328
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+              - iid: 2329
+                type: 285212690
+                characteristics:
+                  - iid: 2330
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 2331
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "seat_front"
+              - iid: 2336
+                type: 285212677
+                characteristics:
+                  - iid: 2337
+                    type: 805306372
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 1
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 2338
+                    type: 822083604
+                    format: 4
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 7
+                    stepValue: 1
+                    initialValue: 2
+                  - iid: 2339
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "windshield_front"
+              - iid: 2340
+                type: 285212677
+                characteristics:
+                  - iid: 2341
+                    type: 805306372
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 1
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 2342
+                    type: 822083604
+                    format: 4
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 7
+                    stepValue: 1
+                    initialValue: 2
+                  - iid: 2343
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "windshield_rear"
+          - iid: 3840
+            type: 22020097
+            version: "1.0"
+            services:
+              - iid: 3841
+                type: 570425345
+                characteristics:
+                  - iid: 3842
+                    type: 822083617
+                    format: 7
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 3843
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 3844
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "seat_front_left"
+              - iid: 3845
+                type: 570425345
+                characteristics:
+                  - iid: 3846
+                    type: 822083617
+                    format: 7
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 3847
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 3848
+                    type: 905969765
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "seat_front_right"
+          - iid: 2560
+            type: 33554433
+            version: "1.0"
+            services:
+              - iid: 2561
+                type: 318767106
+                characteristics:
+                  - iid: 2562
+                    type: 855638022
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 100
+                    stepValue: 1
+                    disabled: false
+                    initialValue: 50
+                  - iid: 2563
+                    type: 855638021
+                    format: 1
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 7
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 2564
+                    type: 805306369
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "OCBM"
+                  - iid: 2565
+                    type: 855638025
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+          - iid: 2816
+            type: 251658241
+            version: "1.0"
+            services:
+              - iid: 2817
+                type: 335544321
+                characteristics:
+                  - iid: 2818
+                    type: 838860835
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 2819
+                    type: 838860803
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 2820
+                    type: 838860804
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 2821
+                    type: 838860805
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 2822
+                    type: 838860852
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                    initialValue: 0
+                controls:
+                  - iid: 2824
+                    type: 251658290
+                    sender: 0
+                    hasResponse: true
+                    priority: 1
+                  - iid: 2825
+                    type: 251658291
+                    sender: 0
+                    hasResponse: true
+                    priority: 1
+                  - iid: 2826
+                    type: 251658293
+                    sender: 0
+                    hasResponse: true
+                    priority: 1
+                  - iid: 2827
+                    type: 251658294
+                    sender: 0
+                    hasResponse: true
+                    priority: 1
+                  - iid: 2828
+                    type: 251658315
+                    sender: 0
+                    hasResponse: true
+                    priority: 1
+                    requestParameters:
+                      - name: "identifier"
+                        format: 10
+                      - name: "sourceIdentifier"
+                        format: 10
+                  - iid: 2829
+                    type: 251658316
+                    sender: 0
+                    hasResponse: true
+                    priority: 1
+                    requestParameters:
+                      - name: "frequency"
+                        format: 3
+                      - name: "sourceIdentifier"
+                        format: 10
+                  - iid: 2830
+                    type: 251658317
+                    sender: 0
+                    hasResponse: true
+                    priority: 1
+                    requestParameters:
+                      - name: "identifier"
+                        format: 10
+          - iid: 4096
+            type: 50331649
+            version: "1.0"
+            services:
+              - iid: 4097
+                type: 335544326
+                characteristics:
+                  - iid: 4098
+                    type: 805306393
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "FM"
+                  - iid: 4099
+                    type: 838860837
+                    format: 1
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 8
+                    stepValue: 1
+                    initialValue: 2
+                  - iid: 4100
+                    type: 838860817
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 4101
+                    type: 805306369
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "FM"
+                  - iid: 4102
+                    type: 838860838
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    supportsInvalid: true
+                    initialValue: ""
+                  - iid: 4103
+                    type: 838860807
+                    format: 3
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 87500
+                    maximumValue: 108000
+                    stepValue: 100
+                    supportsInvalid: true
+                    initialValue: 87500
+                  - iid: 4104
+                    type: 838860818
+                    format: 13
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+              - iid: 4112
+                type: 335544326
+                characteristics:
+                  - iid: 4113
+                    type: 805306393
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "DAB"
+                  - iid: 4114
+                    type: 838860837
+                    format: 1
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 8
+                    stepValue: 1
+                    initialValue: 6
+                  - iid: 4115
+                    type: 838860817
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 4116
+                    type: 805306369
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "DAB+"
+                  - iid: 4117
+                    type: 838860838
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    supportsInvalid: true
+                    initialValue: ""
+                  - iid: 4119
+                    type: 838860818
+                    format: 13
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+          - iid: 3072
+            type: 18874369
+            version: "1.0"
+            services:
+              - iid: 3073
+                type: 385875972
+                characteristics:
+                  - iid: 3074
+                    type: 805306375
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 3075
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 3076
+                    type: 905969763
+                    format: 0
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 3077
+                    type: 922746887
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "Cluster"
+                  - iid: 3078
+                    type: 922746891
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "zone1"
+              - iid: 3079
+                type: 385875972
+                characteristics:
+                  - iid: 3080
+                    type: 805306375
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 3081
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 3082
+                    type: 905969763
+                    format: 0
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 3083
+                    type: 922746887
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "Cluster"
+                  - iid: 3084
+                    type: 922746891
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "zone2"
+              - iid: 3085
+                type: 385875980
+                characteristics:
+                  - iid: 3086
+                    type: 905969769
+                    format: 10
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 3087
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 3088
+                    type: 922746887
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "Cluster"
+                  - iid: 3089
+                    type: 922746891
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "zone1"
+              - iid: 3091
+                type: 385875980
+                characteristics:
+                  - iid: 3092
+                    type: 905969769
+                    format: 10
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 3093
+                    type: 805306370
+                    format: 0
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+                    initialValue: false
+                  - iid: 3094
+                    type: 922746887
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "Cluster"
+                  - iid: 3095
+                    type: 922746891
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "zone2"
+          - iid: 3328
+            type: 100663297
+            version: "1.0"
+            services:
+              - iid: 3329
+                type: 385875979
+                characteristics:
+                  - iid: 3330
+                    type: 922746899
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 3331
+                    type: 905969763
+                    format: 0
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 3332
+                    type: 922746887
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "Cluster"
+                  - iid: 3333
+                    type: 922746891
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "zone1"
+              - iid: 3335
+                type: 385875979
+                characteristics:
+                  - iid: 3336
+                    type: 922746899
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: ""
+                  - iid: 3337
+                    type: 905969763
+                    format: 0
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+                  - iid: 3338
+                    type: 922746887
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "Cluster"
+                  - iid: 3339
+                    type: 922746891
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "zone2"
+              - iid: 3360
+                type: 385875973
+                characteristics:
+                  - iid: 3361
+                    type: 805306369
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                  - iid: 3362
+                    type: 805306373
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                  - iid: 3363
+                    type: 805306393
+                    format: 10
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                  - iid: 3364
+                    type: 922746888
+                    format: 12
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                  - iid: 3365
+                    type: 922746887
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "Cluster"
+                  - iid: 3366
+                    type: 922746891
+                    format: 10
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                    initialValue: "zone1"
+                  - iid: 3367
+                    type: 922746892
+                    format: 12
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    maximumLength: 65535
+                  - iid: 3368
+                    type: 922746893
+                    format: 1
+                    mutable: true
+                    writable: true
+                    oemWritable: true
+                    priority: 1
+          - iid: 4352
+            type: 150994949
+            version: "1.0"
+            services:
+              - iid: 4353
+                type: 436207631
+                characteristics:
+                  - iid: 4354
+                    type: 805306404
+                    format: 3
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 5000
+                    stepValue: 1
+                    units: 981
+                    initialValue: 0
+                  - iid: 4355
+                    type: 805306446
+                    format: 3
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 5000
+                    stepValue: 1
+                    units: 981
+                    initialValue: 5000
+                  - iid: 4356
+                    type: 805306447
+                    format: 3
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 5000
+                    stepValue: 1
+                    units: 981
+                    initialValue: 4500
+                  - iid: 4357
+                    type: 805306464
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                    initialValue: 0
+              - iid: 4358
+                type: 436207632
+                characteristics:
+                  - iid: 4359
+                    type: 805306397
+                    format: 9
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -40.0
+                    maximumValue: 200.0
+                    stepValue: 1.0
+                    units: 1082
+                    initialValue: 90.0
+                  - iid: 4360
+                    type: 805306452
+                    format: 9
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -40.0
+                    maximumValue: 200.0
+                    stepValue: 1.0
+                    units: 1082
+                    initialValue: 40.0
+                  - iid: 4361
+                    type: 805306453
+                    format: 9
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -40.0
+                    maximumValue: 200.0
+                    stepValue: 1.0
+                    units: 1082
+                    initialValue: 130.0
+                  - iid: 4362
+                    type: 805306454
+                    format: 9
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -40.0
+                    maximumValue: 200.0
+                    stepValue: 1.0
+                    units: 1082
+                    initialValue: 60.0
+                  - iid: 4363
+                    type: 805306455
+                    format: 9
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: -40.0
+                    maximumValue: 200.0
+                    stepValue: 1.0
+                    units: 1082
+                    initialValue: 115.0
+                  - iid: 4364
+                    type: 805306398
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                    initialValue: 0
+          - iid: 4864
+            type: 150994950
+            version: "1.0"
+            services:
+              - iid: 4865
+                type: 436207621
+                characteristics:
+                  - iid: 4866
+                    type: 1090519042
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 100
+                    stepValue: 1
+                    units: 1205
+                    initialValue: 62
+                  - iid: 4867
+                    type: 1090519066
+                    format: 1
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 100
+                    stepValue: 1
+                    units: 1205
+                    initialValue: 10
+                  - iid: 4868
+                    type: 1090519063
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 2
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 4869
+                    type: 1174405127
+                    format: 1
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 1
+                    stepValue: 1
+                    initialValue: 0
+              - iid: 4870
+                type: 436207637
+                characteristics:
+                  - iid: 4871
+                    type: 805306442
+                    format: 4
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4294967295
+                    stepValue: 1
+                    units: 151
+                    initialValue: 0
+                  - iid: 4872
+                    type: 805306443
+                    format: 4
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4294967295
+                    stepValue: 1
+                    units: 164
+                    initialValue: 0
+                  - iid: 4873
+                    type: 905969699
+                    format: 0
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+          - iid: 5120
+            type: 17825793
+            version: "1.0"
+            services:
+              - iid: 5121
+                type: 286261249
+                characteristics:
+                  - iid: 5122
+                    type: 1191182337
+                    format: 1
+                    mutable: true
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 4
+                    stepValue: 1
+                    initialValue: 2
+              - iid: 5123
+                type: 286261252
+                characteristics:
+                  - iid: 5124
+                    type: 1090519047
+                    format: 1
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    minimumValue: 0
+                    maximumValue: 1
+                    stepValue: 1
+                    initialValue: 0
+                  - iid: 5125
+                    type: 1090519048
+                    format: 0
+                    mutable: false
+                    writable: false
+                    oemWritable: true
+                    priority: 1
+                    initialValue: true
+  uiSyncInfo: {}
+  fileTransferInfo: {}
+  displayPanels:
+    - uid: "Center"
+      widthPixels: 1920
+      heightPixels: 720
+      widthPhysical: 300
+      heightPhysical: 120
+      properties: []
+      initialVideoStreams:
+        - uuid: "Center"
+          originXPixels: 0
+          originYPixels: 0
+          zIndex: 0
+    - uid: "Cluster"
+      widthPixels: 800
+      heightPixels: 480
+      widthPhysical: 0
+      heightPhysical: 0
+      properties:
+        - "showsInstruments"
+      initialVideoStreams:
+        - uuid: "Cluster"
+          originXPixels: 0
+          originYPixels: 0
+          zIndex: 0
+      displayPlugins:
+        - uid: "Cluster"
+          videoStreams:
+            - "Cluster"
+  showsInstrumentsIdentifier: "Cluster"
+display_uuids:
+  main: "Center"
+  alt: "Cluster"
+theme_asset:
+  identifier: "44C9FA31EC"
+  version: 985
+  sdk_version: "19.0"
+cluster_knob: true
+carplay_start_session:
+  wired: true
+  wireless: true
+  mutual_auth: true
+  theme_assets: true

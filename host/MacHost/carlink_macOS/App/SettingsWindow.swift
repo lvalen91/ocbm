@@ -109,6 +109,26 @@ final class VehicleConfigModel: ObservableObject {
     // gets a Wi-Fi leg). Until 2026-09-04 this key had no UI at all (DESIGN.md §7 defect 8).
     @Published var wifiAccessPoint: Bool { didSet { markDirty() } }
     @Published var mfiTestSignerEnabled: Bool { didSet { markDirty() } }
+    /// VehicleDataProtocol, experimental, default OFF. On: the pushed document carries
+    /// `data_streams` (the two VDP client types the box relays unparsed), `info_extensions`
+    /// (`vehicleStateProtocolInfo`, Navigation accessory only, authored here) and `setup_features`
+    /// (`vehicleStateProtocol` answered when the phone proposes it); this app answers the phone's
+    /// VDP requests (`VDPService`).
+    @Published var ultraProbeVehicleState: Bool { didSet { markDirty() } }
+    /// The blocks the host-implemented protocols add to the pushed document ("" = none). Its own
+    /// property because `tools/regen_app_yaml_fixture.py` stubs it (as it does `iapConfigYAML`).
+    var hostProtocolYAML: String {
+        let d = UltraProbe.displays(options: ultraProbe, mainWidth: mainWidth, mainHeight: mainHeight,
+                                    mainMm: (mainPhysicalWidthMm, mainPhysicalHeightMm),
+                                    altEnabled: altVideoEnabled, altWidth: altWidth, altHeight: altHeight,
+                                    altMm: (altPhysicalWidthMm, altPhysicalHeightMm))
+        return UltraProbe.pushedYAML(vdp: ultraProbeVehicleState, options: ultraProbe, main: d.main, alt: d.alt,
+                                     engineTypes: Self.engineTypeNames.filter { engineTypes.contains($0) })
+    }
+    /// The Ultra probe settings beyond "vehicle data" (catalog accessories, `displayPanels`,
+    /// `uiSync`, theme asset and display ids), all off / empty by default. Saved as one JSON value
+    /// (`ultraProbe`). Everything they push is authored in `UltraProbe.pushedYAML`.
+    @Published var ultraProbe: UltraProbeOptions { didSet { markDirty() } }
 
     // Main video
     @Published var mainWidth: Int { didSet { markDirty() } }
@@ -145,6 +165,8 @@ final class VehicleConfigModel: ObservableObject {
     /// signal for a clamp (2026-09-07), the same shape as `AACapability.negotiationNotes`. A clamp
     /// that left no trace is how a landscape-only panel envelope survived a whole wired sweep.
     @Published private(set) var clampNotes: [String] = []
+    /// Why the last `save()` committed nothing (`OCBM.subscribeYAMLRefusal`); nil after a commit.
+    private(set) var lastSaveRefusal: String?
     /// Opus refusals from the last import/load (`AudioFormat.refusingOpus`), prepended to
     /// `clampNotes` by the next committing `clampInPlace()` and then cleared.
     var pendingAudioNotes: [String] = []
@@ -223,12 +245,10 @@ final class VehicleConfigModel: ObservableObject {
     /// Charging connectors, as `type:powerWatts` pairs (power optional). Only meaningful for
     /// electric/hybrid vehicles; ignored by iOS otherwise.
     @Published var chargingConnectors: [ConnectorRow] { didSet { markDirty() } }
-    /// Whether to declare a `VehicleStatusComponent` (Identify param 21) at all.
-    ///
-    /// ⚠️ LEAVE THIS OFF until docs/carplay/04_CAPABILITIES_AND_CONFIG.md workstream C-4 lands. The box declares none of
-    /// 0xA100/0xA101/0xA102 in its params 6/7 today, so declaring the component advertises a
-    /// capability whose messages are never declared — the same shape as
-    /// `OptionalMsgNotValidWithoutRequiredMsgs`, and a live `0x1D03` risk.
+    /// "Declare vehicle status" (plan L11): Identify param 21 `VehicleStatusComponent`
+    /// (`iapConfig.vehicleStatus`) together with `metadata.add: [vehicle_status]` (0xA100/0xA101/
+    /// 0xA102 in params 6/7), and the host VehicleStatusUpdate feed (`AccessoryFeedsService`).
+    /// Default off. Not verified on hardware; a `0x1D03` ends that link's iAP2.
     @Published var vehicleStatusEnabled: Bool { didSet { markDirty() } }
     /// Which status capabilities to declare (Apple's own field names, lowerCamelCased).
     @Published var vehicleStatusCaps: Set<String> { didSet { markDirty() } }
@@ -238,6 +258,21 @@ final class VehicleConfigModel: ObservableObject {
     @Published var provideGPS: Bool { didSet { markDirty() } }
     /// NMEA sentences to declare, a subset of `YamlEmit.locationSentenceNames`.
     @Published var gpsSentences: Set<String> { didSet { markDirty() } }
+    /// "Seek from this app" (plan L08): `metadata.add: [now_playing_set]` declares 0x5003
+    /// SetNowPlayingInformation and selects 0x5001 PlaybackSetElapsedTimeAvailable. Default off.
+    @Published var seekFromApp: Bool = false { didSet { markDirty() } }
+    /// "Offer USB power to the iPhone" (plan L09, decision D5: app-pushed value): `metadata.add:
+    /// [power_source]` declares 0xAE03 PowerSourceUpdate on the wired Identify; the app sends
+    /// `powerCurrentMa` / `powerShouldCharge` after each wired Identify accept. Default off.
+    @Published var powerSourceEnabled: Bool = false { didSet { markDirty() } }
+    /// One of `IAP2Encode.availableCurrentValuesMa`.
+    @Published var powerCurrentMa: Int = 0 { didSet { markDirty() } }
+    @Published var powerShouldCharge: Bool = false { didSet { markDirty() } }
+    /// Identify param 30 limit subs (plan F-14, `iapConfig.routeGuidanceDisplay`). Default off =
+    /// param 30 carries only subs 0/1.
+    @Published var routeGuidanceLimitsEnabled: Bool = false { didSet { markDirty() } }
+    /// Keyed by param-30 sub id 2-8 (`YamlEmit.routeGuidanceLimitKeys`); absent = not emitted.
+    @Published var routeGuidanceLimits: [Int: Int] = [:] { didSet { markDirty() } }
     /// `steeringWheelSupport` — the one hidConfig field the app did not previously emit. Drives the
     /// DirectionButtons display-feature bit (0x20).
     @Published var steeringWheelSupport: Bool { didSet { markDirty() } }
@@ -263,15 +298,10 @@ final class VehicleConfigModel: ObservableObject {
         "outsideTemperature", "insideTemperature", "wiperStatus", "barometricPressure",
         "alerts", "passengerSeatStatus", "electricChargeInfo", "maxRangeInfo",
     ]
-    /// THE C-4 GATE. `false` until the adapter declares 0xA100/0xA101/0xA102 in its identification.
-    ///
-    /// This is deliberately a compile-time constant gating the EMITTER, not just the UI control.
-    /// A warning shown while authoring fires at the wrong moment: the setting persists, reloads and
-    /// re-pushes on every connection, so an owner who ticked the box today would have it take effect
-    /// automatically on their first session after the adapter support lands — no second prompt, no
-    /// re-consent, and a rejected identification cannot be retried until the phone is replugged.
-    /// Flip this in the SAME commit that adds those message ids to the declaration table.
-    static let vehicleStatusUnlocked = false
+    /// THE C-4 GATE. The adapter's declaration table carries 0xA100/0xA101/0xA102 as the opt-in
+    /// row `vehicle_status` (`iap2-core` `features.rs`), and the emitter sends that row together
+    /// with `iapConfig.vehicleStatus`, so the gate is open. The setting itself defaults off.
+    static let vehicleStatusUnlocked = true
 
     /// The per-engine range-warning flags, kept here so the UI and the emitter agree on which set is
     /// exclusive with the unified one.
@@ -396,6 +426,24 @@ final class VehicleConfigModel: ObservableObject {
     @Published var aaMarginAnchor: String { didSet { markDirty() } }
     /// `androidAuto.provideLocation`: declare and feed the AA LOCATION / SPEED sensors. Default off.
     @Published var aaProvideLocation: Bool { didSet { markDirty() } }
+    /// `androidAuto.shareEVData`: declare and feed the AA FUEL / VEHICLE_ENERGY_MODEL sensors. Default off.
+    @Published var aaShareEVData: Bool { didSet { markDirty() } }
+    // Android Auto content insets (`androidAuto.contentInsetsSource` off | panel | custom, the custom
+    // values in visible video pixels) and stable content insets (UiConfig field 3, unverified).
+    // UiConfig.margins is not an option: it always accompanies a UiConfig on a margin tier. Stored as typed; legality is `aaInsetsPlan` (`AAInsetsRule`), which
+    // gates emission the way `viewArea2Verdict` gates the second view area.
+    @Published var aaContentInsetsSource: String { didSet { markDirty() } }
+    @Published var aaInsetTop: Int { didSet { markDirty() } }
+    @Published var aaInsetLeft: Int { didSet { markDirty() } }
+    @Published var aaInsetBottom: Int { didSet { markDirty() } }
+    @Published var aaInsetRight: Int { didSet { markDirty() } }
+    @Published var aaStableInsetsEnabled: Bool { didSet { markDirty() } }
+    /// `androidAuto.clusterDisplay` (plan A04): declare the AA cluster video sink. Default off.
+    @Published var aaClusterDisplay: Bool { didSet { markDirty() } }
+    @Published var aaStableInsetTop: Int { didSet { markDirty() } }
+    @Published var aaStableInsetLeft: Int { didSet { markDirty() } }
+    @Published var aaStableInsetBottom: Int { didSet { markDirty() } }
+    @Published var aaStableInsetRight: Int { didSet { markDirty() } }
 
     @Published var enablesUIAppearance: Bool { didSet { markDirty() } }
     @Published var enablesMapAppearance: Bool { didSet { markDirty() } }
@@ -469,6 +517,79 @@ final class VehicleConfigModel: ObservableObject {
         dirty = true
     }
 
+    // MARK: Theme display geometry (`UltraProbeOptions.themeGeometry`, App/UltraPresentation.swift)
+
+    /// The display fields theme geometry writes.
+    var displayGeometry: DisplayGeometry {
+        get {
+            DisplayGeometry(mainWidth: mainWidth, mainHeight: mainHeight,
+                            mainPhysicalWidthMm: mainPhysicalWidthMm, mainPhysicalHeightMm: mainPhysicalHeightMm, dpi: dpi,
+                            mainSafe: [mainSafeLeft, mainSafeTop, mainSafeRight, mainSafeBottom],
+                            altEnabled: altVideoEnabled, altWidth: altWidth, altHeight: altHeight,
+                            altPhysicalWidthMm: altPhysicalWidthMm, altPhysicalHeightMm: altPhysicalHeightMm,
+                            altSafe: [altSafeLeft, altSafeTop, altSafeRight, altSafeBottom])
+        }
+        set {
+            func set<T: Equatable>(_ v: T, _ kp: ReferenceWritableKeyPath<VehicleConfigModel, T>) { if self[keyPath: kp] != v { self[keyPath: kp] = v } }
+            set(newValue.mainWidth, \.mainWidth); set(newValue.mainHeight, \.mainHeight)
+            set(newValue.mainPhysicalWidthMm, \.mainPhysicalWidthMm); set(newValue.mainPhysicalHeightMm, \.mainPhysicalHeightMm)
+            set(newValue.dpi, \.dpi)
+            if newValue.mainSafe.count == 4 {
+                set(newValue.mainSafe[0], \.mainSafeLeft); set(newValue.mainSafe[1], \.mainSafeTop)
+                set(newValue.mainSafe[2], \.mainSafeRight); set(newValue.mainSafe[3], \.mainSafeBottom)
+            }
+            set(newValue.altEnabled, \.altVideoEnabled); set(newValue.altWidth, \.altWidth); set(newValue.altHeight, \.altHeight)
+            set(newValue.altPhysicalWidthMm, \.altPhysicalWidthMm); set(newValue.altPhysicalHeightMm, \.altPhysicalHeightMm)
+            if newValue.altSafe.count == 4 {
+                set(newValue.altSafe[0], \.altSafeLeft); set(newValue.altSafe[1], \.altSafeTop)
+                set(newValue.altSafe[2], \.altSafeRight); set(newValue.altSafe[3], \.altSafeBottom)
+            }
+        }
+    }
+
+    /// The user's own display values while theme geometry is in force (nil = not in force).
+    /// Persisted (`vc.themeGeometryBackup`) so a restart keeps the original to restore.
+    @Published private(set) var themeGeometryBackup: DisplayGeometry?
+    /// The target last applied (nil = none) and why theme geometry is not in force (nil = in
+    /// force); set by `reconcileThemeGeometry`.
+    @Published private(set) var themeGeometryTarget: ThemeGeometry.Target?
+    @Published private(set) var themeGeometryBlocker: String? = "setting off"
+
+    /// `themeGeometryTarget` / `themeGeometryBlocker` for the stored options, without applying.
+    func refreshThemeGeometryStatus() {
+        let o = ultraProbe
+        let summary: ThemeSummary? = (o.themeGeometry && o.themeAsset != nil)
+            ? ThemeID.parse(o.themeAssetText).flatMap { ThemeStore.current($0) } : nil
+        themeGeometryTarget = ThemeGeometry.target(options: o, summary: summary)
+        themeGeometryBlocker = ThemeGeometry.blocker(options: o, summary: summary)
+    }
+
+    /// Theme geometry step (runs at every Save, before the document is rendered): resolve the
+    /// theme summary (`ThemeStore.current`), then apply / keep / restore (`ThemeGeometry.reconcile`).
+    func reconcileThemeGeometry() {
+        let o = ultraProbe
+        let summary: ThemeSummary? = (o.themeGeometry && o.themeAsset != nil)
+            ? ThemeID.parse(o.themeAssetText).flatMap { ThemeStore.current($0) } : nil
+        let target = ThemeGeometry.target(options: o, summary: summary)
+        themeGeometryBlocker = ThemeGeometry.blocker(options: o, summary: summary)
+        themeGeometryTarget = target
+        let before = displayGeometry
+        let r = ThemeGeometry.reconcile(current: before, backup: themeGeometryBackup, target: target)
+        if r.geometry != before { displayGeometry = r.geometry }
+        if r.backup != themeGeometryBackup {
+            themeGeometryBackup = r.backup
+            if let b = r.backup, let data = try? JSONEncoder().encode(b) {
+                d.set(data, forKey: Self.prefix + "themeGeometryBackup")
+            } else {
+                d.removeObject(forKey: Self.prefix + "themeGeometryBackup")
+            }
+        }
+        if target != nil || r.geometry != before {
+            NSLog("[ultra] theme geometry: \(target.map { "main \($0.main.text), cluster \($0.cluster?.text ?? "unchanged")" } ?? "restored the user's values") "
+                  + "→ main \(r.geometry.mainText), cluster \(r.geometry.altText)")
+        }
+    }
+
     /// ONE-SHOT MIGRATION (Settings reorganisation, DESIGN.md §5, 2026-09-04): `driverPosition` and
     /// `theme` replace the `rightHandDrive` / `nightMode` booleans as the authoritative neutral
     /// values. Seed them from the legacy pair EXACTLY ONCE, so an owner who had right-hand drive or
@@ -511,6 +632,10 @@ final class VehicleConfigModel: ObservableObject {
         androidAutoEnabled = b("androidAutoEnabled", true)
         wifiAccessPoint = b("wifiAccessPoint", true)
         mfiTestSignerEnabled = b("mfiTestSignerEnabled", false)
+        ultraProbeVehicleState = b("ultraProbeVehicleState", false)
+        themeGeometryBackup = ud.data(forKey: Self.prefix + "themeGeometryBackup").flatMap { try? JSONDecoder().decode(DisplayGeometry.self, from: $0) }
+        ultraProbe = (ud.data(forKey: Self.prefix + "ultraProbe")).flatMap { try? JSONDecoder().decode(UltraProbeOptions.self, from: $0) }
+            ?? UltraProbeOptions()
         mainWidth = i("mainWidth", 1920); mainHeight = i("mainHeight", 1080); maxFPS = i("maxFPS", 60)
         mainSafeLeft = i("mainSafeLeft", 0); mainSafeTop = i("mainSafeTop", 0)
         mainSafeRight = i("mainSafeRight", 0); mainSafeBottom = i("mainSafeBottom", 0)
@@ -554,11 +679,23 @@ final class VehicleConfigModel: ObservableObject {
         provideGPS = ud.bool(forKey: Self.prefix + "provideGPS")
         gpsSentences = Set((ud.stringArray(forKey: Self.prefix + "gpsSentences") ?? YamlEmit.locationSentenceNames)
             .filter { YamlEmit.locationSentenceNames.contains($0) })
+        seekFromApp = ud.bool(forKey: Self.prefix + "seekFromApp")
+        powerSourceEnabled = ud.bool(forKey: Self.prefix + "powerSourceEnabled")
+        let ma = ud.integer(forKey: Self.prefix + "powerCurrentMa")
+        powerCurrentMa = IAP2Encode.availableCurrentValuesMa.contains(where: { Int($0) == ma }) ? ma : 0
+        powerShouldCharge = ud.bool(forKey: Self.prefix + "powerShouldCharge")
+        routeGuidanceLimitsEnabled = ud.bool(forKey: Self.prefix + "routeGuidanceLimitsEnabled")
+        var rgl: [Int: Int] = [:]
+        for (k, v) in ud.dictionary(forKey: Self.prefix + "routeGuidanceLimits") ?? [:] {
+            if let sub = Int(k), YamlEmit.routeGuidanceLimitKeys.contains(where: { $0.sub == sub }),
+               let n = (v as? NSNumber)?.intValue, (0...0xFFFF).contains(n) { rgl[sub] = n }
+        }
+        routeGuidanceLimits = rgl
         if let raw = ud.data(forKey: Self.prefix + "audioFormats"),
            let rows = try? JSONDecoder().decode([AudioFormatRow].self, from: raw) {
             // Opus is not supported (PCM/AAC only): a persisted Opus input becomes none, an Opus
             // output drops the row (`AudioFormat.refusingOpus`).
-            let opus = CarPlayExtensions.AudioFormat.refusingOpus(rows.map {
+            let opus = CarPlayExtensions.AudioFormat.refusingUnserved(rows.map {
                 CarPlayExtensions.AudioFormat(streamType: $0.streamType, audioType: $0.audioType,
                                               input: $0.input, output: $0.output)
             })
@@ -615,6 +752,14 @@ final class VehicleConfigModel: ObservableObject {
         aaPreferHEVC = b("aaPreferHEVC", false)
         aaMarginAnchor = AAMarginAnchor(rawValue: ud.string(forKey: Self.prefix + "aaMarginAnchor") ?? "")?.rawValue ?? "auto"
         aaProvideLocation = b("aaProvideLocation", false)
+        aaShareEVData = b("aaShareEVData", false)
+        aaContentInsetsSource = AAContentInsetsSource(rawValue: ud.string(forKey: Self.prefix + "aaContentInsetsSource") ?? "")?.rawValue ?? "off"
+        aaInsetTop = i("aaInsetTop", 0); aaInsetLeft = i("aaInsetLeft", 0)
+        aaInsetBottom = i("aaInsetBottom", 0); aaInsetRight = i("aaInsetRight", 0)
+        aaStableInsetsEnabled = b("aaStableInsetsEnabled", false)
+        aaClusterDisplay = b("aaClusterDisplay", false)
+        aaStableInsetTop = i("aaStableInsetTop", 0); aaStableInsetLeft = i("aaStableInsetLeft", 0)
+        aaStableInsetBottom = i("aaStableInsetBottom", 0); aaStableInsetRight = i("aaStableInsetRight", 0)
         // Apple sets both true in all 10 vehicle-config templates.
         enablesUIAppearance = b("enablesUIAppearance", true)
         enablesMapAppearance = b("enablesMapAppearance", true)
@@ -656,6 +801,7 @@ final class VehicleConfigModel: ObservableObject {
         committedYAML = yaml   // the persisted state IS the committed/pushed state at launch
         committedConfig = config   // snapshot the structured config alongside the YAML (audit A4)
         syncLocationFeedSetting()
+        refreshThemeGeometryStatus()
     }
 
     /// Commit the current form: clamp, persist to UserDefaults, snapshot the pushed YAML, clear dirty.
@@ -666,9 +812,13 @@ final class VehicleConfigModel: ObservableObject {
     /// refuses any payload > `OCBM.maxPayload` (65536 B), and without this guard an oversize document
     /// (an unbounded `name`/`accessoryName`/`oemIconLabel`/`metadataSkip`/`audioFormats`) wedges every
     /// SUBSCRIBE silently — the app sits at "waiting" with only a log line, forever.
+    ///
+    /// `interactive`: Settings Save (true) shows the refusal in a modal alert; the control socket
+    /// (false) must not block on a modal, so it reads the refusal from `lastSaveRefusal` instead.
     @discardableResult
-    func save() -> Bool {
+    func save(interactive: Bool = true) -> Bool {
         guard !loading else { return true }
+        lastSaveRefusal = nil
         // COMMIT ANY FIELD STILL BEING EDITED, before anything reads the model.
         //
         // `TextField(value:format:)` on macOS writes its binding only on Return or when focus moves
@@ -685,12 +835,15 @@ final class VehicleConfigModel: ObservableObject {
         NSApp.keyWindow?.makeFirstResponder(nil)
         saving = true
         defer { saving = false }
+        reconcileThemeGeometry()
         clampInPlace()
         let candidateYAML = yaml
         let candidateSize = Data(candidateYAML.utf8).count
         // `maxSubscribeYAML` already reserves the opcode and the `mic_host_eld` line SUBSCRIBE
         // appends; the box takes the config from one frame only.
-        guard candidateSize <= OCBM.maxSubscribeYAML else {
+        if let refusal = OCBM.subscribeYAMLRefusal(size: candidateSize) {
+            lastSaveRefusal = refusal
+            guard interactive else { return false }
             let alert = NSAlert()
             alert.messageText = "Configuration Too Large"
             alert.informativeText = "The generated configuration is \(candidateSize) bytes; the "
@@ -718,6 +871,12 @@ final class VehicleConfigModel: ObservableObject {
         d.set(androidAutoEnabled, forKey: s + "androidAutoEnabled")
         d.set(wifiAccessPoint, forKey: s + "wifiAccessPoint")
         d.set(mfiTestSignerEnabled, forKey: s + "mfiTestSignerEnabled")
+        d.set(ultraProbeVehicleState, forKey: s + "ultraProbeVehicleState")
+        if ultraProbe == UltraProbeOptions() {
+            d.removeObject(forKey: s + "ultraProbe")
+        } else if let data = try? JSONEncoder().encode(ultraProbe) {
+            d.set(data, forKey: s + "ultraProbe")
+        }
         d.set(mainWidth, forKey: s + "mainWidth"); d.set(mainHeight, forKey: s + "mainHeight"); d.set(maxFPS, forKey: s + "maxFPS")
         d.set(mainSafeLeft, forKey: s + "mainSafeLeft"); d.set(mainSafeTop, forKey: s + "mainSafeTop")
         d.set(mainSafeRight, forKey: s + "mainSafeRight"); d.set(mainSafeBottom, forKey: s + "mainSafeBottom")
@@ -756,6 +915,14 @@ final class VehicleConfigModel: ObservableObject {
         d.set(aaPreferHEVC, forKey: s + "aaPreferHEVC")
         d.set(aaMarginAnchor, forKey: s + "aaMarginAnchor")
         d.set(aaProvideLocation, forKey: s + "aaProvideLocation")
+        d.set(aaShareEVData, forKey: s + "aaShareEVData")
+        d.set(aaContentInsetsSource, forKey: s + "aaContentInsetsSource")
+        d.set(aaInsetTop, forKey: s + "aaInsetTop"); d.set(aaInsetLeft, forKey: s + "aaInsetLeft")
+        d.set(aaInsetBottom, forKey: s + "aaInsetBottom"); d.set(aaInsetRight, forKey: s + "aaInsetRight")
+        d.set(aaStableInsetsEnabled, forKey: s + "aaStableInsetsEnabled")
+        d.set(aaClusterDisplay, forKey: s + "aaClusterDisplay")
+        d.set(aaStableInsetTop, forKey: s + "aaStableInsetTop"); d.set(aaStableInsetLeft, forKey: s + "aaStableInsetLeft")
+        d.set(aaStableInsetBottom, forKey: s + "aaStableInsetBottom"); d.set(aaStableInsetRight, forKey: s + "aaStableInsetRight")
         d.set(audioMode, forKey: s + "audioMode")
         d.set(metadataTier, forKey: s + "metadataTier")
         d.set(metadataSkip, forKey: s + "metadataSkip")
@@ -771,6 +938,13 @@ final class VehicleConfigModel: ObservableObject {
         d.set(Array(vehicleStatusCaps), forKey: s + "vehicleStatusCaps")
         d.set(provideGPS, forKey: s + "provideGPS")
         d.set(YamlEmit.locationSentenceNames.filter { gpsSentences.contains($0) }, forKey: s + "gpsSentences")
+        d.set(seekFromApp, forKey: s + "seekFromApp")
+        d.set(powerSourceEnabled, forKey: s + "powerSourceEnabled")
+        d.set(powerCurrentMa, forKey: s + "powerCurrentMa")
+        d.set(powerShouldCharge, forKey: s + "powerShouldCharge")
+        d.set(routeGuidanceLimitsEnabled, forKey: s + "routeGuidanceLimitsEnabled")
+        d.set(Dictionary(uniqueKeysWithValues: routeGuidanceLimits.map { (String($0.key), $0.value) }),
+              forKey: s + "routeGuidanceLimits")
         if let raw = try? JSONEncoder().encode(audioFormats) { d.set(raw, forKey: s + "audioFormats") }
         for (k, v) in hidFields() { d.set(v, forKey: s + k) }
         for (k, v) in accessoryFields() { d.set(v, forKey: s + k) }
@@ -1016,28 +1190,21 @@ final class VehicleConfigModel: ObservableObject {
         ViewArea2Rule.minimumSize(width: viewArea2W, height: viewArea2H)
     }
 
+    /// What Android Auto service discovery would carry for the CURRENT fields: negotiated codec and
+    /// visible size, the content / stable insets as requested and as sent, each verdict, and the
+    /// `UiConfig`. The Settings view and `get aa` render this; neither re-derives a rule.
+    var aaInsetsPlan: AAInsetsRule.Plan {
+        AACapability(profile: profile, adapter: adapterSettings, autoThemeIsDark: false, warn: { _ in }).insetsPlan
+    }
+
     /// Enabled AND legal — the ONLY condition under which `viewAreas[1]` is emitted and `viewAreas`
     /// is auto-armed in the SETUP author (`config.viewArea2Present`).
     var viewArea2Active: Bool { viewArea2Enabled && viewArea2Verdict == nil }
 
     private func clampInsets(left: inout Int, top: inout Int, right: inout Int, bottom: inout Int,
                              width: Int, height: Int) {
-        func nonNeg(_ v: inout Int) { if v < 0 { v = 0 } }
-        nonNeg(&left); nonNeg(&top); nonNeg(&right); nonNeg(&bottom)
-        // Keep at least 16px of safe box on each axis. Trim the trailing edge first, then — if the
-        // excess is bigger than that edge — trim the leading edge too, so the ≥16px guarantee holds
-        // even when the leading inset alone exceeds the axis (previously only right/bottom were cut,
-        // so a large left/top inset could drive the safe box negative).
-        if left + right > width - 16 {
-            var over = left + right - (width - 16)
-            let cutR = min(right, over); right -= cutR; over -= cutR
-            if over > 0 { left = max(0, left - over) }
-        }
-        if top + bottom > height - 16 {
-            var over = top + bottom - (height - 16)
-            let cutB = min(bottom, over); bottom -= cutB; over -= cutB
-            if over > 0 { top = max(0, top - over) }
-        }
+        (left, top, right, bottom) = PanelInsetRule.clamped(left: left, top: top, right: right, bottom: bottom,
+                                                            width: width, height: height)
     }
 
     /// `videoStreamsConfig.mainVideoStream.hidConfig` boolean keys (Apple's template names).
@@ -1132,6 +1299,8 @@ final class VehicleConfigModel: ObservableObject {
             safeAreaInsetPresent: mainInset || altInset,
             viewArea2Present: viewArea2Active,
             appDrivenSetup: appDrivenSetup,
+            ultraProbeVehicleState: ultraProbeVehicleState,
+            ultraProbe: ultraProbe,
             mainWidth: mainWidth, mainHeight: mainHeight, maxFPS: maxFPS,
             altWidth: altWidth, altHeight: altHeight, altFPS: altFPS
         )
@@ -1271,6 +1440,11 @@ final class VehicleConfigModel: ObservableObject {
         // owner because sub-second reads as abrupt in a car. Default 3000 still emits nothing.
         let animMs = min(max(viewAreaAnimMs, 1000), 10000)
         if animMs != 3000 { y += "view_area_anim_ms: \(animMs)\n" }
+        // Host-implemented protocols (VehicleDataProtocol): `data_streams`, `setup_features`,
+        // `info_extensions` — our top-level extensions. Emitted ONLY when the setting is on, so
+        // the default document (and the drift-guard fixture) is byte-identical; the stub in
+        // tools/regen_app_yaml_fixture.py carries "".
+        y += hostProtocolYAML
         y += audioYAML
         y += metadataYAML
         y += iapConfigYAML
@@ -1358,7 +1532,8 @@ final class VehicleConfigModel: ObservableObject {
         // `vehicleStatusUnlocked`. Persisted intent must not leak onto the wire when C-4 lands.
         let emitStatus = vehicleStatusEnabled && Self.vehicleStatusUnlocked
         let location = YamlEmit.locationSentences(enabled: provideGPS, selected: gpsSentences)
-        guard !engines.isEmpty || !conns.isEmpty || emitStatus || !location.isEmpty else { return s }
+        let rgBlock = YamlEmit.routeGuidanceDisplayBlock(enabled: routeGuidanceLimitsEnabled, limits: routeGuidanceLimits)
+        guard !engines.isEmpty || !conns.isEmpty || emitStatus || !location.isEmpty || !rgBlock.isEmpty else { return s }
 
         s += "iapConfig:\n"
         if !engines.isEmpty || !conns.isEmpty {
@@ -1382,6 +1557,8 @@ final class VehicleConfigModel: ObservableObject {
         }
         // Identify param 22, declared by the box only with `metadata.add: [location]` (metadataYAML).
         s += YamlEmit.locationBlock(location)
+        // Identify param 30 limit subs 2-8 (F-14); absent = subs 0/1 only.
+        s += rgBlock
         return s
     }
 
@@ -1391,6 +1568,22 @@ final class VehicleConfigModel: ObservableObject {
         LocationFeedService.shared.setSetting(
             enabled: provideGPS,
             sentences: YamlEmit.locationSentences(enabled: provideGPS, selected: gpsSentences))
+        AccessoryFeedsService.shared.setSettings(
+            vehicleStatus: vehicleStatusEnabled && Self.vehicleStatusUnlocked,
+            statusCapabilities: effectiveVehicleStatusCaps(),
+            seek: seekFromApp, power: powerSourceEnabled,
+            availableCurrentMa: powerCurrentMa, shouldCharge: powerShouldCharge,
+            connectorPowerW: engineTypes.contains("electric") ? dedupedConnectors().compactMap(\.powerWatts) : [])
+        // The VehicleDataProtocol responder answers with the tree the pushed `/info` extension
+        // advertises: Navigation plus the enabled catalog accessories.
+        VDPService.shared.configure(accessories: ultraProbeVehicleState ? ultraProbe.accessories : [], cluster: ultraProbe.clusterConfig(engineTypes: Self.engineTypeNames.filter { engineTypes.contains($0) }))
+        UISyncService.shared.configure(layout: ultraProbe.uiSyncLayout, palette: ultraProbe.uiSyncPalette,
+                                       appearance: ultraProbe.uiSyncAppearance)
+        let o = ultraProbe
+        UISyncService.shared.theme = {
+            (ThemeID.parse(o.themeAssetText).flatMap { ThemeStore.current($0) }, o.themeClusterDisplayID)
+        }
+        UISyncService.shared.night = { UserDefaults.standard.bool(forKey: "appearance.nightMode") }
     }
 
     /// Connector rows with duplicate TYPES removed, first row winning — mirroring what the box does.
@@ -1451,9 +1644,13 @@ final class VehicleConfigModel: ObservableObject {
         // Opt-in rows. `location` only together with `iapConfig.location.sentences` (iapConfigYAML);
         // off (the default) emits nothing. The tier line above is always present, which the box
         // requires of a push carrying `add`.
-        if !YamlEmit.locationSentences(enabled: provideGPS, selected: gpsSentences).isEmpty {
-            s += YamlEmit.metadataAddLine(["location"])
-        }
+        // `vehicle_status` only together with `iapConfig.vehicleStatus` (the box refuses the row
+        // without param 21 content). Every row off (the default) emits nothing.
+        s += YamlEmit.metadataAddLine(YamlEmit.metadataAddRows(
+            location: !YamlEmit.locationSentences(enabled: provideGPS, selected: gpsSentences).isEmpty,
+            vehicleStatus: vehicleStatusEnabled && Self.vehicleStatusUnlocked,
+            seek: seekFromApp,
+            power: powerSourceEnabled))
         return s
     }
 
@@ -1499,6 +1696,10 @@ final class VehicleConfigModel: ObservableObject {
         androidAutoEnabled = true
         wifiAccessPoint = true
         mfiTestSignerEnabled = false
+        ultraProbeVehicleState = false
+        ultraProbe = UltraProbeOptions()
+        themeGeometryBackup = nil
+        d.removeObject(forKey: Self.prefix + "themeGeometryBackup")
         mainWidth = 1920; mainHeight = 1080; maxFPS = 60
         mainSafeLeft = 0; mainSafeTop = 0; mainSafeRight = 0; mainSafeBottom = 0; mainDrawOutsideSafe = false
         viewArea2Enabled = false; viewArea2X = 0; viewArea2Y = 0; viewArea2W = 0; viewArea2H = 0
@@ -1514,6 +1715,8 @@ final class VehicleConfigModel: ObservableObject {
         accessoryName = ""; engineTypes = []; chargingConnectors = []
         vehicleStatusEnabled = false; vehicleStatusCaps = []; steeringWheelSupport = false
         provideGPS = false; gpsSentences = Set(YamlEmit.locationSentenceNames)
+        seekFromApp = false; powerSourceEnabled = false; powerCurrentMa = 0; powerShouldCharge = false
+        routeGuidanceLimitsEnabled = false; routeGuidanceLimits = [:]
         dPadSupport = true; knobSupport = false; knobSupportsHomeAndBackButton = false
         knobSupportsNudge = false; mediaButtonsSupport = true; telephonyButtonsSupport = false
         touchpadSupport = false; touchpadButtonsSupport = false
@@ -1528,6 +1731,12 @@ final class VehicleConfigModel: ObservableObject {
         metadataNowPlaying = true; metadataNavigation = true; metadataTelephony = true
         aaFitPanelWithMargins = true; aaPreferHEVC = false; aaMarginAnchor = "auto"
         aaProvideLocation = false
+        aaShareEVData = false
+        aaContentInsetsSource = "off"
+        aaInsetTop = 0; aaInsetLeft = 0; aaInsetBottom = 0; aaInsetRight = 0
+        aaStableInsetsEnabled = false
+        aaClusterDisplay = false
+        aaStableInsetTop = 0; aaStableInsetLeft = 0; aaStableInsetBottom = 0; aaStableInsetRight = 0
         enablesUIAppearance = true; enablesMapAppearance = true; enablesCornerMasks = false
         enablesVideoPlayback = true; enablesViewAreas = false; enablesEnhancedSiri = false
         enablesFocusTransfer = false; enablesUIContext = false; enablesUISync = false

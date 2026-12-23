@@ -579,7 +579,8 @@ above is a recorded claim, not a checkable fact. No file in
 ACCEPTED DECLARATION, not data received). Archived and checkable: `0x5201`/`0x5202` RX in
 `2026-07-24_iap2d_wired_metadata_session.log` (wired). The code design (`features.rs:496-499`,
 `Trigger::RidesOn("route_guidance")`) is verified; the "first live confirmation" heading is not. The
-Identify still declares param 30 with subs 0/1 only (`message.rs:821-829`), unchanged.
+Identify still declares param 30 with subs 0/1 only (`message.rs:821-829`), unchanged. App-pushed subs 2-8:
+docs/carplay/04_CAPABILITIES_AND_CONFIG.md §2a.
 
 **Update 2026-10-19 (live session, ledger `R-49-10`, `R-49-9`):** on the tunnel arm at tier `extended`, with Identify param 30 still
 subs 0/1 only (no sub 8), `0x5204` WAS delivered (9 and 16 messages in two bursts; the macOS Lanes card populated). Live-observed,

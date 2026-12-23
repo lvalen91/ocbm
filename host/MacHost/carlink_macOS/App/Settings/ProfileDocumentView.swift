@@ -278,7 +278,7 @@ struct ProfileDocumentView: View {
     /// geometry, exactly from what to what. `model.profile` is read AFTER `apply`, so it is the
     /// clamped truth.
     private func finishLoad(what: String, requested: VehicleProfile) {
-        let opus = CarPlayExtensions.AudioFormat.refusingOpus(requested.carPlay.audioFormats).notes
+        let opus = CarPlayExtensions.AudioFormat.refusingUnserved(requested.carPlay.audioFormats).notes
         if !opus.isEmpty {
             let clamp = Self.clampSummary(requested: requested, applied: model.profile).map { " \($0)" } ?? ""
             outcome = Outcome(kind: .clamped,

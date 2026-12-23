@@ -41,6 +41,156 @@ pub struct Iap2Config {
     /// records `iapConfig.enablementConfig.appDiscovery`, so this is Apple's key, not ours).
     #[serde(rename = "iapConfig", default)]
     pub iap_config: IapConfigSection,
+    /// `theme_asset` — OUR extension (top-level, snake_case): the theme asset the app's settings
+    /// name, for `CarPlayStartSession` (0x4301) params 6 / 7. Kept raw and validated at the point
+    /// of use ([`Self::theme_asset`]). Absent = none. It reaches the wire only in a 0x4301 sent
+    /// under the `carplay_start_session` lever.
+    #[serde(default)]
+    pub theme_asset: Option<serde_yaml::Value>,
+    /// `carplay_start_session` — OUR extension (top-level, snake_case): the
+    /// `CarPlayAvailability` (0x4300) / `CarPlayStartSession` (0x4301) lever. Kept raw and
+    /// validated at the point of use ([`Self::start_session_lever`]). Absent = everything off.
+    #[serde(default)]
+    pub carplay_start_session: Option<serde_yaml::Value>,
+}
+
+/// The pushed `carplay_start_session: {wired, wireless, source_version?, sdk_version?,
+/// security_type?, mutual_auth, theme_assets}` block. Default = all off: no Identify declares the 0x4300 / 0x4301 pair and no
+/// 0x4301 is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StartSessionLever {
+    /// Wired Identify declares the pair; `iap2d` answers 0x4300 with 0x4301 WiredAttributes.
+    pub wired: bool,
+    /// Bluetooth Identify declares the pair; `btd` answers 0x4300 with 0x4301 WirelessAttributes.
+    pub wireless: bool,
+    /// Param 5 override. `None` = the receiver's `/info` `sourceVersion`.
+    pub source_version: Option<String>,
+    /// Param 6 override, used only with a theme asset. `None` = the theme asset's `sdk_version`.
+    pub sdk_version: Option<String>,
+    /// Param 8 `SupportsMutualAuthentication` = true. Off = param 8 absent.
+    pub mutual_auth: bool,
+    /// Identify `TransportSupportsThemeAssets` (sub 5 of param 16 `USBHostTransportComponent` on
+    /// the wired arm, of param 24 `WirelessCarPlayTransportComponent` on the Bluetooth arm), on
+    /// the arms whose lever is on. Off = sub 5 absent.
+    pub theme_assets: bool,
+    /// WirelessAttributes sub 4 `SecurityType` value. `None` = sub 4 absent. Apple's table: 0-2
+    /// Reserved, 3 WPA3 Personal Transition, 4 WPA3 Personal Only; the references differ for a
+    /// WPA2 access point (absent, or 2), so the value is the app's.
+    pub security_type: Option<u8>,
+}
+
+impl StartSessionLever {
+    /// Validate a pushed block. A null block is the default. `Err` = why it is refused.
+    pub fn parse(v: &serde_yaml::Value) -> Result<Self, String> {
+        if v.is_null() {
+            return Ok(Self::default());
+        }
+        let map = v.as_mapping().ok_or_else(|| "not a mapping".to_string())?;
+        let mut out = Self::default();
+        let flag = |k: &str, val: &serde_yaml::Value| val.as_bool().ok_or_else(|| format!("{k} is not a boolean"));
+        let text = |k: &str, val: &serde_yaml::Value| -> Result<Option<String>, String> {
+            if val.is_null() {
+                return Ok(None);
+            }
+            let s = val.as_str().ok_or_else(|| format!("{k} is not a string"))?;
+            if !ThemeAsset::text_ok(s) {
+                return Err(format!("{k} {s:?} is not 1 to {MAX_THEME_ASSET_STR} printable ASCII characters"));
+            }
+            Ok(Some(s.to_string()))
+        };
+        for (k, val) in map {
+            match k.as_str() {
+                Some("wired") => out.wired = flag("wired", val)?,
+                Some("wireless") => out.wireless = flag("wireless", val)?,
+                Some("mutual_auth") => out.mutual_auth = flag("mutual_auth", val)?,
+                Some("theme_assets") => out.theme_assets = flag("theme_assets", val)?,
+                Some("security_type") if val.is_null() => out.security_type = None,
+                Some("security_type") => {
+                    let n = val.as_u64().ok_or_else(|| "security_type is not an integer".to_string())?;
+                    out.security_type =
+                        Some(u8::try_from(n).map_err(|_| format!("security_type {n} does not fit uint8"))?);
+                }
+                Some("source_version") => out.source_version = text("source_version", val)?,
+                Some("sdk_version") => out.sdk_version = text("sdk_version", val)?,
+                Some(other) => return Err(format!("unknown key {other:?}")),
+                None => return Err(format!("non-string key {k:?}")),
+            }
+        }
+        Ok(out)
+    }
+}
+
+/// A pushed theme asset (`theme_asset: {identifier, version, sdk_version?}`).
+///
+/// Field meaning is Apple's (`iap2messages-external` 0x4301 param 7 `AssetInformation` {0
+/// `AssetIdentifier` utf8, 1 `AssetVersion` int32}, param 6 `CarPlaySDKVersion` utf8). Which
+/// values an iPhone accepts for a given accessory is unknown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThemeAsset {
+    pub identifier: String,
+    pub version: i32,
+    pub sdk_version: Option<String>,
+}
+
+/// Longest pushed theme asset identifier / SDK version string.
+pub const MAX_THEME_ASSET_STR: usize = 64;
+
+impl ThemeAsset {
+    fn text_ok(s: &str) -> bool {
+        !s.is_empty() && s.len() <= MAX_THEME_ASSET_STR && s.bytes().all(|b| b.is_ascii_graphic())
+    }
+
+    /// Validate a pushed `theme_asset` block. `Ok(None)` = a null block. `Err` = why it is refused.
+    pub fn parse(v: &serde_yaml::Value) -> Result<Option<Self>, String> {
+        if v.is_null() {
+            return Ok(None);
+        }
+        let map = v.as_mapping().ok_or_else(|| "not a mapping".to_string())?;
+        let (mut identifier, mut version, mut sdk_version) = (None, None, None);
+        for (k, val) in map {
+            match k.as_str() {
+                Some("identifier") => {
+                    let s = val.as_str().ok_or_else(|| "identifier is not a string".to_string())?;
+                    if !Self::text_ok(s) {
+                        return Err(format!("identifier {s:?} is not 1 to {MAX_THEME_ASSET_STR} printable ASCII characters"));
+                    }
+                    identifier = Some(s.to_string());
+                }
+                Some("version") => {
+                    let n = val.as_i64().ok_or_else(|| "version is not an integer".to_string())?;
+                    version = Some(i32::try_from(n).map_err(|_| format!("version {n} does not fit int32"))?);
+                }
+                Some("sdk_version") => {
+                    let s = val.as_str().ok_or_else(|| "sdk_version is not a string".to_string())?;
+                    if !Self::text_ok(s) {
+                        return Err(format!("sdk_version {s:?} is not 1 to {MAX_THEME_ASSET_STR} printable ASCII characters"));
+                    }
+                    sdk_version = Some(s.to_string());
+                }
+                Some(other) => return Err(format!("unknown key {other:?}")),
+                None => return Err(format!("non-string key {k:?}")),
+            }
+        }
+        match (identifier, version) {
+            (Some(identifier), Some(version)) => Ok(Some(Self { identifier, version, sdk_version })),
+            _ => Err("identifier and version are both required".to_string()),
+        }
+    }
+
+    /// The `CarPlayStartSession` (0x4301) carrying this asset: Port (param 2, required), param 6
+    /// `CarPlaySDKVersion` when an SDK version was pushed, param 7 `AssetInformation`. Param 8
+    /// `SupportsMutualAuthentication` is left unset. The caller adds the bearer group.
+    pub fn start_session(&self, port: u32) -> crate::session::CarPlayStartSession<'_> {
+        crate::session::CarPlayStartSession {
+            port,
+            car_play_sdk_version: self.sdk_version.as_deref(),
+            asset: Some(crate::session::AssetInformation {
+                asset_identifier: &self.identifier,
+                asset_version: self.version,
+            }),
+            ..Default::default()
+        }
+    }
 }
 
 /// `iapConfig:` — vehicle identity for Identify params 20/21 (docs/carplay/04_CAPABILITIES_AND_CONFIG.md C6).
@@ -59,6 +209,60 @@ pub struct IapConfigSection {
     /// Absent = param 22 is not declared.
     #[serde(default)]
     pub location: Option<LocationConfig>,
+    /// `iapConfig.routeGuidanceDisplay:` — Identify param 30 `RouteGuidanceDisplayComponent` limit
+    /// subs 2-8 (plan F-14). Absent = param 30 carries only subs 0/1 (the historical bytes).
+    #[serde(rename = "routeGuidanceDisplay", default)]
+    pub route_guidance_display: Option<RouteGuidanceDisplayConfig>,
+}
+
+/// `iapConfig.routeGuidanceDisplay:` — the uint16 limit subs of Identify param 30. Names and ids from
+/// `tools/i2mspec_dump.py --message 0x1D01 --text` (param 30): 2 MaxCurrentRoadNameLength,
+/// 3 MaxDestinationNameLength, 4 MaxAfterManeuverRoadNameLength, 5 MaxManeuverDescriptionLength,
+/// 6 MaxGuidanceManeuverStorageCapacity ("Set to 0 to receive all maneuvers"), 7 MaxLaneGuidance-
+/// DescriptionLength, 8 MaxLaneGuidanceStorageCapacity ("Must be included to receive Lane Guidance
+/// instructions. Set to 0 to receive all"). Each key absent = that sub is not emitted.
+///
+/// ```yaml
+/// iapConfig:
+///   routeGuidanceDisplay:
+///     maxCurrentRoadNameLength: 40
+///     maxGuidanceManeuverStorageCapacity: 0
+/// ```
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RouteGuidanceDisplayConfig {
+    #[serde(rename = "maxCurrentRoadNameLength", default)]
+    pub max_current_road_name_length: Option<u16>,
+    #[serde(rename = "maxDestinationNameLength", default)]
+    pub max_destination_name_length: Option<u16>,
+    #[serde(rename = "maxAfterManeuverRoadNameLength", default)]
+    pub max_after_maneuver_road_name_length: Option<u16>,
+    #[serde(rename = "maxManeuverDescriptionLength", default)]
+    pub max_maneuver_description_length: Option<u16>,
+    #[serde(rename = "maxGuidanceManeuverStorageCapacity", default)]
+    pub max_guidance_maneuver_storage_capacity: Option<u16>,
+    #[serde(rename = "maxLaneGuidanceDescriptionLength", default)]
+    pub max_lane_guidance_description_length: Option<u16>,
+    #[serde(rename = "maxLaneGuidanceStorageCapacity", default)]
+    pub max_lane_guidance_storage_capacity: Option<u16>,
+}
+
+impl RouteGuidanceDisplayConfig {
+    /// `(param-30 sub id, value)` for each key present, ascending by sub id.
+    pub fn limits(&self) -> Vec<(u16, u16)> {
+        use crate::spec::ident::route_guidance as sub;
+        [
+            (sub::MAX_CURRENT_ROAD_NAME_LENGTH, self.max_current_road_name_length),
+            (sub::MAX_DESTINATION_NAME_LENGTH, self.max_destination_name_length),
+            (sub::MAX_AFTER_MANEUVER_ROAD_NAME_LENGTH, self.max_after_maneuver_road_name_length),
+            (sub::MAX_MANEUVER_DESCRIPTION_LENGTH, self.max_maneuver_description_length),
+            (sub::MAX_GUIDANCE_MANEUVER_STORAGE_CAPACITY, self.max_guidance_maneuver_storage_capacity),
+            (sub::MAX_LANE_GUIDANCE_DESCRIPTION_LENGTH, self.max_lane_guidance_description_length),
+            (sub::MAX_LANE_GUIDANCE_STORAGE_CAPACITY, self.max_lane_guidance_storage_capacity),
+        ]
+        .into_iter()
+        .filter_map(|(id, v)| v.map(|v| (id, v)))
+        .collect()
+    }
 }
 
 /// `iapConfig.location:` — which NMEA sentence types the accessory declares it can generate.
@@ -161,6 +365,9 @@ pub struct VehicleIdentity {
     /// Param 22 capability sub-ids (ascending, deduped, non-empty). `None` = no
     /// `iapConfig.location` resolved; param 22 is then never emitted.
     pub location_caps: Option<Vec<u16>>,
+    /// Param 30 limit subs `(sub id 2-8, value)`, ascending. Empty = subs 0/1 only (historical).
+    /// Never applied to the BT-time `Wireless` arm.
+    pub route_guidance_limits: Vec<(u16, u16)>,
 }
 
 impl Default for VehicleIdentity {
@@ -179,6 +386,7 @@ impl VehicleIdentity {
             color_hex: None,
             status_caps: None,
             location_caps: None,
+            route_guidance_limits: Vec::new(),
         }
     }
 
@@ -359,6 +567,30 @@ impl Iap2Config {
     /// engines cap at 4, connectors at 9, capabilities at 18, so no pushed list can drive param 20
     /// past the ~4 KB wired `MaxRcvPacketLength` or the 64 KB u16 group-length ceiling (whose
     /// overflow guards are `debug_assert!`s, compiled OUT of the box's release build).
+    /// The pushed `theme_asset`. A refused block is none, with one log line.
+    pub fn theme_asset(&self) -> Option<ThemeAsset> {
+        match self.theme_asset.as_ref().map(ThemeAsset::parse) {
+            None => None,
+            Some(Ok(a)) => a,
+            Some(Err(why)) => {
+                eprintln!("[iap2-config] *** theme_asset REFUSED ({why}) — no theme asset ***");
+                None
+            }
+        }
+    }
+
+    /// The pushed `carplay_start_session` lever. A refused block is all off, with one log line.
+    pub fn start_session_lever(&self) -> StartSessionLever {
+        match self.carplay_start_session.as_ref().map(StartSessionLever::parse) {
+            None => StartSessionLever::default(),
+            Some(Ok(l)) => l,
+            Some(Err(why)) => {
+                eprintln!("[iap2-config] *** carplay_start_session REFUSED ({why}) — the lever stays off ***");
+                StartSessionLever::default()
+            }
+        }
+    }
+
     pub fn vehicle_identity(&self) -> VehicleIdentity {
         let mut id = VehicleIdentity::baseline();
         if let Some(vi) = self.iap_config.vehicle_info.as_ref() {
@@ -489,6 +721,9 @@ impl Iap2Config {
                 id.location_caps = Some(caps);
             }
         }
+        if let Some(rg) = self.iap_config.route_guidance_display.as_ref() {
+            id.route_guidance_limits = rg.limits();
+        }
         id
     }
 
@@ -608,6 +843,89 @@ mod tests {
         assert!(c.metadata.tier.is_none());
         assert!(c.metadata.skip.is_empty());
         assert!(!c.arm_metadata_policy()); // nothing to arm
+    }
+
+    #[test]
+    fn theme_asset_is_absent_unless_pushed_and_refused_whole_when_malformed() {
+        let parse = |y: &str| serde_yaml::from_slice::<Iap2Config>(y.as_bytes()).unwrap();
+        assert_eq!(parse(APP_EMITTED).theme_asset(), None, "the default document carries none");
+        assert_eq!(parse("theme_asset:\n").theme_asset(), None);
+        let a = parse("theme_asset:\n  identifier: \"44C9FA31EC\"\n  version: 985\n  sdk_version: \"19.0\"\n")
+            .theme_asset()
+            .expect("accepted");
+        assert_eq!(
+            a,
+            ThemeAsset { identifier: "44C9FA31EC".into(), version: 985, sdk_version: Some("19.0".into()) }
+        );
+        // The 0x4301 body: Port, CarPlaySDKVersion (6), AssetInformation (7) {0 utf8, 1 int32}; no param 8.
+        let body = a.start_session(7000).build();
+        let mut exp = vec![0x00, 0x08, 0x00, 0x02, 0x00, 0x00, 0x1B, 0x58];
+        exp.extend_from_slice(&[0x00, 0x09, 0x00, 0x06]);
+        exp.extend_from_slice(b"19.0\0");
+        let mut g = vec![0x00, 0x0F, 0x00, 0x00];
+        g.extend_from_slice(b"44C9FA31EC\0");
+        g.extend_from_slice(&[0x00, 0x08, 0x00, 0x01, 0x00, 0x00, 0x03, 0xD9]);
+        exp.extend_from_slice(&[0x00, (4 + g.len()) as u8, 0x00, 0x07]);
+        exp.extend_from_slice(&g);
+        assert_eq!(body, exp);
+        // Without an SDK version param 6 is absent.
+        let b = parse("theme_asset: {identifier: A1, version: 1}\n").theme_asset().unwrap();
+        assert!(b.sdk_version.is_none());
+        assert_eq!(&b.start_session(1).build()[8..12], &[0x00, 0x13, 0x00, 0x07]);
+        for bad in [
+            "theme_asset: 1\n",
+            "theme_asset: {identifier: A1}\n",
+            "theme_asset: {version: 1}\n",
+            "theme_asset: {identifier: \"\", version: 1}\n",
+            "theme_asset: {identifier: \"a b\", version: 1}\n",
+            "theme_asset: {identifier: A1, version: 2147483648}\n",
+            "theme_asset: {identifier: A1, version: x}\n",
+            "theme_asset: {identifier: A1, version: 1, other: 2}\n",
+            "theme_asset: {identifier: A1, version: 1, sdk_version: 19}\n",
+        ] {
+            assert_eq!(parse(bad).theme_asset(), None, "{bad}");
+        }
+        // A refused theme asset leaves the rest of the document in force.
+        let c = parse("metadata:\n  tier: all\ntheme_asset: 1\n");
+        assert_eq!(c.metadata.tier.as_deref(), Some("all"));
+    }
+
+    /// The macOS app's full Ultra probe blocks (the receiver crate's fixture): the theme asset is
+    /// read from it and nothing else in the document disturbs this parser.
+    #[test]
+    fn the_apps_theme_asset_block_is_read() {
+        const FULL: &str = include_str!("../../receiver/tests/fixtures_vdp/pushed_ultra_full.yaml");
+        let c: Iap2Config = serde_yaml::from_slice(FULL.as_bytes()).unwrap();
+        assert_eq!(
+            c.theme_asset(),
+            Some(ThemeAsset { identifier: "44C9FA31EC".into(), version: 985, sdk_version: Some("19.0".into()) })
+        );
+        assert!(c.metadata.tier.is_none());
+        assert!(c.vehicle_identity().is_baseline());
+    }
+
+    /// The macOS app's `carplay_start_session` block with every option set (written and compared
+    /// by the app's tests, `HostDiagnosticsTests.swift`).
+    #[test]
+    fn the_apps_start_session_block_is_read() {
+        const BLOCK: &str = include_str!("../../receiver/tests/fixtures_vdp/pushed_start_session.yaml");
+        let c: Iap2Config = serde_yaml::from_slice(BLOCK.as_bytes()).unwrap();
+        assert_eq!(
+            c.start_session_lever(),
+            StartSessionLever {
+                wired: true,
+                wireless: true,
+                source_version: Some("950.7.1".into()),
+                sdk_version: Some("19.0".into()),
+                mutual_auth: true,
+                theme_assets: true,
+                security_type: Some(2),
+            }
+        );
+        // The app's Ultra probe document (no lever block) leaves it off.
+        const FULL: &str = include_str!("../../receiver/tests/fixtures_vdp/pushed_ultra_full.yaml");
+        let full: Iap2Config = serde_yaml::from_slice(FULL.as_bytes()).unwrap();
+        assert_eq!(full.start_session_lever(), StartSessionLever::default());
     }
 
     #[test]
@@ -1064,6 +1382,31 @@ iapConfig:
         assert!(!no_tier.arm_metadata_policy());
     }
 
+    /// F-14: `iapConfig.routeGuidanceDisplay` -> param-30 subs 2-8, ascending; absent keys absent.
+    #[test]
+    fn route_guidance_display_limits_resolve_to_param30_subs() {
+        let c: Iap2Config = serde_yaml::from_slice(
+            b"iapConfig:\n  routeGuidanceDisplay:\n    maxLaneGuidanceStorageCapacity: 0\n    maxCurrentRoadNameLength: 40\n    maxGuidanceManeuverStorageCapacity: 12\n",
+        )
+        .unwrap();
+        assert_eq!(c.vehicle_identity().route_guidance_limits, vec![(2, 40), (6, 12), (8, 0)]);
+        let all: Iap2Config = serde_yaml::from_slice(
+            b"iapConfig:\n  routeGuidanceDisplay:\n    maxCurrentRoadNameLength: 1\n    maxDestinationNameLength: 2\n    maxAfterManeuverRoadNameLength: 3\n    maxManeuverDescriptionLength: 4\n    maxGuidanceManeuverStorageCapacity: 5\n    maxLaneGuidanceDescriptionLength: 6\n    maxLaneGuidanceStorageCapacity: 7\n",
+        )
+        .unwrap();
+        assert_eq!(
+            all.vehicle_identity().route_guidance_limits,
+            vec![(2, 1), (3, 2), (4, 3), (5, 4), (6, 5), (7, 6), (8, 7)]
+        );
+        assert!(Iap2Config::default().vehicle_identity().route_guidance_limits.is_empty());
+        assert!(Iap2Config::default().vehicle_identity().is_baseline());
+        // Out-of-range value: the document fails to parse (load() then yields the default).
+        assert!(serde_yaml::from_slice::<Iap2Config>(
+            b"iapConfig:\n  routeGuidanceDisplay:\n    maxCurrentRoadNameLength: 70000\n"
+        )
+        .is_err());
+    }
+
     /// `iapConfig.location.sentences` -> param-22 sub ids (ascending, deduped); unknown refused;
     /// nothing resolved = no component; absent block = baseline.
     #[test]
@@ -1100,5 +1443,63 @@ iapConfig:
         ] {
             assert_eq!(location_cap_id(name), Some(want), "{name}");
         }
+    }
+
+    #[test]
+    fn start_session_lever_is_off_unless_pushed_and_refused_whole_when_malformed() {
+        let parse = |y: &str| Iap2Config::from_slice(y.as_bytes());
+        let off = StartSessionLever::default();
+        assert!(!off.wired && !off.wireless && !off.mutual_auth && !off.theme_assets);
+        assert!(off.source_version.is_none() && off.sdk_version.is_none());
+        assert_eq!(
+            parse("carplay_start_session: {wired: true, theme_assets: true}\n").start_session_lever(),
+            StartSessionLever { wired: true, theme_assets: true, ..Default::default() }
+        );
+        assert_eq!(parse(APP_EMITTED).start_session_lever(), off, "the default document carries none");
+        assert_eq!(parse("carplay_start_session:\n").start_session_lever(), off);
+        assert_eq!(parse("carplay_start_session: {}\n").start_session_lever(), off);
+
+        assert_eq!(
+            parse("carplay_start_session:\n  wired: true\n").start_session_lever(),
+            StartSessionLever { wired: true, ..Default::default() }
+        );
+        assert_eq!(
+            parse(
+                "carplay_start_session:\n  wired: false\n  wireless: true\n  source_version: \"950.7.1\"\n  sdk_version: \"19.0\"\n  mutual_auth: true\n"
+            )
+            .start_session_lever(),
+            StartSessionLever {
+                wired: false,
+                wireless: true,
+                source_version: Some("950.7.1".into()),
+                sdk_version: Some("19.0".into()),
+                mutual_auth: true,
+                theme_assets: false,
+                security_type: None,
+            }
+        );
+        assert_eq!(
+            parse("carplay_start_session: {wireless: true, source_version: null}\n").start_session_lever(),
+            StartSessionLever { wireless: true, ..Default::default() }
+        );
+        for bad in [
+            "carplay_start_session: 1\n",
+            "carplay_start_session: {wired: 1}\n",
+            "carplay_start_session: {wired: \"true\"}\n",
+            "carplay_start_session: {wired: true, other: 2}\n",
+            "carplay_start_session: {wired: true, source_version: 950}\n",
+            "carplay_start_session: {wired: true, source_version: \"\"}\n",
+            "carplay_start_session: {wired: true, sdk_version: \"a b\"}\n",
+            "carplay_start_session: {wireless: true, mutual_auth: yes please}\n",
+            "carplay_start_session: {wireless: true, security_type: 256}\n",
+            "carplay_start_session: {wireless: true, security_type: -1}\n",
+            "carplay_start_session: {wireless: true, security_type: wpa2}\n",
+        ] {
+            assert_eq!(parse(bad).start_session_lever(), off, "{bad}");
+        }
+        // A refused lever leaves the rest of the document in force.
+        let c = parse("metadata:\n  tier: all\ncarplay_start_session: 1\ntheme_asset: {identifier: A1, version: 1}\n");
+        assert_eq!(c.metadata.tier.as_deref(), Some("all"));
+        assert!(c.theme_asset().is_some());
     }
 }

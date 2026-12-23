@@ -38,6 +38,45 @@ use crate::stream::encrypt_audio_aad;
 /// The current uplink target (newest type-100 `input` SETUP wins). `None` when no uplink is active.
 static UPLINK: Mutex<Option<UplinkState>> = Mutex::new(None);
 
+/// P-08: uplink counters per INPUT key, so a re-SETUP that derives the SAME key (same session, same
+/// `streamConnectionID`) continues the AEAD nonce instead of restarting it at 0. The key is HKDF'd
+/// from the session secret and the scid; a nonce reused under one key breaks ChaCha20-Poly1305. A
+/// fresh key (new session or new scid) still starts at 0, so the first uplink of every key is
+/// byte-identical to before. Bounded: the oldest entry is evicted.
+static UPLINK_COUNTERS: Mutex<CounterMemory> = Mutex::new(CounterMemory::new());
+
+/// `(key, nonce, seq, ts)` of uplinks that were superseded or cleared.
+struct CounterMemory {
+    entries: Vec<([u8; 32], u64, u16, u32)>,
+}
+
+impl CounterMemory {
+    const CAP: usize = 4;
+
+    const fn new() -> Self {
+        Self { entries: Vec::new() }
+    }
+
+    /// Record where `state`'s counters stopped.
+    fn remember(&mut self, key: [u8; 32], nonce: u64, seq: u16, ts: u32) {
+        self.entries.retain(|e| e.0 != key);
+        if self.entries.len() >= Self::CAP {
+            self.entries.remove(0);
+        }
+        self.entries.push((key, nonce, seq, ts));
+    }
+
+    /// Counters to resume from for `key`, if an uplink under it ran before.
+    fn resume(&self, key: &[u8; 32]) -> Option<(u64, u16, u32)> {
+        self.entries.iter().find(|e| &e.0 == key).map(|e| (e.1, e.2, e.3))
+    }
+}
+
+/// Store the counters of an uplink that is going away (superseded or cleared).
+fn remember_counters(state: &UplinkState) {
+    crate::plock(&UPLINK_COUNTERS).remember(state.key, state.nonce, state.seq, state.ts);
+}
+
 /// Write-halves of the connected control-in sockets (the app's `ControlClient`). The receiver pushes
 /// `uplink on <rate> <ch>` / `uplink off` back to the app so it can gate + format the mic capture on the
 /// real type-100 `input` SETUP edge (Siri wants the mic BEFORE any downlink audio — a downlink-activity
@@ -454,12 +493,27 @@ impl UplinkState {
     }
 }
 
-fn arm(state: UplinkState) {
+fn arm(mut state: UplinkState) {
     let line = state.gate_line();
     // The control lock serializes state changes with ON/OFF notifications and peer registration.
     // Never hold UPLINK across a socket write.
     let mut txs = crate::plock(&CONTROL_TX);
-    *crate::plock(&UPLINK) = Some(state);
+    let mut uplink = crate::plock(&UPLINK);
+    if let Some(old) = uplink.take() {
+        remember_counters(&old);
+    }
+    if let Some((nonce, seq, ts)) = crate::plock(&UPLINK_COUNTERS).resume(&state.key) {
+        eprintln!("[uplink] same input key as an earlier uplink — continuing nonce={nonce} seq={seq} ts={ts} (P-08)");
+        state.nonce = nonce;
+        state.seq = seq;
+        state.ts = ts;
+    }
+    *uplink = Some(state);
+    drop(uplink);
+    // D13 (P-07): the mic gate opens HERE, at the type-100 `input` SETUP, not at the first downlink
+    // packet, and nothing times it out: Siri needs the mic before any downlink audio, and a gate
+    // keyed to downlink activity clips the onset. It closes on TEARDOWN / session end (`clear`) or
+    // when a replacing SETUP has no usable input (`clear_host_eld`).
     notify_control(&mut txs, &line);
 }
 
@@ -481,7 +535,11 @@ fn clear_uplink(only_host_eld: bool) {
     {
         return;
     }
-    let was_armed = uplink.take().is_some();
+    let old = uplink.take();
+    if let Some(state) = old.as_ref() {
+        remember_counters(state);
+    }
+    let was_armed = old.is_some();
     drop(uplink);
     if was_armed {
         notify_control(&mut txs, "uplink off\n");
@@ -1223,7 +1281,9 @@ mod control_tests {
         let dst = phone.local_addr().unwrap();
         let g = crate::plock(&UPLINK);
         let s = g.as_ref().filter(|s| s.dst == dst)?;
-        Some(s.sent == 0 && s.seq == 0 && s.accum.is_empty())
+        // Not `seq == 0`: re-arming under the same test key continues seq/nonce (P-08); `sent` is per
+        // state and still 0 when nothing was pushed.
+        Some(s.sent == 0 && s.accum.is_empty())
     }
 
     fn got_packet(phone: &UdpSocket) -> Option<usize> {
@@ -1567,5 +1627,55 @@ mod control_tests {
             eprintln!("[test] attempt {attempt}: no packet — retrying");
         }
         panic!("no-token PCM never reached the phone in 5 attempts");
+    }
+
+    /// P-08: a re-arm under the SAME key continues nonce/seq/ts; a new key starts at 0.
+    #[test]
+    fn counter_memory_resumes_only_the_same_key() {
+        let mut m = CounterMemory::new();
+        let (k1, k2) = ([1u8; 32], [2u8; 32]);
+        assert_eq!(m.resume(&k1), None);
+        m.remember(k1, 7, 7, 3360);
+        assert_eq!(m.resume(&k1), Some((7, 7, 3360)));
+        assert_eq!(m.resume(&k2), None, "a different key starts fresh");
+        m.remember(k1, 9, 9, 4320);
+        assert_eq!(m.resume(&k1), Some((9, 9, 4320)), "the latest stop wins");
+        for i in 0..CounterMemory::CAP as u8 {
+            m.remember([10 + i; 32], 1, 1, 1);
+        }
+        assert_eq!(m.resume(&k1), None, "bounded: the oldest key is evicted");
+    }
+
+    /// P-08 end to end through the global arm/clear path: two uplinks under one key never reuse a
+    /// nonce on the wire.
+    #[test]
+    fn rearm_with_the_same_key_never_reuses_a_nonce() {
+        let _g = crate::plock(&SERIAL);
+        let key = [0x5au8; 32];
+        let phone = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        phone.set_read_timeout(Some(Duration::from_millis(500))).unwrap();
+        let dst = phone.local_addr().unwrap();
+        let mut nonces = Vec::new();
+        for attempt in 0..2 {
+            let tx = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+            super::arm(UplinkState::new(tx, dst, key, 100, UplinkCodec::Pcm { frame: 320 }, 16000, 1));
+            let sent = crate::plock(&UPLINK).as_mut().map(|u| {
+                u.push_pcm(&[0i16; 640]);
+                true
+            });
+            if sent.is_none() {
+                continue; // cleared concurrently by a session test; the next attempt re-arms
+            }
+            clear();
+            let mut pkt = [0u8; 2048];
+            while let Ok(n) = phone.recv(&mut pkt) {
+                nonces.push(pkt[n - 8..n].to_vec());
+            }
+            let _ = attempt;
+        }
+        let mut uniq = nonces.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), nonces.len(), "nonce reused across re-arms: {nonces:?}");
     }
 }

@@ -23,8 +23,8 @@ gate is the real one (stubbed OFF, so it emits nothing — see the stub).
 SCOPE, stated honestly because overstating it is what caused the incident: the
 STRUCTURE, the concatenation seams, the escaper, the 16-key accessoryConfig block and
 the metadata skip filter are all the real emitter's. The stored-property VALUES are
-this script's stubs. STILL STUBBED, so their seams are NOT covered: `oemIconVariants`
-and `iapConfigYAML`. Extend the harness before claiming
+this script's stubs. STILL STUBBED, so their seams are NOT covered: `oemIconVariants`,
+`iapConfigYAML` and `hostProtocolYAML`. Extend the harness before claiming
 otherwise -- and update THIS paragraph when you do, because a stale scope note here is
 exactly the kind of comment this repo keeps being misled by.
 
@@ -70,6 +70,13 @@ final class VehicleConfigModel {
     // `wifi_ap: true`; the OFF branch is the same line with `false` and is NOT covered here.
     var wifiAccessPoint = true
     var mfiTestSignerEnabled = false
+    // The host-protocol blocks (`data_streams:` / `setup_features:` / `info_extensions:`,
+    // `VDPInfo.pushedYAML` in Vehicle/VehicleDataProtocol.swift) are emitted ONLY when the "Ultra
+    // probe: vehicle data" setting is on. STUBBED to "" (setting off), so the fixture is unchanged
+    // and that seam is NOT covered here; the blocks are covered by host/MacHost/tests/VDPTests.swift
+    // and crates/vendor/receiver/tests/fixtures_vdp/info_extensions_navigation.yaml.
+    var ultraProbeVehicleState = false
+    var hostProtocolYAML = ""
     var rightHandDrive = false, nightMode = false
     var mainWidth = 1920, mainHeight = 1080, maxFPS = 60
     var altWidth = 640, altHeight = 480, altFPS = 30
@@ -142,6 +149,11 @@ final class VehicleConfigModel {
     // exercised by the Swift harness (tests/L10Tests.swift, `YamlEmit` helpers), not here.
     var provideGPS = false
     var gpsSentences: Set<String> = ["gga", "rmc"]
+    // The other `metadata.add` rows (L11 vehicle_status, L08 now_playing_set, L09 power_source) are
+    // OFF, so no `add:` line is emitted. The ON rows are exercised by tests/Phase4FeedTests.swift
+    // (`YamlEmit.metadataAddRows`).
+    var vehicleStatusEnabled = false, seekFromApp = false, powerSourceEnabled = false
+    static let vehicleStatusUnlocked = true
 }
 '''
 vc_src = open(os.path.join(root, 'host/MacHost/carlink_macOS/App/VehicleConfig.swift')).read().split('\n')

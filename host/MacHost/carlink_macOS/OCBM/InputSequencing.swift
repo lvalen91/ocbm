@@ -193,3 +193,112 @@ extension OCBM {
         return false
     }
 }
+
+// MARK: - Scripted gestures (ControlServer bench verbs)
+
+/// Timed touch points of a scripted gesture. Pure; `ControlServer` schedules the steps and feeds
+/// them to the same delegate entry points a trackpad gesture uses. Coordinates are normalised 0…1.
+enum GestureScript {
+    struct Point: Equatable, Sendable {
+        var action: MultiTouchAction
+        var x: Float32
+        var y: Float32
+        var id: UInt32
+    }
+
+    struct Step: Equatable, Sendable {
+        /// Offset from the start of the gesture, ms.
+        var atMs: Int
+        var points: [Point]
+    }
+
+    enum GestureError: Error, Equatable {
+        case usage(String)
+    }
+
+    /// Interval between MOVE steps, ms.
+    static let stepMs = 16
+    static let minDurationMs = 32
+    static let maxDurationMs = 10_000
+    /// Half the finger separation of `pinch` at scale 1.0, and of `scroll`, as a fraction of the width.
+    static let pinchHalfSpan: Float32 = 0.10
+    static let scrollHalfSpan: Float32 = 0.04
+    static let scrollDurationMs = 300
+
+    static let dragUsage = "ERR drag <x1> <y1> <x2> <y2> <ms> (positions 0-10000)"
+    static let pinchUsage = "ERR pinch <cx> <cy> <scaleFrom> <scaleTo> <ms> (centre 0-10000; scales 0.1-4; needs multitouch)"
+    static let scrollUsage = "ERR scroll <dx> <dy> [ms] (two-finger; deltas -10000..10000; needs multitouch)"
+
+    private static func clamp(_ v: Float32) -> Float32 { min(1, max(0, v)) }
+
+    /// DOWN at t=0, MOVE every `stepMs`, UP at the end. `track(f)` gives each finger's position
+    /// for progress `f` in 0…1.
+    private static func steps(ms: Int, track: (Float32) -> [(Float32, Float32)]) -> [Step] {
+        let dur = min(maxDurationMs, max(minDurationMs, ms))
+        let n = max(1, dur / stepMs)
+        func points(_ action: MultiTouchAction, _ f: Float32) -> [Point] {
+            track(f).enumerated().map { i, p in
+                Point(action: action, x: clamp(p.0), y: clamp(p.1), id: UInt32(i))
+            }
+        }
+        var out = [Step(atMs: 0, points: points(.down, 0))]
+        for i in 1...n { out.append(Step(atMs: i * dur / n, points: points(.move, Float32(i) / Float32(n)))) }
+        out.append(Step(atMs: dur, points: points(.up, 1)))
+        return out
+    }
+
+    /// One finger from (x1,y1) to (x2,y2).
+    static func drag(x1: Float32, y1: Float32, x2: Float32, y2: Float32, ms: Int) -> [Step] {
+        steps(ms: ms) { f in [(x1 + (x2 - x1) * f, y1 + (y2 - y1) * f)] }
+    }
+
+    /// Two fingers on a horizontal line through (cx,cy); half separation = `pinchHalfSpan` × scale,
+    /// moving from `scaleFrom` to `scaleTo`. nil when a scale is not in 0.1…4.
+    static func pinch(cx: Float32, cy: Float32, scaleFrom: Float32, scaleTo: Float32, ms: Int) -> [Step]? {
+        guard (0.1...4).contains(scaleFrom), (0.1...4).contains(scaleTo) else { return nil }
+        return steps(ms: ms) { f in
+            let half = pinchHalfSpan * (scaleFrom + (scaleTo - scaleFrom) * f)
+            return [(cx - half, cy), (cx + half, cy)]
+        }
+    }
+
+    /// Two fingers `scrollHalfSpan` either side of (cx,cy), both moved by (dx,dy).
+    static func scroll(cx: Float32 = 0.5, cy: Float32 = 0.5, dx: Float32, dy: Float32,
+                       ms: Int = scrollDurationMs) -> [Step] {
+        steps(ms: ms) { f in
+            [(cx - scrollHalfSpan + dx * f, cy + dy * f), (cx + scrollHalfSpan + dx * f, cy + dy * f)]
+        }
+    }
+
+    /// Parse `drag` / `pinch` / `scroll` argument tokens (the verb removed). Positions and deltas
+    /// are in the control server's 0…10000 space; scales are decimal.
+    static func parse(verb: String, args: [String]) -> Result<[Step], GestureError> {
+        func number(_ s: String, _ range: ClosedRange<Double>) -> Double? {
+            guard let v = Double(s), v.isFinite, range.contains(v) else { return nil }
+            return v
+        }
+        func unit(_ s: String) -> Float32? { number(s, 0...10000).map { Float32($0 / 10000) } }
+        func delta(_ s: String) -> Float32? { number(s, -10000...10000).map { Float32($0 / 10000) } }
+        func scale(_ s: String) -> Float32? { number(s, 0.1...4).map { Float32($0) } }
+        func duration(_ s: String) -> Int? { Int(s).flatMap { $0 > 0 ? $0 : nil } }
+        switch verb {
+        case "drag":
+            guard args.count == 5, let x1 = unit(args[0]), let y1 = unit(args[1]), let x2 = unit(args[2]),
+                  let y2 = unit(args[3]), let ms = duration(args[4]) else { return .failure(.usage(dragUsage)) }
+            return .success(drag(x1: x1, y1: y1, x2: x2, y2: y2, ms: ms))
+        case "pinch":
+            guard args.count == 5, let cx = unit(args[0]), let cy = unit(args[1]), let a = scale(args[2]),
+                  let b = scale(args[3]), let ms = duration(args[4]),
+                  let s = pinch(cx: cx, cy: cy, scaleFrom: a, scaleTo: b, ms: ms)
+            else { return .failure(.usage(pinchUsage)) }
+            return .success(s)
+        case "scroll":
+            guard args.count == 2 || args.count == 3, let dx = delta(args[0]), let dy = delta(args[1]),
+                  let ms = args.count == 3 ? duration(args[2]) : scrollDurationMs
+            else { return .failure(.usage(scrollUsage)) }
+            return .success(scroll(dx: dx, dy: dy, ms: ms))
+        default:
+            return .failure(.usage("ERR unknown gesture '\(verb)'"))
+        }
+    }
+}

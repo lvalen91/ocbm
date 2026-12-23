@@ -1,0 +1,38 @@
+info_extensions:
+  vehicleStateProtocolInfo:
+    protocolVersion: "1.0"
+    pluginCount: 1
+    pluginMapping: {"Communication Plug-in": 0}
+    pluginConfigs:
+      - name: "Communication Plug-in"
+        pluginID: 0
+        accessories:
+          - iid: 256
+            type: 234881026
+            version: "1.0"
+            services:
+              - iid: 257
+                type: 503316740
+                characteristics:
+                  - {iid: 258,type: 1157628163,format: 0,mutable: true,writable: true,oemWritable: false,priority: 1,supportsInvalid: true}
+                  - {iid: 259,type: 1157628178,format: 3,mutable: true,writable: true,oemWritable: false,priority: 1,minimumValue: 0,maximumValue: 4294967295,stepValue: 1,supportsInvalid: true}
+                  - {iid: 260,type: 1157628169,format: 13,mutable: true,writable: true,oemWritable: false,priority: 1,maximumLength: 65535,supportsInvalid: true}
+                  - {iid: 261,type: 1157628173,format: 1,mutable: true,writable: true,oemWritable: false,priority: 1,minimumValue: 0,maximumValue: 4,stepValue: 1}
+                  - {iid: 262,type: 1157628164,format: 0,mutable: true,writable: true,oemWritable: false,priority: 1,supportsInvalid: true}
+                  - {iid: 263,type: 1157628174,format: 10,mutable: true,writable: false,oemWritable: true,priority: 1,maximumLength: 65535,initialValue: "OCBM"}
+                  - {iid: 264,type: 1157628165,format: 0,mutable: true,writable: false,oemWritable: true,priority: 1,initialValue: false}
+              - iid: 265
+                type: 503316738
+                characteristics:
+                  - {iid: 266,type: 1157628168,format: 12,mutable: true,writable: true,oemWritable: false,priority: 1,maximumLength: 65535,supportsInvalid: true}
+                  - {iid: 267,type: 1157628166,format: 1,mutable: true,writable: true,oemWritable: false,priority: 1,minimumValue: 0,maximumValue: 2,stepValue: 1}
+                  - {iid: 268,type: 1157628167,format: 12,mutable: true,writable: true,oemWritable: false,priority: 1,maximumLength: 65535,supportsInvalid: true}
+                  - {iid: 269,type: 1157628176,format: 1,mutable: true,writable: true,oemWritable: false,priority: 1,minimumValue: 0,maximumValue: 6,stepValue: 1}
+                  - {iid: 270,type: 1157628161,format: 1,mutable: true,writable: true,oemWritable: false,priority: 1,minimumValue: 0,maximumValue: 255,stepValue: 1}
+                  - {iid: 271,type: 1157628162,format: 10,mutable: true,writable: true,oemWritable: false,priority: 1,maximumLength: 65535,supportsInvalid: true}
+              - iid: 272
+                type: 503316739
+                characteristics:
+                  - {iid: 273,type: 1157628172,format: 1,mutable: true,writable: false,oemWritable: true,priority: 1,minimumValue: 0,maximumValue: 5,stepValue: 1,initialValue: 0}
+                  - {iid: 274,type: 1157628170,format: 10,mutable: true,writable: false,oemWritable: true,priority: 1,maximumLength: 65535,initialValue: "OCBM"}
+                  - {iid: 275,type: 1157628177,format: 10,mutable: true,writable: false,oemWritable: true,priority: 1,maximumLength: 65535,initialValue: "OCBM"}

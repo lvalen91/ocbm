@@ -519,7 +519,8 @@ private func settingsFeatureMatrixTests() {
                                                           "viewArea2Enabled", "viewArea2X", "viewArea2Y", "viewArea2W", "viewArea2H",
                                                           "viewAreaAnimMs"],
           "insets ▸ CarPlay exclusive = the three view-area enables + the five viewArea2 keys + the resize animation")
-    check(Feature.insets.exclusiveKeys(on: .androidAuto).isEmpty, "insets ▸ AA has no exclusive keys (the second view area is CarPlay-only)")
+    check(!Feature.insets.exclusiveKeys(on: .androidAuto).contains { $0.hasPrefix("viewArea") },
+          "insets ▸ AA carries no view-area key (the second view area is CarPlay-only; AA keys pinned in AAInsetsTests)")
     // Was `== ["touchScreenHighFidelity"]` until 2026-09-04. That key governs BOTH protocols — it is
     // what makes the AA renderer declare a touchscreen — so listing it as CarPlay-exclusive hid a
     // shared control inside a protocol-only sub-group. Empty is the assertion that matters now.

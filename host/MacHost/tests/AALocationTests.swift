@@ -12,7 +12,7 @@ private func hx(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.join
 
 /// ServiceDiscoveryResponse bytes produced by the builder BEFORE `extraSensorTypes` existed
 /// (captured from that source, 2026-12-07).
-private enum SDGolden {
+enum SDGolden {
     /// `serviceDiscoveryResponseFull(resolution: 1, fps: 2, density: 160, tsW: 800, tsH: 480)`
     static let defaults =
         "0a1308031a0f0803220b080110021800200028a0010a320808222e080108020803080408050806081308140815081608" +
@@ -98,7 +98,7 @@ func runAALocationTests() {
                 check(false, "a document without provideLocation decodes")
             }
         }
-        check(Feature.powertrain.exclusiveKeys(on: .androidAuto) == ["aaProvideLocation"], "key registered under powertrain ▸ Android Auto")
+        check(Feature.powertrain.exclusiveKeys(on: .androidAuto) == ["aaProvideLocation", "aaShareEVData"], "key registered under powertrain ▸ Android Auto")
     }
 
     section("AA location — LocationData / SpeedData / SensorBatch encoder bytes")

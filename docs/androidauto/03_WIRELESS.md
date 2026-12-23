@@ -45,7 +45,7 @@ Wired AA (complete) is in [`00_ARCHITECTURE.md`](00_ARCHITECTURE.md) and
   overlay flaps). The channel is now held for the session, as stock does.
 - **Known nits, harmless so far:** our field-less `WifiVersionRequest` ("HU requested version: 0.0")
   is sent back-to-back with `WifiStartRequest` ("Got a version request after unexpected start
-  request").
+  request"). Bench lever `AAW_VERSION_REQUEST` fills the request (§2e); not tested on device.
 
 Decision, 2026-09-01: **`box/aa-wireless` is a LIBRARY, not a daemon.** It has no `main.rs` and no
 `[[bin]]`; the existing `btd` daemon serves it. It cannot be its own process: `sdp_server` binds
@@ -208,6 +208,15 @@ message WifiConnectionStatus { required Status status = 1; optional string error
 `NO_SUPPORTED_WIFI_CHANNELS -8`, `INSTRUCT_USER_TO_CHECK_THE_PHONE -9`, `PHONE_WIFI_DISABLED -10`,
 `WIFI_NETWORK_UNAVAILABLE -11`. Log the name, never the bare number.
 
+**`WifiVersionRequest` fields (bench lever; not tested on device).** Default: the field-less
+request above, byte-identical. `AAW_VERSION_REQUEST=<major>.<minor>` (read by `btd`) emits field 1
+`major_version`, field 2 `minor_version` and, when the running AP's channel is known, one non-packed
+field 4 `supported_channel_frequencies_mhz` tag with its centre frequency (channel 0 / ACS or an
+out-of-band channel: no field 4). Unset, empty or malformed value: field-less. Field numbers
+[3P: LIVI `livi-aa-proto/proto/wireless_setup.proto`; field 3 `supported_channel_type` not emitted].
+Code: `box/aa-wireless/src/proto.rs` `encode_wifi_version_request`, `channel_to_mhz`;
+`box/aa-wireless/src/lib.rs` `version_request_from_env`.
+
 `WifiSecurityMode`: `OPEN 1`, `WEP_64 2`, `WEP_128 3`, `WPA_PERSONAL 4`, `WPA2_PERSONAL 8`,
 `WPA_WPA2_PERSONAL 12`, `WPA_ENTERPRISE 20`, `WPA2_ENTERPRISE 24`, `WPA_WPA2_ENTERPRISE 28`.
 `AccessPointType`: `STATIC 0`, `DYNAMIC 1`.
@@ -251,6 +260,13 @@ channel), then the box sends `sendRFCOMMData type: 4` (WifiVersionRequest).
 **The port is ours to choose.** `WifiStartRequest` carries it; the protocol does not fix it. The
 C++ reference advertises 5000; the Rust one and field captures use 5288. Put it in config; do not
 hardcode it in two places.
+
+**Channel-4 accept gates in `btd` (`crates/vendor/wireless/src/main.rs`; not tested on device).**
+
+| Gate | Behaviour |
+|---|---|
+| Endpoint listener | Before step 2, `btd` polls `/proc/net/tcp{,6}` every 250 ms, up to 5 s, for a LISTEN row on `aa_wireless::DEFAULT_PORT` (5288; `aa-bridge --wireless`). Present: bootstrap runs. Absent after 5 s: no bootstrap, logged (`AA: no listener on :5288 …`). Tables unreadable: logged, not blocked. |
+| Live pump session | A channel-4 connect while an ESTABLISHED TCP session exists on the endpoint is held only (`hold_aa_channel`): no `WifiVersionRequest` / `WifiStartRequest`, no credentials re-sent. |
 
 ## 3. What is reusable — now actually shared
 

@@ -532,8 +532,9 @@ fn arm_keepalive(stream: &std::net::TcpStream) -> io::Result<()> {
 /// btd now derives a per-box identity from hardware and passes it via env; carplayd (and
 /// discovery) read it here, falling back to the historical fixed values when unset (the wired path,
 /// where the single USB head-unit makes collisions moot). Computed once via OnceLock.
-const DEVICE_ID_FALLBACK: &str = "AA:BB:CC:DD:EE:01";
-const PI_FALLBACK: &str = "dd52a0b0-5435-42ea-99dc-0a6b96bb433b";
+// Shared with `iap2d`, which names this receiver in `CarPlayStartSession` (0x4301) params 3 / 4.
+const DEVICE_ID_FALLBACK: &str = iap2_core::session::WIRED_DEVICE_ID_FALLBACK;
+const PI_FALLBACK: &str = iap2_core::session::WIRED_PI_FALLBACK;
 const ED_SEED_FALLBACK: [u8; 32] = [
     0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x00,
     0x0f, 0x1e, 0x2d, 0x3c, 0x4b, 0x5a, 0x69, 0x78, 0x87, 0x96, 0xa5, 0xb4, 0xc3, 0xd2, 0xe1, 0xf0,
@@ -709,6 +710,13 @@ fn clear_levers() {
     // updateViewArea animation duration: no env form (same reasoning as the trio above — the app
     // owns it), so it clears to the constant 3000 that the box always sent before it was pushable.
     levers::set_view_area_anim_ms(levers::VIEW_AREA_ANIM_MS_DEFAULT);
+    // App-pushed relay list, /info additions and conditional SETUP tokens: none on every
+    // no-config path — they have no bench form.
+    receiver::ds_relay::set_relay_types(Vec::new());
+    receiver::ds_relay::set_relay_unlisted_except(None);
+    receiver::info::set_display_uuids(None);
+    receiver::info_ext::set_info_extensions(Default::default());
+    receiver::info_ext::set_setup_features(Vec::new());
 }
 
 /// Resolve the effective `DeviceConfig` for the connection about to be served. Reads the host-pushed
@@ -785,6 +793,9 @@ fn load_device_config() -> (DeviceConfig, u32, bool) {
             // The tunnel Identify (params 20/21/22) is built from the pushed `iapConfig`, as the
             // wired one is in iap2d. Read by `iap_tunnel` when the session's tunnel is created.
             receiver::iap_tunnel::set_pushed_identity(iap_cfg.vehicle_identity());
+            // `carplay_start_session` {wireless, theme_assets}: the tunnel Identify's param 24
+            // carries sub 5 `TransportSupportsThemeAssets`, as the Bluetooth Identify does.
+            receiver::iap_tunnel::set_pushed_start_session(&iap_cfg.start_session_lever());
             levers::set_hevc(vc.accessory_config.enables_hevc);
             // (cornerMasks / logTransfer / mainBuffered / appDrivenSetup were armed above the
             // match, from this config alone.)
@@ -831,6 +842,31 @@ fn load_device_config() -> (DeviceConfig, u32, bool) {
                     levers::VIEW_AREA_ANIM_MS_RANGE
                 );
             }
+            // App-pushed DataStream relay list (`data_streams.relay`), /info additions
+            // (`info_extensions`) and conditional SETUP tokens (`setup_features.if_proposed`).
+            // Armed here only (absent = none), so `/info`, the SETUP echo and the type-130 gate
+            // of a connection all read one document. The box authors none of the content.
+            let relay = vc.relay_client_types();
+            let info_ext = vc.info_extensions();
+            let if_proposed = vc.setup_features_if_proposed();
+            if !relay.is_empty() || !info_ext.is_empty() || !if_proposed.is_empty() {
+                eprintln!(
+                    "[carplayd] pushed: data_streams.relay={relay:?} info_extensions={:?} setup_features.if_proposed={if_proposed:?}",
+                    info_ext.keys().collect::<Vec<_>>()
+                );
+            }
+            let unlisted_except = vc.relay_unlisted_except();
+            let display_uuids = vc.display_uuids();
+            if unlisted_except.is_some() || display_uuids.is_some() {
+                eprintln!(
+                    "[carplayd] pushed: data_streams.relay_unlisted_except={unlisted_except:?} display_uuids={display_uuids:?}"
+                );
+            }
+            receiver::ds_relay::set_relay_types(relay);
+            receiver::ds_relay::set_relay_unlisted_except(unlisted_except);
+            receiver::info::set_display_uuids(display_uuids);
+            receiver::info_ext::set_info_extensions(info_ext);
+            receiver::info_ext::set_setup_features(if_proposed);
             // (appDrivenSetup was armed above the match from the YAML alone. To force the
             // box-driven path with an app connected, push `appDrivenSetup: false` —
             // CARPLAY_APP_SETUP=0 no longer reverts a relay-enabled config.)
@@ -1014,6 +1050,19 @@ fn start_iap_tx_listener() {
     });
 }
 
+// The DataStream relay's seam constants are restated in `receiver::ds_relay`; they must be the
+// protocol's.
+const _: () = {
+    use receiver::ds_relay as r;
+    assert!(r::SEAM_MAGIC == ocbm_proto::DS_SEAM_MAGIC && r::SEAM_MAX == ocbm_proto::DS_SEAM_MAX);
+    assert!(r::DS_OPEN == ocbm_proto::DS_OPEN && r::DS_CLOSE == ocbm_proto::DS_CLOSE);
+    assert!(r::DS_DATA == ocbm_proto::DS_DATA && r::DS_ERR == ocbm_proto::DS_ERR);
+    assert!(r::DATA_HEADER_LEN == ocbm_proto::DS_DATA_HEADER_LEN);
+    assert!(r::ERR_NO_STREAM == ocbm_proto::DS_ERR_NO_STREAM && r::ERR_MALFORMED == ocbm_proto::DS_ERR_MALFORMED);
+    assert!(r::ERR_WRITE_FAILED == ocbm_proto::DS_ERR_WRITE_FAILED && r::ERR_QUEUE_FULL == ocbm_proto::DS_ERR_QUEUE_FULL);
+    assert!(r::ERR_TOO_LARGE == ocbm_proto::DS_ERR_TOO_LARGE);
+};
+
 /// One CH_IAP_TX payload: gate, send over the tunnel, report.
 fn handle_iap_tx(pl: &[u8]) {
     use iap2_core::iap_tx;
@@ -1131,10 +1180,10 @@ fn handle_input_frame(pl: &[u8]) {
     // cluster (VideoStream.Alt1) must be addressed by its own stream uuid or it stays frozen on
     // undecodable P-frames — the same stream-specific call session.rs uses for the cluster on reconnect.
     if pl.first() == Some(&ocbm_proto::INPUT_KEYFRAME_ALT) {
-        if events::send_force_key_frame_stream(Some(events::CLUSTER_STREAM_ID)) {
+        if events::send_force_key_frame_stream(Some(&events::cluster_stream_id())) {
             eprintln!(
                 "[input] ALT/cluster video gap → ForceKeyFrame requested for {} (screen_focused={})",
-                events::CLUSTER_STREAM_ID,
+                events::cluster_stream_id(),
                 events::screen_focused()
             );
         }
@@ -1211,6 +1260,18 @@ fn handle_input_frame(pl: &[u8]) {
     // Telephony (HID uid 5, Apple's exact HIDTelephony descriptor): a 1-byte ARRAY report = the pressed
     // usage index (1 HookSwitch/answer, 2 Flash, 3 Drop/end, 4 Mute, 5..14 DTMF 0..9, 15 *, 16 #, 17 Del).
     // Tap = report the index then a 0 release, mirroring the D-Pad/Knob press/release pairing.
+    // L14: host playout position for POST /feedback (receiver::playout). Not a HID event.
+    if pl.first() == Some(&ocbm_proto::INPUT_PLAYOUT) {
+        match receiver::playout::decode_input_playout(pl) {
+            Some((scid, st)) => {
+                if !receiver::playout::host_report(scid, st) {
+                    eprintln!("[input] playout report for unknown scid={scid} — dropped");
+                }
+            }
+            None => eprintln!("[input] malformed INPUT_PLAYOUT ({} B) — dropped", pl.len()),
+        }
+        return;
+    }
     if pl.first() == Some(&ocbm_proto::INPUT_TELEPHONY) && pl.len() >= 2 {
         if !events::telephony_advertised() {
             eprintln!("[input] telephony dropped — Telephony not advertised (CARPLAY_TELEPHONY off)");
@@ -1285,7 +1346,7 @@ fn handle_input_frame(pl: &[u8]) {
                      (no altVideoStreams in the host YAML), so {} is not in /info displays[] and \
                      iOS would drop the showUI/stopUI silently",
                     pl[1],
-                    receiver::info::ALT_DISPLAY_UUID
+                    receiver::info::alt_display_uuid()
                 );
                 return;
             }
@@ -1293,13 +1354,13 @@ fn handle_input_frame(pl: &[u8]) {
                 events::set_nav_forward(true);
                 NAV_SURFACE.store(SURFACE_MAP, std::sync::atomic::Ordering::Relaxed);
                 ("navStart showUI(map)",
-                 events::send_show_ui(events::CLUSTER_STREAM_ID, &cluster_url(SURFACE_MAP)))
+                 events::send_show_ui(&events::cluster_stream_id(), &cluster_url(SURFACE_MAP)))
             }
             ocbm_proto::CMD_NAV_STOP => {
                 // Stop forwarding the cluster over OCBM (free the pipe) AND release focus.
                 events::set_nav_forward(false);
                 NAV_SURFACE.store(SURFACE_NONE, std::sync::atomic::Ordering::Relaxed);
-                ("navStop stopUI(cluster)", events::send_stop_ui(events::CLUSTER_STREAM_ID))
+                ("navStop stopUI(cluster)", events::send_stop_ui(&events::cluster_stream_id()))
             }
             // Content-type selection: request the INSTRUCTION-CARD surface instead of the map (the
             // maneuver/ETA card is a distinct cluster content type). Requires it advertised in altScreenURLs.
@@ -1307,13 +1368,13 @@ fn handle_input_frame(pl: &[u8]) {
                 events::set_nav_forward(true);
                 NAV_SURFACE.store(SURFACE_CARD, std::sync::atomic::Ordering::Relaxed);
                 ("navCard showUI(instructioncard)",
-                 events::send_show_ui(events::CLUSTER_STREAM_ID, &cluster_url(SURFACE_CARD)))
+                 events::send_show_ui(&events::cluster_stream_id(), &cluster_url(SURFACE_CARD)))
             }
             ocbm_proto::CMD_NAV_APP => {
                 events::set_nav_forward(true);
                 NAV_SURFACE.store(SURFACE_APP, std::sync::atomic::Ordering::Relaxed);
                 ("navApp showUI(instrumentcluster)",
-                 events::send_show_ui(events::CLUSTER_STREAM_ID, &cluster_url(SURFACE_APP)))
+                 events::send_show_ui(&events::cluster_stream_id(), &cluster_url(SURFACE_APP)))
             }
             // Appearance toggles (speed limit / compass / ETA): store the flags, rebuild the CURRENT
             // queryable surface's URL, and re-showUI it. map/app only — instructioncard carries no query.
@@ -1328,9 +1389,9 @@ fn handle_input_frame(pl: &[u8]) {
                 NAV_APPEARANCE.store(flags, std::sync::atomic::Ordering::Relaxed);
                 let surface = NAV_SURFACE.load(std::sync::atomic::Ordering::Relaxed);
                 if surface == SURFACE_MAP || surface == SURFACE_APP {
-                    let ok = events::send_show_ui(events::CLUSTER_STREAM_ID, &cluster_url(surface));
+                    let ok = events::send_show_ui(&events::cluster_stream_id(), &cluster_url(surface));
                     if ok {
-                        let _ = events::send_force_key_frame_stream(Some(events::CLUSTER_STREAM_ID));
+                        let _ = events::send_force_key_frame_stream(Some(&events::cluster_stream_id()));
                     }
                     ("navAppearance re-showUI", ok)
                 } else {
@@ -1359,15 +1420,16 @@ fn handle_input_frame(pl: &[u8]) {
                     eprintln!(
                         "[input] appearance for alt display ignored — alt screen not advertised, {} \
                          not in /info displays[], iOS would drop it silently",
-                        receiver::info::ALT_DISPLAY_UUID
+                        receiver::info::alt_display_uuid()
                     );
                     return;
                 }
                 let uuid = if alt {
-                    events::CLUSTER_STREAM_ID
+                    events::cluster_stream_id()
                 } else {
-                    receiver::info::DISPLAY_UUID
+                    receiver::info::display_uuid()
                 };
+                let uuid = uuid.as_str();
                 if pl[1] == ocbm_proto::CMD_UI_APPEARANCE {
                     ("uiAppearanceUpdate", events::send_ui_appearance_update(uuid, dark))
                 } else {
@@ -1395,7 +1457,7 @@ fn handle_input_frame(pl: &[u8]) {
                 let idx = pl[2] as i64;
                 (
                     "updateViewArea",
-                    events::switch_view_area(receiver::info::DISPLAY_UUID, idx, "host viewArea"),
+                    events::switch_view_area(&receiver::info::display_uuid(), idx, "host viewArea"),
                 )
             }
             // limitedUI (Drive/Park) — restrict / release the CarPlay UI at runtime.
@@ -1479,32 +1541,23 @@ fn handle_input_frame(pl: &[u8]) {
 /// secret. (mDNS advertise, then the encrypted-A/V-forward + session-key handoff over OCBM, are next.)
 /// The wired supervisor reads this to learn which bearer owns the live carplayd session, so it never
 /// SIGKILLs / escalates a healthy WIRELESS session (the critical QC finding). `wireless` when the
-/// control peer is on the wlan0 AP subnet, `wired` otherwise; removed when no session is being served.
+/// control peer arrived over the Wi-Fi access point ([`peer_is_wireless`]), `wired` otherwise; removed
+/// when no session is being served.
 const TRANSPORT_FLAG: &str = "/tmp/carplay_transport";
 
-/// Whether the control peer is on the wlan0 AP subnet (192.168.43.0/24, arriving as an IPv4-mapped
-/// `::ffff:192.168.43.x`) — a WIRELESS session; a wired NCM peer is an IPv6 link-local (`fe80::…`).
+/// Whether the control peer arrived over the Wi-Fi access point — a WIRELESS session. Two forms:
+/// * IPv4 on the AP subnet (192.168.43.0/24, arriving as an IPv4-mapped `::ffff:192.168.43.x`): the
+///   0x5703 / Bonjour path;
+/// * an IPv6 link-local peer whose scope id is the AP interface: the 0x4301 path, where the phone is
+///   handed the AP interface's `fe80::` address (`carplay_start_session.wireless`).
+/// A wired NCM peer is an IPv6 link-local scoped to the NCM interface → wired.
 /// Factored out of [`write_transport_flag`] because app-driven SETUP reports the transport to the
 /// host in RS_OPEN flags bit0 — one classifier, no drift. (It gated the delegate selection too until
 /// the 2026-08-10 wireless flip; the relay now runs on both transports.)
 fn peer_is_wireless(stream: &TcpStream) -> bool {
-    // Range check on the parsed octets, not a string substring (audit B7): a substring match could be
-    // fooled by an unforeseen address rendering. Unwrap the IPv4-mapped form (`::ffff:192.168.43.x`) or a
-    // bare IPv4 and test membership in 192.168.43.0/24; a wired NCM peer's `fe80::` link-local is not
-    // v4-mapped → None → wired.
     stream
         .peer_addr()
-        .map(|a| {
-            let v4 = match a.ip() {
-                std::net::IpAddr::V4(v4) => Some(v4),
-                std::net::IpAddr::V6(v6) => v6.to_ipv4_mapped(),
-            };
-            v4.map(|ip| {
-                let o = ip.octets();
-                o[0] == 192 && o[1] == 168 && o[2] == 43
-            })
-            .unwrap_or(false)
-        })
+        .map(|a| box_common::net::peer_is_on_ap(&a, box_common::net::wlan_ifindex()))
         .unwrap_or(false)
 }
 
@@ -1749,6 +1802,10 @@ fn start_host_present_watcher() {
             let now = read();
             if now && !last {
                 pending = true; // host just (re)subscribed — it needs a fresh IDR
+                // P-11: ...and the A/V keys. The seam connections to ocbmd survive the host swap, so
+                // the forwarding threads would otherwise never re-send them. Bumped before the
+                // keyframe request so the key precedes the IDR on the video seam.
+                receiver::session::reissue_av_keys();
             }
             last = now;
             if !now {
@@ -1789,6 +1846,7 @@ fn main() {
         );
         start_input_listener(); // HID input ingest (task #20) — process-lifetime, before the accept loop
         start_iap_tx_listener(); // CH_IAP_TX ingest (host-authored iAP2 accessory messages, wireless arm)
+        receiver::ds_relay::start_listener(); // CH_DATASTREAM seam (relayed type-130 DataStreams)
         start_host_present_watcher(); // wireless: keyframe-on-host-subscribe (fn doc)
         // Mic-uplink ingest seam — a DEDICATED port, separate from the :9110 HID seam so the working HID
         // path is untouched. ocbmd relays host mic PCM here as `mic <len>\n<pcm>` and reads the

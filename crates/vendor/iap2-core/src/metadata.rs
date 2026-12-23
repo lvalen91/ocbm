@@ -224,6 +224,15 @@ pub fn emit_json(json: &str) {
     emit(META_JSON, json.as_bytes());
 }
 
+/// [`emit_json`], then close this process's seam connection. For a process that emits a record
+/// per session rather than a feed (`btd`): ocbmd keeps one producer per channel, so a connection
+/// held open here would stay the registered producer until the next writer replaced it.
+pub fn emit_json_oneshot(json: &str) {
+    let mut guard = SINK.lock().unwrap_or_else(|e| e.into_inner());
+    emit_locked(&mut guard, META_JSON, json.as_bytes(), Retry::Once);
+    *guard = None;
+}
+
 /// Forward an inbound AirPlay `/command` plist to the host's Metadata window.
 ///
 /// Routed through the SAME `SINK` as the JSON and artwork records, deliberately. `receiver`'s
@@ -341,6 +350,31 @@ pub fn start_now_playing() -> Vec<u8> {
         0x00, 0x10, 0x00, 0x01, 0x00, 0x04, 0x00, 0x00, 0x00, 0x04, 0x00, 0x01, 0x00, 0x04, 0x00,
         0x07,
     ]
+}
+
+/// [`start_now_playing`] plus Playback (group 1) selector 13 `PlaybackSetElapsedTimeAvailable`
+/// (`tools/i2mspec_dump.py --message 0x5001 --text`). Sent only when the pushed `metadata.add`
+/// names `now_playing_set` (0x5003 SetNowPlayingInformation, whose ElapsedTime is "only effective if
+/// NowPlayingUpdate message PlaybackSetElapsedTimeAvailable parameter is True"). Whether iOS accepts
+/// this superset subscribe is not established on hardware; the default subscribe is unchanged.
+pub fn start_now_playing_set_elapsed() -> Vec<u8> {
+    let mut v = start_now_playing();
+    // group 1 header: len 0x10 -> 0x14
+    let g1 = 24;
+    debug_assert_eq!(&v[g1..g1 + 4], &[0x00, 0x10, 0x00, 0x01]);
+    v[g1 + 1] = 0x14;
+    v.extend_from_slice(&tlv(13, &[]));
+    v
+}
+
+/// The 0x5000 subscribe body for a pushed `metadata.add` list: [`start_now_playing_set_elapsed`]
+/// when it names `now_playing_set`, else [`start_now_playing`] (byte-identical default).
+pub fn now_playing_body_for(add: &[&str]) -> fn() -> Vec<u8> {
+    if add.contains(&"now_playing_set") {
+        start_now_playing_set_elapsed
+    } else {
+        start_now_playing
+    }
 }
 
 /// `0x5200 StartRouteGuidanceUpdates` — echoes the RouteGuidanceDisplayComponent id (42) the
@@ -465,7 +499,7 @@ fn uint(v: &[u8]) -> Option<u64> {
 }
 
 /// Minimal JSON string escape (the metadata is user content — titles can contain quotes).
-fn esc(v: &str) -> String {
+pub(crate) fn esc(v: &str) -> String {
     let mut o = String::with_capacity(v.len() + 8);
     for c in v.chars() {
         match c {
@@ -493,6 +527,14 @@ impl J {
     }
     /// Signed JSON number (for signed iAP2 params like the timezone offset).
     fn i(&mut self, k: &str, v: i64) {
+        self.0.push(format!("\"{k}\":{v}"));
+    }
+    /// JSON array of unsigned numbers; an empty slice emits `[]`.
+    fn arr(&mut self, k: &str, v: &[u64]) {
+        let items: Vec<String> = v.iter().map(|n| n.to_string()).collect();
+        self.0.push(format!("\"{k}\":[{}]", items.join(",")));
+    }
+    fn b(&mut self, k: &str, v: bool) {
         self.0.push(format!("\"{k}\":{v}"));
     }
     fn finish(self, kind: &str) -> String {
@@ -590,6 +632,11 @@ pub fn now_playing(body: &[u8]) -> String {
                     j.n("playbackSpeed", n)
                 }
             } // PlaybackSpeed uint16 (spec id 12, was 16)
+            13 => {
+                if let Some(n) = u8v(v) {
+                    j.b("setElapsedAvailable", n != 0)
+                }
+            } // PlaybackSetElapsedTimeAvailable bool (selected only with `now_playing_set`)
             _ => {}
         }),
         _ => {}
@@ -655,7 +702,15 @@ pub fn route_guidance(body: &[u8]) -> String {
             }
         }
         13 => {
-            // uint16[] — the first element is the CURRENT maneuver's index.
+            // uint16[]. `currentManeuverList` carries every element and is emitted whenever param 13
+            // is present, so a present-and-empty list (`[]`) differs from an absent param (no key).
+            // Decoded here because the TLV body is not forwarded to the host.
+            let list: Vec<u64> = v
+                .chunks_exact(2)
+                .map(|c| u16::from_be_bytes([c[0], c[1]]) as u64)
+                .collect();
+            j.arr("currentManeuverList", &list);
+            // The first element is the CURRENT maneuver's index.
             if v.len() >= 2 {
                 j.n(
                     "currentManeuverIndex",
@@ -1680,6 +1735,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn route_guidance_current_list_distinguishes_empty_from_absent() {
+        // Param 13 present with two indexes: full list + legacy first-element key.
+        let mut body = tlv(1, &[1]);
+        body.extend_from_slice(&tlv(13, &[0x00, 0x04, 0x00, 0x05]));
+        let j = route_guidance(&body);
+        assert!(j.contains("\"currentManeuverList\":[4,5]"), "{j}");
+        assert!(j.contains("\"currentManeuverIndex\":4"), "{j}");
+        // Param 13 present and empty: explicit `[]`, no index key.
+        let mut body = tlv(1, &[1]);
+        body.extend_from_slice(&tlv(13, &[]));
+        let j = route_guidance(&body);
+        assert!(j.contains("\"currentManeuverList\":[]"), "{j}");
+        assert!(!j.contains("currentManeuverIndex"), "{j}");
+        // Param 13 absent: neither key.
+        let j = route_guidance(&tlv(1, &[1]));
+        assert!(!j.contains("currentManeuverList") && !j.contains("currentManeuverIndex"), "{j}");
+    }
+
+    #[test]
     fn now_playing_parses_delta_fields() {
         // group0 MediaItem { Title(1)="Hi", Artist(12)="A" }
         let media = {
@@ -1692,6 +1766,33 @@ mod tests {
         assert!(j.contains("\"kind\":\"nowPlaying\""), "{j}");
         assert!(j.contains("\"title\":\"Hi\""), "{j}");
         assert!(j.contains("\"artist\":\"A\""), "{j}");
+    }
+
+    /// L08: the default subscribe is the pinned 40 B capture; `now_playing_set` appends group 1
+    /// selector 13 `PlaybackSetElapsedTimeAvailable` and nothing else.
+    #[test]
+    fn now_playing_subscribe_selects_set_elapsed_only_with_now_playing_set() {
+        assert_eq!(start_now_playing().len(), 40);
+        assert_eq!(now_playing_body_for(&[])(), start_now_playing());
+        assert_eq!(now_playing_body_for(&["location", "vehicle_status", "power_source"])(), start_now_playing());
+        let v = now_playing_body_for(&["now_playing_set"])();
+        let want = [
+            group(0x0000, &[tlv(1, &[]), tlv(4, &[]), tlv(6, &[]), tlv(12, &[]), tlv(26, &[])]),
+            group(0x0001, &[tlv(0, &[]), tlv(1, &[]), tlv(7, &[]), tlv(13, &[])]),
+        ]
+        .concat();
+        assert_eq!(v, want);
+        assert_eq!(&v[..24], &start_now_playing()[..24]);
+    }
+
+    /// 0x5001 group 1 sub 13 `PlaybackSetElapsedTimeAvailable` (bool) -> `setElapsedAvailable`.
+    #[test]
+    fn now_playing_forwards_set_elapsed_available() {
+        let j = now_playing(&group(0x0001, &[tlv(13, &[1]), tlv(1, &12_345u32.to_be_bytes())]));
+        assert!(j.contains("\"setElapsedAvailable\":true"), "{j}");
+        assert!(j.contains("\"elapsedMs\":12345"), "{j}");
+        let j = now_playing(&group(0x0001, &[tlv(13, &[0])]));
+        assert_eq!(j, r#"{"kind":"nowPlaying","setElapsedAvailable":false}"#);
     }
 
     #[test]

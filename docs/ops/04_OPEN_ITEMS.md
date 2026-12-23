@@ -219,7 +219,9 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
      (no `wireless_down` in the supervisor log), the phone re-pages after the hold-off.
   2. **`MGMT_CONNECT_DEVICE [ascii MAC]` — targeted connect.** Problem: a Phones-tab card tap used
      to send `MGMT_RESTART_WIRELESS` (wrong with two bonds, a radio bounce for a wired phone); the
-     cards are information-only until this exists. Evidence: btd's control port already has
+     cards are information-only until this exists. The macOS Phones pane (`OCBM/PhonesModel.swift`; bonded and
+     identified phones, session history from `sessionState` records, forget / restart wireless) is information-only
+     for the same reason (`docs/host/00_MACOS_HOST_APP.md`). Evidence: btd's control port already has
      `{"cmd":"connect","address":..}` (`crates/vendor/wireless/src/control.rs`, `handle_request` `"connect"` arm)
      next to the `pair_answer` verb (its `"pair_answer"` arm) that ocbmd already relays (`send_pair_answer`,
      `box/ocbmd/src/main.rs`); the MGMT relay is the only missing piece. Semantics: forward
@@ -239,12 +241,14 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
      returning "before teardown completes" is only the (a) shape, which still kept the phone.
      If `PHONE_ABSENT` recurs, look at the supervisor's L1 `phone_reset` rung
      (`tools/session_supervisor.sh`, `escalate`) and the gadget un-CONFIGURED edge, not at host timing.
-  4. **Is the A/V session key re-issued to a same-nonce re-SUBSCRIBE?** Still open. Today's resets
-     rotate the nonce, so they cannot answer it; the same-nonce paths are the heartbeat
-     re-SUBSCRIBE after `SEV_HOST_GONE` (`OcbmClient.startHeartbeat`) and a USB-blip reattach.
-     Test: with carplayd alive, starve the heartbeat past `HEARTBEAT_GRACE` (10 s), let the client
-     re-SUBSCRIBE, and check whether a fresh seam key arrives (`onSessionKeyed`, the lanes'
-     `keys=` counter) before any A/V frame.
+  4. **A/V session key re-issue to a re-SUBSCRIBE — implemented, not tested on device.** Mechanism:
+     `docs/carplay/06_AV_PIPELINE.md` §2. Device test: with carplayd alive, starve the
+     heartbeat past `HEARTBEAT_GRACE` (10 s), let the client re-SUBSCRIBE, and check that a fresh seam key
+     arrives (`onSessionKeyed`, the lanes' `keys=` counter) before any A/V frame. Wireless C2Air (overlay
+     `20261208T1307Z` (`1b95da1`), macOS app CFBundleVersion 17): not reachable; an app relaunch, graceful or
+     `kill -9`, tears down the whole wireless stack (ocbmd `host instance changed while present … will re-arm`,
+     `[sup] host GONE (or wireless disabled) -> tearing down COMPLETE wireless stack`), so the re-issue branch does
+     not run. Wired path: not tested on device.
 
 - **No inbound `stopSession` handler.** The box declares a five-value `stopSessionReasons`
   vocabulary and then ignores the command; `disconnectReason` plumbing to the supervisor follows
@@ -316,15 +320,13 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   Source: `docs/ops/05_AUDITS.md` Finding B. Verified open 2026-08-16:
   `grep -n "pkill" tools/session_supervisor.sh`; re-read 2026-10-28.
 
-- **The sub-16-byte opcode-0 decrypt lane never advances its counter — PARTLY CLOSED (2026-10-28).**
-  The plaintext passthrough is gone: since `949112b` (2026-09-03) a `<16` byte VideoFrame body is
-  logged and skipped (`continue`) in the `else` arm of `if body_size >= 16` in the `0 =>` opcode match
-  of `crates/vendor/receiver/src/session.rs` (`screen` frame loop). What remains: that arm still does
-  not advance `counter`, so if the phone did count such a frame the box and host nonce counters would desync.
-  `docs/ops/05_AUDITS.md` §5 records the `>= 16` gate (with its nonce-advance placement) as a byte-faithful
-  port of Apple's `AirPlayReceiverSessionScreen.c`, so this may be correct as is; unresolved.
-  Source: `docs/ops/05_AUDITS.md` §"Where the agents corrected the audit" #3. Verified open 2026-08-16;
-  re-read 2026-10-28.
+- **Sub-16-byte opcode-0 screen bodies — not tested on device.** Rule: `docs/ocbm/00_PROTOCOL.md` (`seq` paragraph).
+  Open: no capture shows a phone sending such a body.
+
+- **`POST /feedback` reply schema — implemented opt-in, schema unverified.** Reply conditions:
+  `docs/carplay/02_SESSION_LIFECYCLE.md` §8. Open: the `{streams: [...]}` schema is [3P] (LIVI `feedback.rs`); which
+  CarPlaySDK message owns `timestampRawNs`, `streamConnectionID`, `sampleTime` is not established; iOS handling of the
+  reply is not tested on device.
 
 - **Resource arbitration is a one-shot `takeScreen` at RECORD and is never revisited.** There is no
   untake, no release and no re-negotiation, where both reference implementations model this as a
@@ -355,6 +357,9 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 > `crates/vendor/receiver/src/vehicle_config.rs`. It names every key both host apps emit that nothing
 > on the box reads. Grep that first.
 
+- **Box-side `in:` token validation refuses only `opus_*`.** Other unserved `in:` tokens are refused only by the macOS
+  app. Rule: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §2a.
+
 - **Seven `accessoryConfig` capability keys are still dropped by the box serde gate.**
   `enablesVideoPlayback`, `enablesEnhancedSiri`, `enablesUIContext`, `enablesUISync`,
   `enablesFileTransfer`, `enablesVehicleDataProtocol` and `enablesDCX` reach the box in YAML from
@@ -378,12 +383,12 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `grep -rn "uiContext\|changeUIContext" --include="*.rs" crates ccpa` → zero hits outside
   `vehicle_config.rs` test fixtures.
 
-- **The RCS stream-130 client-type gate is still an allowlist of one.** LogTransfer, the two
-  VehicleDataProtocol types and a CarPlayClusterControl SETUP are accepted as streams but their
-  frames are logged and dropped. Expanding it once unblocks three capabilities below.
-  Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §"Shared infrastructure" 2. Verified open 2026-08-16:
-  `grep -n "IAP_CLIENT_TYPE" crates/vendor/receiver/src/session.rs` → one UUID constant is the only
-  accept condition, with a doc comment reading "The gate is an allowlist of one".
+- **RCS stream-130: LogTransfer and CarPlayClusterControl frames are not routed.** Their SETUPs are
+  accepted as streams; frames are logged and dropped. Admission per client type:
+  `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.2.
+  Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §"Shared infrastructure" 2. Check:
+  `grep -n "fn admits_130\|fn relays" crates/vendor/receiver/src/ds_relay.rs` (a client type listed in the
+  pushed `data_streams.relay` is relayed to the host instead).
 
 - **`mainBufferedAudio` Phase B (accept + forward the stream) is unbuilt.** Phase A advertise+echo
   landed and is wired-device-proven; SETUP phase 2 still falls through to the "NOT IMPLEMENTED —
@@ -395,11 +400,25 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §5, `docs/ops/04_OPEN_ITEMS.md` step 6. Verified open 2026-08-16:
   `grep -n "Still unimplemented and therefore omitted" -A3 crates/vendor/receiver/src/session.rs`.
 
-- **`vehicleDataProtocol` / VDC route-sharing is entirely unbuilt.** The box advertises neither
-  `vehicleStateProtocol` nor `vehicleStateProtocolInfo`, never echoes the token, and no
-  VDCSchema-driven characteristic server exists.
-  Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §4 Mechanism A, `docs/host/00_MACOS_HOST_APP.md` Tier 4. Verified open 2026-08-16:
-  `grep -rn "vehicleStateProtocol" crates ccpa --include="*.rs"` → no hits in box code.
+- **`vehicleDataProtocol` / VDC route-sharing: Navigation accessory answered; open items below.**
+  State: capability status row 4 in `docs/carplay/04_CAPABILITIES_AND_CONFIG.md`; reply layout and
+  device results: `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6.
+
+  | Item | Status |
+  |---|---|
+  | `vehicleStateProtocolInfo` value shape | Partly [3P]; Apple value types not extracted (`docs/carplay/03_SDK_GROUND_TRUTH.md` §6) |
+  | [3P]-only reply points (−6735 for an unknown command and the other [3P] rows) | No Apple source read (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+  | `caraccessoryd` `echo timeout` lines with echo sent | 0 lines in two wireless runs with the echo carrying the phone's value bytes (overlay `20261208T1203Z`, app build 16; overlay `20261208T1307Z`, app build 17); lines present in runs with a re-encoded echo (app build 14). Attribution to re-encoding: inference, unverified. Counts: `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6 device results |
+  | `locationThreshold` meaning | Unknown (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+  | `'rply'` to an inbound VDP `'sync'` | Open: the app logs it and sends none; the relay carries `'rply'` (`DS_DATA` kind) but the payload shape is unresolved (`docs/carplay/05_METADATA_AND_CONTROLS.md` §5 item 1) |
+  | RCS message ceiling | ceiling = `datastream::MAX_RCS`, behaviour both directions: `docs/ocbm/00_PROTOCOL.md` DATASTREAM (`DS_ERR` 5); observed message sizes: `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6. Longer routes: not tested |
+  | macOS app restart mid-session | Phone registrations and stream lanes are app memory: a restarted app has none until the phone registers again; `updateNotify` for car-side changes is not sent meanwhile. Phone re-registration behaviour: not tested |
+  | Android hosts | `CH_DATASTREAM` constants only (`OcbmProto.kt`); no relay end, no VDP responder, no push of the three keys |
+  | Host-side raw frame capture | None: neither the box nor the macOS app writes VDP messages to disk; `get vdp` / log lines only |
+  | Frames on VehicleDataProtocol (low priority) | Not observed (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+  | Catalog and add-on accessories (VehicleMotion … NowPlayingInformation 768–2830; Seat 3840, Media 4096, ClusterContent 3072, ClusterNotifications 3328), writable / controls, `uiSync` | Opt-in in code (`set ultraprobe.*`); every type id, format, unit code [3P] LIVI only, no Simulator schema. On device: VehicleMotion / DriveState not allocated; in an Ultra session with every add-on on (app build 29) Climate / Seat, Media / NowPlayingInformation, ClusterContent, ClusterNotifications and Navigation allocated, caraccessoryd `accessoriesCount=6` for 7 advertised (absent one not determined); `uiSync` stream opened, no responder (CarPlay Ultra item below); the other catalog accessories not tested. Catalog and results: `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6 |
+
+  OPACK width/nesting caveats: `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6.
 
 - **`videoPlayback` is inert and blocked on an Apple-approval-only entitlement.** No lever, no
   `/info` advertisement, no `lunaConfig`/`videoPresetSizes`, no echo. The non-code action is
@@ -408,17 +427,156 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
   `grep -rn "videoPlayback\|lunaConfig\|videoPresetSizes" --include="*.rs" crates ccpa` → only
   `vehicle_config.rs` test fixtures.
 
-- **`fileTransfer` is blocked-untestable — even the advertise step is byte-unsafe.** The
-  `fileTransferInfo` dict's keys are unknown, as is which transport carries the chunk dict.
-  Unrelated to the iAP2 session-2 artwork assembler the box already implements.
-  Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §8. Verified open 2026-08-16:
-  `grep -rn "fileTransferInfo" crates ccpa host` → zero hits outside docs.
+- **`fileTransfer` (theme asset receive): open points.** Transfer works on device (macOS app option, wireless;
+  `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.9). Open: `fileTransferInfo` expected keys (`{}` accepted); the
+  data the header `signature` covers and verification of `certificate` / `signature`; `additions` content; use of
+  the received package by the accessory; wired run; Android hosts (no receiver).
 
-- **`uiSync` / the CarPlay Cluster Control Channel is blocked, and the cheap UUID-harvest probe has
-  not been run.** Recommended low-risk probe (not run): advertise only, then read the box's own
-  stream-130 SETUP log line for the unknown `clientTypeUUID`. One connection captures the largest unknown.
-  Source: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §9 Step A. Verified open 2026-08-16:
-  `grep -rn "uiSync\|ClusterControl" --include="*.rs" crates ccpa` → only test fixtures.
+- **CarPlay Ultra (cluster / `uiSync` / theme): the phone reports `ultraEnabled=YES` with lever set B below; Climate,
+  Radio and Vehicle apps shown on the CarPlay home screen with the VDP add-ons on; cluster stream stalls after 11–53
+  frames, cluster window black; open.**
+  In code (all off by default; pushed keys `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §What's applied vs parse-only):
+  `/info` `displayPanels` / `uiSyncInfo` / `fileTransferInfo` via `info_extensions` (served whenever pushed);
+  `uiSync` / `fileTransfer` SETUP tokens when proposed; `CarPlayUpdateData` theme asset receive in the macOS app
+  (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.9); `data_streams.relay_unlisted_except` client-type probe
+  (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.2); `display_uuids`; `0x4300` → `0x4301` with `theme_asset` and
+  Identify `TransportSupportsThemeAssets` (Bluetooth and AirPlay-tunnel arms) under `carplay_start_session` (`docs/carplay/02_SESSION_LIFECYCLE.md` §4.5);
+  manual theme catalog fetch in the macOS app (`docs/host/00_MACOS_HOST_APP.md`). Owner decision D7: the catalog fetch
+  is a manual test tool; the target source of theme assets is the iPhone. macOS app builds 25–28: cluster display
+  identifier probe `ultraprobe.clusteridentifier panel|info` and cluster knob HID `cluster_knob`
+  (`docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §What's applied vs parse-only); theme display geometry, cluster video
+  window, main view-area fit (`docs/host/00_MACOS_HOST_APP.md` CarPlay Ultra presentation); VDP add-ons
+  `climate.full`, `radio`, `clusterContent` (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6).
+
+  Device results, build-18 run (C2Air overlay `20261208T1439Z`, `fc60057`; macOS app CFBundleVersion 18; iPhone19,2 iOS 27.3, wireless):
+
+  | Step | Result |
+  |---|---|
+  | D4 vehicleMotion, driveState; D5 audioSettings | phone registered only the 16 Navigation iids; iPhone log `should not allocate accessory … ultraOnly=YES`, `ultraEnabled=NO` (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+  | D6 `displayPanels` on | main video unaffected |
+  | D7 `uisync` + `uisyncwithouttheme` | iPhone did not propose `uiSync`; `uiSyncInfo` was served; box `command response NOT OK: 'RTSP/1.0 400 Bad Request'` (twice), iPhone TEARDOWN before A/V; no new session until the macOS app was relaunched |
+
+  D7: `uiSyncInfo` is not gated on the proposal (`/info` precedes SETUP; `docs/carplay/04_CAPABILITIES_AND_CONFIG.md`
+  §What's applied vs parse-only); the 400 / TEARDOWN above is the recorded result of the `uisync` option with no
+  `uiSync` proposal. The 400 line names CSeq and command type; the app requests `MGMT_RESTART_WIRELESS` after a
+  failed wireless session (`docs/host/00_MACOS_HOST_APP.md` Session failures and wireless recovery).
+
+  Device results, build-19 run (C2Air overlay BUNDLE `commit=777db82`; macOS app build 19; iPhone19,2 iOS 27.3,
+  wireless; pushed `carplay_start_session.wireless`, `theme_assets`, `theme_asset` `44C9FA31EC:985` from the catalog
+  fetch, `display_uuids` `Center_Display`/`Cluster_Display`, `displayPanels`):
+
+  | Observation | Evidence |
+  |---|---|
+  | Identify 309 B accepted; phone reports theme support | box `RX 0x4300 … themeAssets{available=1}`; iPhone CarKit `vehicle supports theme assets: YES` (SpringBoard, CarPlay, carkitd, …) |
+  | iOS CarPlay settings offered "CarPlay Ultra" for the vehicle | owner observation (verified) |
+  | `0x4301` sent only with AP IPv6 enabled by hand; session reached SETUP | `docs/carplay/02_SESSION_LIFECYCLE.md` §4.5 device table |
+  | phone proposed `uiSync` and `fileTransfer`; neither negotiated (pushed `if_proposed` = `vehicleStateProtocol` only; no `uiSyncInfo` / `fileTransferInfo`) | box `SETUP proposed features: [… "fileTransfer", "uiSync", …]`, `SETUP negotiated: … features=["hevc", "altScreen", "viewAreas", "vehicleStateProtocol", "iAPChannel", "sessionManagement"]` |
+  | ALT screen stream for the cluster id | box `SETUP stream dict (type 111): … uuid=Cluster_Display` |
+  | not Ultra | iPhone caraccessoryd `CAFCarConfiguration … ultraEnabled=NO` |
+
+  iPhone log lines from that session (observed; meaning not established):
+  carkitd `starting wireless session with mutual auth disabled (supportsMutualAuth absent, defaulting to NO); HU may reject the session.`;
+  carkitd `evaluate asset transfer: session doesn't support file transfer`;
+  CarPlay(DashBoard) `Theme Controller not found`; `DBAssetLibrary: No asset library available for wallpaper readiness check`;
+  CarKit `No cluster display identifier found in capabilities for screen with identifier <private>`;
+  after the AirPlay tunnel identified: assistantd `Updating vehicle transportation type from: BT to: AirPlay`, then
+  `vehicle supports theme assets: NO`. With `TransportSupportsThemeAssets` on the AirPlay-tunnel Identify the line
+  stays `YES` after that transition (`docs/carplay/02_SESSION_LIFECYCLE.md` §4.5 AirPlay-tunnel result).
+
+  Current state. Test conditions: C2Air overlay `20261209T0855Z` (`6d6b790`), macOS app build 24, iPhone19,2
+  iOS 27.3, wireless; box log, app log, iPhone syslog, not archived in the repo. Lever set A = `startsession.wireless`,
+  `startsession.themeassets`, `ultraprobe`, `ultraprobe.displaypanels`, `ultraprobe.themedisplays
+  Center_Display,Cluster_Display`, `ultraprobe.themeasset 44C9FA31EC:985:19.0`, `ultraprobe.filetransfer` (reply
+  `empty`), `startsession.mutualauth` off. Lever set B (gives `ultraEnabled=YES`) = `startsession.wireless`,
+  `startsession.themeassets`, `ultraprobe`, `ultraprobe.displaypanels`, `ultraprobe.displayplugins`,
+  `ultraprobe.themedisplays Center_Display,Cluster_Display`, `ultraprobe.themeasset 44C9FA31EC:985:19.0`
+  (`filetransfer`, catalog accessories, `uisync` off). Counts below are iPhone CarAccessoryFramework
+  `ultraEnabled=` lines within the run's session (lines from the previous session's teardown excluded).
+
+  | Run | Result |
+  |---|---|
+  | set A (`displayplugins` off, no catalog accessories; two sessions, theme asset version 1 and 985) | 0 `ultraEnabled=YES`, 167 `ultraEnabled=NO` lines; theme package transferred (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.9) |
+  | set B | 99 `ultraEnabled=YES`, 0 `ultraEnabled=NO` |
+  | I1: set B + `filetransfer` + vehicleMotion / driveState, `displayplugins` off | 0 `ultraEnabled=YES`, 99 `ultraEnabled=NO` |
+  | I2: set B + `filetransfer` (accessories off) | 59 `ultraEnabled=YES`, 0 `ultraEnabled=NO` |
+  | I3: set B + vehicleMotion / driveState (`filetransfer` off) | 30 `ultraEnabled=YES`, 0 `ultraEnabled=NO` |
+  | I4: I1 levers with `displayplugins` on, `startsession.themeassets` off | iPhone `vehicle supports theme assets: NO`; SETUP proposal without `fileTransfer` / `uiSync`; box `command response NOT OK: 'RTSP/1.0 400 Bad Request'`, then iPhone TEARDOWN after RECORD (app failure kind `iphoneTeardown`, three consecutive attempts); no `ultraEnabled` line in those attempts. Cause of the 400: not determined |
+  | U1: I4 levers with `themeassets` on + `ultraprobe.uisync` | 80 `ultraEnabled=YES`, 0 `ultraEnabled=NO`; `uiSync` proposed and its stream opened (CarPlayClusterControl `07D9F906-…`, `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` enablesUISync); accessory allocation unchanged |
+  | set A + `displayplugins` + vehicleMotion / driveState + `startsession.mutualauth` on | MFi4 mutual auth requested; `auth-setup FAILED: BadInput`, session failed before RECORD (`docs/carplay/02_SESSION_LIFECYCLE.md` §4.5) |
+
+  Lever effects: `ultraprobe.displayplugins` switches `ultraEnabled` (I1 vs I2/I3); `startsession.themeassets` is
+  required for the session to reach streaming with this set (I4); `filetransfer`, the catalog accessories and
+  `uisync` do not change `ultraEnabled`. `ultraprobe`, `displaypanels`, `themedisplays`, `themeasset`: not removed
+  individually (not tested).
+
+  Common to every `ultraEnabled=YES` session (B, I2, I3, U1): caraccessoryd
+  `-[CAFCarConfiguration configureDisabledASCFromSessionConfig:featureDenyList:]`, then
+  `-[CAFASCAvailability isDisabledForSessionConfig:featureDenyList:] … capabilityMode=2`; Navigation
+  `shouldAlloc=NO disabledASC=NO ultraOnly=NO`; with the accessories advertised (I3, U1) VehicleMotion / DriveState
+  `shouldAlloc=NO disabledASC=NO ultraOnly=YES` (not allocated, `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6);
+  CarKit `No cluster display identifier found in capabilities for screen with identifier <private>, using default
+  showsInstruments: NO` in every capture (110–142 lines), `Found a cluster display identifier` 0; screen classic
+  CarPlay. Without `uisync` (B, I2, I3) the phone retries the CarPlayClusterControl remote control session about
+  once per second: CarKit `createRemoteControlSession for channel uuid: 07D9F906`, airplayd
+  `carEndpoint_CreateRemoteControlSession:10968: false condition` (46–78 lines per session); I1 (`ultraEnabled=NO`)
+  and U1: 0 such lines in the session.
+
+  Device results, builds 25–27. Test conditions: C2Air overlay `20261209T1151Z`, iPhone19,2 iOS 27.3, wireless, lever
+  set B (with `displaypanels`, `displayplugins`) plus the options named per row; box log, app control-socket replies,
+  iPhone syslog, not archived in the repo.
+
+  | App build, run | Result |
+  |---|---|
+  | 25, B (baseline), B + `clusteridentifier panel`, B + `clusteridentifier info`, B + `clusterknob`, B with main 1920×720 (five sessions) | every session streamed; `ultraEnabled=YES`; `info` run: box `[info] extensions served: [… "showsInstrumentsIdentifier"]`. CarKit in every capture: `No cluster display identifier found in capabilities for screen …` with `using default showsInstruments: NO` and `: YES` in equal counts (one per screen); `Found a cluster display identifier` 0 in all five. Alt stream: SETUP type 111 `uuid=Cluster_Display` (alt 1280×480, displayPanels cluster entry `showsInstruments = 1`); iPhone log screen description `initialURL = "maps:/car/instrumentcluster/map"`; box `ALT screen(111): default-OFF (box forward-gated until nav toggled on)`, alt frames forwarded only after the cluster Map command. Main 1920×720: video fills the frame |
+  | 26, B + `themegeometry` + `clustervideo on` (three sessions) | theme geometry in force: main and cluster 1920×720, 311×116 mm, density 157 (`get session` `ultraPresentation.themeGeometry`); main video full frame; cluster gate opened at session start; cluster window decoded 1920×720, 51 / 49 / 11 frames, then `stalled`, window black |
+  | 26, B, `themegeometry` and `clustervideo` off (user main 1920×1080) | coded 1920×1080, phone view area 1920×720@0,0; main window fitted to the view area (`mainCrop.active`; `docs/carplay/06_AV_PIPELINE.md` multi-stream §3) |
+  | 27, classic: `climate` only, `startsession` / `displaypanels` / `displayplugins` off | Climate not allocated (`ultraOnly=YES`); 10 Climate iids registered; no climate control in the CarPlay UI (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+  | 27, B + `themegeometry` + `clustervideo on` + `climate`, `climate.full`, `nowPlayingInformation`, `radio` (two sessions) | `ultraEnabled=YES`; Climate / Seat allocated, driver / passenger temperatures on the main screen, `veh set climate.driverTargetC 25` shown live; NowPlayingInformation title / artist / album and transport controls `should not allocate … ultraOnly=YES forCarPlay=NO`; radio tune controls: no log line; cluster window 49 / 53 frames then `stalled`, black (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+
+  | 28, B + `themegeometry` + `clustervideo on` + `climate`, `clusterContent` | `climate.full` with them: config 67017 B > 65514, save refused (`docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §What's applied vs parse-only); ClusterContent / ClusterNotifications iids registered; cluster window 52 frames then `stalled`, black (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+  | 29, B + `themegeometry` + `clustervideo on` + every VDP add-on (config saved, 58474 B on the box) | 67 iids registered; Radio, Climate and Vehicle apps on CarPlay home page 3; Radio app tunes the OCBM FM stations; climate target shown; `uiSync` stream opened, 1 phone message, DashBoard UISync session on `Cluster_Display`, no reply; cluster window 46 frames then `stalled`, black, with a Maps route active (`docs/carplay/05_METADATA_AND_CONTROLS.md` §1.6) |
+
+  CarKit (iPhone19,2 iOS 27.3 (24C5049f), Xcode iOS DeviceSupport symbols, `docs/ops/03_REFERENCE_INDEX.md` §D):
+  `-[CARDisplayInfo _showsInstrumentsFromCapabilitiesWithIdentifier:defaultValue:]` @0x1c30e0c84 takes only the
+  screen identifier and the default; it obtains the capabilities through a class-level message (process-global
+  object; selector stubs not resolved in this image) and compares the identifier with its
+  `showsInstrumentsIdentifier` entry; the per-screen `/info` dictionary is not an argument.
+  Source of that object: unverified; candidate: the per-vehicle capabilities carkitd fetches from Apple
+  (`fetchCapabilitiesWithCertificateSerialNumber:clusterAssetIdentifier:`); no carkitd binary read.
+  [3P] LIVI: Ultra cluster content through VDP accessories (`cluster.rs`), not URLs; classic cluster through
+  `initialURL` / `showUI` `maps:/car/instrumentcluster…`.
+
+  Open: cluster stream stall (11–53 frames received, then none; window black; also with a Maps route active and
+  ClusterContent allocated; cause not determined); `uiSync` responder (the phone's first message gets no reply;
+  message content not decoded); caraccessoryd `accessoriesCount=6` for 7 advertised accessories (absent one not
+  determined); OEM icon set (base64 cap 48000 B) plus every Ultra lever can exceed the 65514 B SUBSCRIBE limit; the source of
+  the capabilities CarKit reads `showsInstrumentsIdentifier` from (neither `/info` placement changed the log line);
+  the allocation gate for `ultraOnly` accessories (Climate / Seat allocated in build 27 Ultra sessions,
+  VehicleMotion / DriveState not allocated in build 24 runs; condition not determined); NowPlayingInformation
+  title / artist / album and transport controls (`forCarPlay=NO` in build 27 runs; build 29 extracts carry no such
+  line, not checked against the full log); radio tune controls from the phone: no control request received in build 27 runs, build 29 not checked.
+  Not determined: the cause of the I4 400. MFi4 mutual
+  authentication: not implemented (`docs/ocbm/01_ROLES_AND_MFI_SOURCE.md`). Theme package structure: `docs/carplay/05_METADATA_AND_CONTROLS.md` §1.9.
+  Not run: wired `0x4301`; AP IPv6 marker and link-local wireless classification (main `6132057`) on device.
+  [3P] LIVI session path: 0x4301 param 7 theme asset `{identifier, version}` taken from Apple's asset catalog; a
+  theme with Center + Cluster displays; `uiSyncInfo` only with a theme.
+  [3P] GM Silverado EV 470 (Cinemo r17) GMCarPlay: no `uiSync` / `vehicleStateProtocol` in GM code or the Cinemo
+  SDK; SDK theme-asset fields (`SUPPORTS_THEME_ASSETS`, `CarPlayAvailability` `ThemeAssetsAttributes`,
+  `CarPlayStartSession` `AssetInformation`) unused by GM; GM 0x4301 sets public key, port, source version, device
+  id, wired/wireless attributes only; cluster = `displayPanels` MainPanel / ClusterPanel (`showsInstruments`,
+  displayType 2) + alt screen `CARPLAY_SCREEN_URLS_INSTRUMENT_CLUSTER` URL.
+  **L07 desk comparison (0x4300/0x4301, recorded pre-OCBM wired run vs LIVI [3P]).** Recorded wired run (pre-OCBM
+  `ncm_carplayd` activity log outside the repo, `ACTIVITY_LOG.md:303-347`): NCM was up, the phone ND-resolved the
+  0x4301 address on ncm1, sent no SYN to :5000 (code comment `crates/vendor/iap2-core/src/message.rs:15-22` matches).
+  Candidate causes, and the current OCBM `0x4301` (§4.5 there):
+
+  | # | Recorded run | LIVI / Apple spec | OCBM now |
+  |---|---|---|---|
+  | C1 | variant A lacks params 3, 4, 5 | 3, 4, 5 required [APPLE] | 3, 4, 5 always sent |
+  | C2 | param 4 = 32 raw bytes | utf8; LIVI sends the pairing-id UUID string [3P] | pairing id UTF-8 |
+  | C3 | address = bridged third host, proxy ND | fe80 of the interface facing the phone [3P] | own `ncm0` / AP-interface fe80 |
+  | C4 | srcvers "320.17", placeholder device id | "950.7.1"; id = Bonjour deviceid [3P] | `320.17` unless pushed; Bonjour deviceid |
+  | C5 | BT: pair declared, 0x4300 never answered | 0x4301 always answers 0x4300 [3P] | answered once an address exists (Bluetooth: device-observed) |
 
 - **DCX is investigation-only — no spatial/APAC pipeline exists anywhere in the tree.** The acronym,
   the `/info` placement and the exchange's wire shape are all open; the doc says write no code
@@ -509,31 +667,16 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 > serial. Not re-evaluated; UNVERIFIED. `message.rs` now derives the accessory name suffix from the Wi-Fi MAC,
 > falling back to the box serial, so the serial half may be stale.)*
 
-- **Identify param 30 declares only subs 0 and 1, so road/destination names cannot populate.**
-  Apple's sub 8 `MaxLaneGuidanceStorageCapacity` reads "Must be included to receive Lane Guidance
-  instructions", and subs 2/3 gate `CurrentRoadName`/`DestinationName`. State 2026-10-19:
-  - Holds: param 30 still declares only subs 0/1 (`message.rs:821-829`) and is ungated; road/destination
-    names remain unpopulated.
-  - Does NOT hold: the former claim "`lane_guidance` is inert" is CONTRADICTED BY THE CODE DESIGN (see
-    [False claims](#false-claims-found-while-verifying)). `lane_guidance` is a
-    `Trigger::RidesOn("route_guidance")` feature at tier `extended` (`features.rs:496-499`), declared in
-    param 7 as `0x5204`; the archived `2026-07-25_SUCCESS_metadata_declaration_accepted.txt:22` shows
-    `lane_guidance` in the accepted declaration.
-  - Live 2026-10-19: 0x5204 DID arrive at tier extended on the tunnel arm without param 30 sub 8 (box
-    counted 9 and 16 in two bursts; app Lanes card populated). No archived raw capture: no file under
-    `docs/ops/captures/` contains `0x5204`/LaneGuidance data, only the 07-25 declaration line. UNVERIFIED
-    (no archived evidence) as a file.
-  Source: `docs/carplay/03_SDK_GROUND_TRUTH.md` §8 item 1. Verified open 2026-08-16:
-  `grep -n "route_guidance as sub" -A8 crates/vendor/iap2-core/src/message.rs` → the emitter pushes
-  only `sub::IDENTIFIER` and `sub::NAME`.
+- **Identify param 30 limit subs 2-8 — app-pushed; AirPlayTunnel arm accepted on device, Usb arm not tested on
+  device.** Arms, keys and emitter: `docs/carplay/04_CAPABILITIES_AND_CONFIG.md` §2a; device result:
+  `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.8. Open: Usb arm; whether sub 8 gates 0x5204 (0x5204 arrived without
+  sub 8: live 2026-10-19, tier extended, tunnel arm; no archived capture, UNVERIFIED as a file).
 
-- **Param 30 is still UNGATED across all three transports, which blocks its expansion.** Growing it
-  today also grows the byte-pinned BT-time `Wireless` Identify; the doc states gating to
-  `AirPlayTunnel` first is "a prerequisite, not an option".
-  Source: `docs/carplay/03_SDK_GROUND_TRUTH.md` §8 item 2. Verified open 2026-08-16:
-  `grep -n "ROUTE_GUIDANCE_DISPLAY_COMPONENT" crates/vendor/iap2-core/src/message.rs` → the emitter
-  `push(…)` sits in a bare block with no `matches!(transport, …)` guard; the gate exists only as a
-  commented-out `ROLLBACK` suggestion above it.
+- **Route guidance absent after a mid-route reconnect — observed, cause unknown.** Wireless CarPlay, Apple Maps route
+  active (C2Air V821B; overlay `20261208T1307Z` (`1b95da1`); macOS app CFBundleVersion 17; iPhone19,2 iOS 27.3): in 2
+  of 3 reconnects iPhone Maps(CarPlay) logged `navigationOwnershipChangedTo: None` and the box received no route
+  guidance (no `route_guidance:` line) in that session; in the third, ownership returned to `iOS` and guidance resumed.
+  Cause: unknown, under investigation. Route model: `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.8.
 
 - **RouteGuidance selectors — selector 3 (ExitInfo) VERIFIED LIVE 2026-10-19; selectors 4/5 untested.**
   *(Supersedes the 2026-10-19 morning code-read entry "subscribes selectors 0/1/2 only, so ExitInfo ...
@@ -580,9 +723,38 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 
 - **C-4 — vehicle status (Identify param 21, `0xA100`/`0xA101`/`0xA102`) not declared on a device.** Box
   half in code (`features.rs` opt-in row `vehicle_status`, `docs/carplay/05_METADATA_AND_CONTROLS.md`
-  §2.1, §5.9). Open: a device run that declares `vehicle_status` only (no data), checking for `0x1D03`,
-  which is unrecoverable within a session.
+  §2.1, §5.9). App half in code: the macOS app emits `metadata.add: [vehicle_status]` with `iapConfig.vehicleStatus`
+  and answers `0xA100` with `0xA101` (`host/MacHost/carlink_macOS/Vehicle/AccessoryFeeds.swift` `VehicleStatusFeed`).
+  Open: a device run that declares `vehicle_status`, checking for `0x1D03`, which is unrecoverable within a session.
   Verified: `grep -n "AccessoryFeed" crates/vendor/iap2-core/src/features.rs`.
+  - **`0xA101` params 26 `ChargingParameter` / 27 `ConsumptionParameter` (O03) — host-authored in code; not tested on device.**
+    Builder, keys, estimate rules, override: `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.9 "EV routing".
+    Evidence for the JSON shape:
+
+    | Source | Fact |
+    |---|---|
+    | Simulator spec archive (`tools/i2mspec_dump.py --message 0xA101 --text`) | 26/27 `utf8`, "JSON encoded as string"; the EV `model_id` must be present. No key list, no `model_id` value |
+    | Apple `INGetCarPowerLevelStatusIntentResponse` `chargingFormulaArguments` / `consumptionFormulaArguments` (developer.apple.com) | `[String: Any]`; "`model_id` is a mandatory key"; no other key documented |
+    | [3P] egmp-carplay-ev-routing `docs/CONTRACTS.md`, `docs/PROFILE.md` | `model_id` 12582922 (26) / 12582921 (27), `vehicle_parameters` key names, array lengths, compact UTF-8 JSON + trailing NUL in every `0xA101`; `efficiency_factor` 0.95, `vehicle_auxiliary_power_w` 400 W |
+    | [3P] OpenAutoLink | same ids and keys; 4096-byte limit; flat estimate; 26/27 under param-21 sub 21 |
+
+    Unresolved (both [3P] sources): meaning of `energy_w_per_h` and `efficiency_factor`; index axis of
+    `vehicle_consumption_values_wh_per_m`. Build-18 device run: iOS received the 0xA101 and Maps reported EV routing
+    available; route attributes built without a vehicle (`No vehicle selected in VirtualGarage`); open: onboard the
+    vehicle in the Maps UI (owner action), then check arrival battery (log lines: `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.9).
+    GM firmware [3P]: Silverado EV 470 (Cinemo r17) GMCarPlay `com/gm/server/iap2/feature/VehicleStatus.java`
+    sends `OutsideTemperature` only (`publishIdentity` bitmask 2; Cinemo `IAP_VEHICLE_STATUS_PARAM_BITS`: RANGE 1,
+    OUTSIDETEMPERATURE 2, RANGEWARNING 4, ELECTRICCHARGEINFO 8, MAXRANGEINFO 16); no 26/27 setter callers outside
+    `com/cinemo/sdk`; no `model_id` in the image's apk/jar dex or `os/*/etc`. CT5 GMCarPlay
+    (`reference/gm_cinemo/jadx_GMCarPlay_CT5_AAOS14/`): `OutsideTemperature` only. Y175/Y177/Y181B images are
+    Cinemo r14 pre-EV SDK builds, not EV data points.
+- **`0x5003` SetNowPlayingInformation seek and `0xAE03` PowerSourceUpdate — 0x5003 applied by iOS on the AirPlayTunnel
+  arm (`docs/carplay/05_METADATA_AND_CONTROLS.md` §5.9 "Device run — build 17"); 0x5003 Usb arm and 0xAE03 not tested
+  on device.**
+  Opt-in rows `now_playing_set` (both table-driven arms; adds subscribe selector 13 and the `setElapsedAvailable`
+  record) and `power_source` (Usb arm only), each changing only param 6 (`message.rs` test
+  `add_now_playing_set_and_power_source_change_only_param6`). The app authors both bodies
+  (`Vehicle/AccessoryFeeds.swift` `NowPlayingSetter`, `PowerSourceFeed`). Detail: `docs/carplay/05_METADATA_AND_CONTROLS.md` §5.9.
 
 - **What flips `CarPlayAppListAvailable` from 0 Unknown to 2 Accepted is still UNDETERMINED, and the
   proposed Simulator experiment was never run.** It needs no box work. Related known difference,
@@ -781,15 +953,12 @@ canonical control, box-autonomous page-on-boot) are **not** open items and are n
 > `host/ocbm-host` `do_hello` now sends `host_instance_nonce()` rather than a constant, so that one looks
 > CLOSED; `sendHello()` in `OCBMClient.swift` and `FieldInfo.inertKeys` were not re-evaluated, UNVERIFIED.)*
 
-- **`AppDelegate.carPlayView(_:didMultiTouchTwo:)` is an empty stub — pinch and two-finger scroll are
-  captured and dropped.** `CarPlayView` emits the delegate from nine sites; `AppDelegate` implements
-  it with `{}`. The gap is host-side only: `docs/host/00_MACOS_HOST_APP.md` Tier 1 #5
-  records the box side as landed (carplayd advertises Apple's 12-B two-finger descriptor when
-  `hidConfig.touchScreenSupportsMultiTouch` is set) and the host side as open. Only the in-code comment beside the
-  stub (`AppDelegate.swift`) still blames the box.
-  Source: `docs/carplay/06_AV_PIPELINE.md` §5 Phase 2, `docs/host/00_MACOS_HOST_APP.md` Tier 1 #5, `R-15-1`, `R-17-1`. Verified open 2026-08-16:
-  `grep -rn "didMultiTouchTwo" host/MacHost/carlink_macOS/App/*.swift` → nine emit sites in
-  `CarPlayView.swift`, one implementation in `AppDelegate.swift` with an empty body.
+- **Multi-touch handler (macOS), `AppDelegate.carPlayView(_:didMultiTouchTwo:)`.** CarPlay: two-finger
+  points go out as `sendTouch` per finger when the pushed config arms `touchScreenSupportsMultiTouch`
+  (`OCBM.configArmsMultiTouch`); otherwise one log line and nothing sent. Android Auto: the same points become
+  multi-pointer TouchEvents (`AAMultiTouch`, `docs/androidauto/01_SESSION_AND_AV.md`). Bench verbs `drag`, `pinch`, `scroll` (two-finger: CarPlay only) and
+  `set multitouch` drive it (`docs/host/00_MACOS_HOST_APP.md`). CarPlay device result: `docs/host/00_MACOS_HOST_APP.md`
+  bench verbs; Android Auto: not tested on device.
 
 - **Touch aspect is still derived from the advertised/persisted resolution, not from the decoded
   frame.** `CarPlayView.videoAspect` — which defines `videoRect` and therefore every normalized touch
@@ -1084,8 +1253,7 @@ shipped in the current tree. Listed here to retire the stale "open" claims.
   Verified: `grep -n "right_hand_drive" crates/vendor/receiver/src/info.rs`.
 - **The macOS app pushes `hidConfig.touchScreenSupportsMultiTouch`** (default `false`, emitted in the
   `hidConfig` block of the `yaml` document in `host/MacHost/carlink_macOS/App/SettingsWindow.swift`, not by
-  `iapConfigYAML`). The other half of the gap, the
-  empty `AppDelegate.carPlayView(_:didMultiTouchTwo:)` stub, is still open (see above).
+  `iapConfigYAML`). Host handler: `AppDelegate.carPlayView(_:didMultiTouchTwo:)` (see above).
   Verified: `grep -n "touchScreenSupportsMultiTouch" host/MacHost/carlink_macOS/App/SettingsWindow.swift`.
 - **The USB read loop no longer clears the pipe on a timeout.** `USBTransport.swift` takes the
   `kUSBTransactionTimeout` arm with `continue` and an explicit "NO ClearPipeStallBothEnds" comment; the error
@@ -1244,7 +1412,7 @@ not fixed: this index changes no other document.
     Lanes card populated); no archived raw capture.
   - The tree supports that `lane_guidance` is declared and rides `route_guidance` (`features.rs:496-499`);
     `message.rs:771` carries a "CORRECTED" note and no longer asserts "can never send" as fact.
-  - The param-30 expansion is still open; the *reason* stated for it is empirically wrong.
+  - The param-30 limit subs 2-8 are app-pushed ([iAP2 & metadata](#iap2--metadata)); 0x5204 arrived without sub 8 (`R-49-10`).
   Verified 2026-08-16: `grep -n "0x5204" ../ops/05_AUDITS.md ../carplay/03_SDK_GROUND_TRUTH.md`;
   `grep -n "iOS can never send" crates/vendor/iap2-core/src/message.rs`.
 
@@ -1259,12 +1427,9 @@ not fixed: this index changes no other document.
 
 Two further items are open with a **wrong stated cause** (do not plan work from the stated cause):
 
-- **docs/host/00_MACOS_HOST_APP.md Tier 1 #5 blames the box** ("the box only advertises a single-touch HID descriptor").
-  (superseded: Tier 1 #5 now states that the box side landed and only the host `didMultiTouchTwo` stub is open; only
-  the in-code comment in `AppDelegate.swift` still blames the box.) The
-  box ships Apple's two-finger descriptor with a unit test against Apple's fill order; the gap is
-  entirely host-side. The same stale claim appears as an in-code comment beside
-  `didMultiTouchTwo`. Verified 2026-08-16:
+- **Multi-touch cause (docs/host/00_MACOS_HOST_APP.md Tier 1 #5).** The box ships Apple's two-finger descriptor
+  with a unit test against Apple's fill order; the macOS host handler `didMultiTouchTwo` sends per-finger
+  `INPUT_TOUCH` when armed (device result: `docs/host/00_MACOS_HOST_APP.md` bench verbs). No in-code comment beside it blames the box.
   `grep -n "touchscreen_multi_descriptor\|multi_touch()" crates/vendor/receiver/src/info.rs`.
 - **`crates/vendor/eld-codec/csrc/eld_shim.c`'s opening comment still narrates `AACENC_SBR_MODE` as
   "left at -1 (auto)"** eighteen lines above the call that pins it to 0. The comment describes the old

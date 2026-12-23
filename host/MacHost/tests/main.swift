@@ -3177,6 +3177,72 @@ do {
     check(t.snapshot.consecutiveFailures == 0, "ABSENT after an already-closed ending records nothing (catches: ABSENT reopening an attempt)")
 }
 
+section("SessionFailureTracker — wireless teardown after 400, no new session ⇒ box wireless restart (build-18 defect)")
+do {
+    // The 2026-12-08 sequence (box-20261208-055047.log:1251-1274): RECORD, two 400s, the iPhone's
+    // TEARDOWN, event channel EOF, the supervisor's transport-cleared line, phone ABSENT — then nothing
+    // until the app was relaunched. The app must now ask the box for MGMT_RESTART_WIRELESS.
+    let box = SyntheticOCBMBox()
+    let c = OCBMClient(transport: box)
+    c.sessionConfig = Data("name: \"T\"\n".utf8)
+    c.connect()
+    check(waitUntil(3.0) { box.subscribeCount == 1 }, "synthetic box subscribed")
+    func restarts() -> Int {
+        box.snapshot.received.filter { $0.channel == OCBM.chMgmt && $0.payload == [OCBM.mgmtRestartWireless] }.count
+    }
+    let t = SessionFailureTracker()
+    let pending = Mutex<[@Sendable () -> Void]>([])
+    t.schedule = { _, work in pending.withLock { $0.append(work) } }
+    t.onWirelessRestart = { [weak c] _ in c?.boxRestartWireless() }
+    let logged = Mutex<[String]>([])
+    t.onLog = { _, l in logged.withLock { $0.append(l) } }
+    func runPending() {
+        let w = pending.withLock { p -> [@Sendable () -> Void] in defer { p.removeAll() }; return p }
+        w.forEach { $0() }
+    }
+    func failedWirelessSession() {
+        t.notePhonePresent(true)
+        t.noteBoxLine("[session] RECORD: session-focus handshake sent (requestUI=true, takeScreen=true)")
+        t.noteBoxLine("[session] RECORD done")
+        t.noteBoxLine("[events] command response NOT OK: 'RTSP/1.0 400 Bad Request'")
+        t.noteBoxLine("[events] command response NOT OK: 'RTSP/1.0 400 Bad Request'")
+        t.noteBoxLine("[session] full TEARDOWN reason=host-request — stopping stream threads + resetting session state")
+        t.noteBoxLine("[events] reader: EOF — iPhone closed the event channel")
+        t.noteBoxLine("[sup] wireless session ended (transport flag cleared) -- resetting health state")
+        t.notePhonePresent(false)
+    }
+
+    failedWirelessSession()
+    check(waitUntil(1.0) { pending.withLock { $0.count } == 1 }, "the failure arms one delayed restart (catches: no recovery path)")
+    runPending()
+    check(waitUntil(2.0) { restarts() == 1 }, "no new session within the delay ⇒ one MGMT_RESTART_WIRELESS reaches the box, got \(restarts())")
+    check(logged.withLock { $0 }.contains { $0.hasPrefix("WIRELESS RECOVERY: restarting the box wireless stack (1/2)") },
+          "the restart is logged with its budget")
+
+    // The phone comes back before the timer: nothing is sent.
+    failedWirelessSession()
+    check(waitUntil(1.0) { pending.withLock { $0.count } == 1 }, "second failure arms again")
+    t.notePhonePresent(true)
+    runPending()
+    box.drain()
+    check(restarts() == 1, "a new attempt before the timer cancels the restart (catches: restarting a live session)")
+    t.notePhonePresent(false)
+
+    // Budget: one more restart, then none until a session streams.
+    failedWirelessSession(); _ = waitUntil(1.0) { pending.withLock { $0.count } == 1 }; runPending()
+    check(waitUntil(2.0) { restarts() == 2 }, "second restart within the budget")
+    failedWirelessSession(); box.drain()
+    check(pending.withLock { $0.isEmpty } && restarts() == 2, "budget spent ⇒ no third restart (catches: an endless restart loop)")
+    t.notePhonePresent(true); t.noteBoxLine("[session] RECORD done"); t.noteStreaming(true)
+    t.noteBoxLine("[session] full TEARDOWN reason=host-request — stopping stream threads + resetting session state")
+    t.noteBoxLine("[sup] wireless session ended (transport flag cleared) -- resetting health state")
+    t.notePhonePresent(false)
+    check(pending.withLock { $0.isEmpty }, "a session that streamed and ended does not trigger a restart (catches: overriding a user disconnect)")
+    failedWirelessSession()
+    check(waitUntil(1.0) { pending.withLock { $0.count } == 1 }, "streaming reset the budget")
+    c.disconnect()
+}
+
 section("SessionFailureTracker — ABSENT/teardown-line race, unexplained teardown, phone come-and-go")
 do {
     let t = SessionFailureTracker()
@@ -3543,13 +3609,176 @@ do {
           "unchecked: a caution in its row, not a fault badge")
 }
 
+section("Ultra probe D1 — proposed SETUP features: parse, log line, tracker")
+do {
+    let req = AirPlaySetupSession.toBinary(
+        ["deviceID": "AA:BB", "features": ["viewAreas", "vehicleStateProtocol", "videoPlayback"]])
+    check(AirPlaySetupSession.proposedFeatures(req) == ["viewAreas", "vehicleStateProtocol", "videoPlayback"],
+          "features array is read verbatim, in order")
+    check(AirPlaySetupSession.proposedFeatures(AirPlaySetupSession.toBinary(["deviceID": "x"])) == nil,
+          "no features key → nil")
+    check(AirPlaySetupSession.proposedFeatures(AirPlaySetupSession.toBinary(["features": "hevc"])) == nil,
+          "features that is not an array → nil")
+    check(AirPlaySetupSession.proposedFeatures([]) == nil, "empty request → nil")
+    // The app's line: the list as the box logs it, plus the three presence flags.
+    check(SetupProposal.logLine(["viewAreas", "vehicleStateProtocol", "videoPlayback"])
+            == "SETUP proposed features: [\"viewAreas\", \"vehicleStateProtocol\", \"videoPlayback\"] (vsp=yes uiSync=no videoPlayback=yes)",
+          "log line: verbatim list + the three flags")
+    check(SetupProposal.logLine(["uiSync"]) == "SETUP proposed features: [\"uiSync\"] (vsp=no uiSync=yes videoPlayback=no)",
+          "log line: uiSync flagged")
+    check(SetupProposal.logLine([]) == "SETUP proposed features: [] (vsp=no uiSync=no videoPlayback=no)",
+          "log line: empty list")
+    check(SetupProposal.logLine(nil)
+            == "SETUP proposed features: [] (vsp=no uiSync=no videoPlayback=no) [request has no features array]",
+          "log line: request without a features array says so")
+
+    // One log line + one callback per phase-1 request; none for a phase-2 (streams) request.
+    for mode in [AirPlaySetupSession.Mode.author, .echo] {
+        let drv = AirPlaySetupSession(config: VehicleConfig(), mode: mode)
+        var lines: [String] = []
+        var seen: [[String]?] = []
+        drv.log = { lines.append($0) }
+        drv.onProposedFeatures = { seen.append($0) }
+        let local = AirPlaySetupSession.toBinary(["enabledFeatures": [String](), "timingPort": 50001])
+        _ = drv.onSetup(local: local, req: req)
+        check(lines.filter { $0.hasPrefix("SETUP proposed features:") }.count == 1 && seen.count == 1,
+              "\(mode): exactly one proposed-features line per phase-1 request")
+        check(drv.lastProposedFeatures == ["viewAreas", "vehicleStateProtocol", "videoPlayback"],
+              "\(mode): last proposed list is kept")
+        _ = drv.onSetup(local: AirPlaySetupSession.toBinary(["streams": [Any]()]),
+                        req: AirPlaySetupSession.toBinary(["streams": [["type": 110]]]))
+        check(lines.filter { $0.hasPrefix("SETUP proposed features:") }.count == 1 && seen.count == 1,
+              "\(mode): a phase-2 request logs nothing")
+        _ = drv.onSetup(local: local, req: AirPlaySetupSession.toBinary(["deviceID": "x"]))
+        check(seen.count == 2 && seen[1] == nil && drv.lastProposedFeatures == nil,
+              "\(mode): a second phase-1 request without features replaces the list with nil")
+    }
+
+    var st = UltraProbeState()
+    check(st.snapshot["setupProposedFeatures"] is NSNull, "get session: null before any SETUP")
+    st.noteProposed(["hevc", "vehicleStateProtocol"])
+    check(st.snapshot["setupProposedFeatures"] as? [String] == ["hevc", "vehicleStateProtocol"],
+          "get session: the last proposed list, verbatim")
+    let flags = st.snapshot["setupProposed"] as? [String: Any]
+    check(flags?["vehicleStateProtocol"] as? Bool == true && flags?["uiSync"] as? Bool == false
+            && flags?["videoPlayback"] as? Bool == false && flags?["requests"] as? Int == 1,
+          "get session: presence flags + request count")
+    check(JSONSerialization.isValidJSONObject(st.snapshot), "snapshot serialises as JSON")
+}
+
+section("Ultra probe — setting → VehicleConfig → YAML and SETUP echo")
+do {
+    // YAML: emitted only when on (the blocks themselves: VDPTests, "pushed configuration").
+    check(VDPInfo.pushedYAML(enabled: false) == "", "setting off emits nothing (default document unchanged)")
+    check(VDPInfo.pushedYAML(enabled: true).hasPrefix("data_streams:\n  relay:\n"), "setting on emits the VDP blocks")
+    // Setting round-trip through the structured config (the value SETUP authoring reads).
+    check(VehicleConfig().ultraProbeVehicleState == false, "default off")
+    var cfg = VehicleConfig(enablesHEVC: true)
+    cfg.ultraProbeVehicleState = true
+    let data = try! JSONEncoder().encode(cfg)
+    let back = try! JSONDecoder().decode(VehicleConfig.self, from: data)
+    check(back == cfg && back.ultraProbeVehicleState, "ultraProbeVehicleState survives an encode/decode round trip")
+    check(cfg != VehicleConfig(enablesHEVC: true), "the setting participates in config equality")
+
+    // G4: echoed only when proposed AND on; position after mainBuffered.
+    let proposedWith = ["hevc", "vehicleStateProtocol", "uiSync"]
+    let off = VehicleConfig(enablesHEVC: true, enablesMainBufferedAudio: true)
+    var on = off
+    on.ultraProbeVehicleState = true
+    check(off.enabledFeatures(proposed: proposedWith) == off.enabledFeatures(), "off + proposed → unchanged")
+    check(on.enabledFeatures(proposed: ["hevc", "uiSync"]) == off.enabledFeatures(), "on + not proposed → unchanged")
+    check(on.enabledFeatures(proposed: nil) == off.enabledFeatures(), "on + no features array → unchanged")
+    check(on.enabledFeatures(proposed: proposedWith) == ["hevc", "mainBuffered", "vehicleStateProtocol"],
+          "on + proposed → appended after mainBuffered")
+    check(on.enabledFeatures() == off.enabledFeatures(), "enabledFeatures() itself never carries the token")
+
+    // Authoring: byte-identical to the pre-probe author whenever the probe is off or not proposed.
+    let boxLocalOff = AirPlaySetupSession.toBinary(
+        ["enabledFeatures": ["hevc", "mainBuffered", "iAPChannel"], "timingPort": 50001, "eventPort": 50002])
+    let legacy = AirPlaySetupSession.authorPhase1(local: boxLocalOff, config: off)
+    check(AirPlaySetupSession.authorPhase1(local: boxLocalOff, config: off, proposed: proposedWith) == legacy,
+          "probe off: authored bytes identical with or without a proposal")
+    check(AirPlaySetupSession.authorPhase1(local: boxLocalOff, config: on, proposed: ["hevc"]) == legacy,
+          "probe on, token not proposed: authored bytes identical")
+    // Probe on + proposed: the box's local carries the token before its box-only tokens; the host
+    // authors the same ordered list, so the oracle is clean.
+    let boxLocalOn = AirPlaySetupSession.toBinary(
+        ["enabledFeatures": ["hevc", "mainBuffered", "vehicleStateProtocol", "iAPChannel", "sessionManagement"],
+         "timingPort": 50001, "eventPort": 50002])
+    let authored = AirPlaySetupSession.authorPhase1(local: boxLocalOn, config: on, proposed: proposedWith)
+    check((AirPlaySetupSession.parseDict(authored)?["enabledFeatures"] as? [String])
+            == ["hevc", "mainBuffered", "vehicleStateProtocol", "iAPChannel", "sessionManagement"],
+          "probe on + proposed: token authored once, box-only tokens kept last")
+    check(AirPlaySetupSession.oracleDiff(authored: authored, local: boxLocalOn).isEmpty, "oracle clean")
+    // A box that echoed the token while the app's config has the probe off is a visible divergence,
+    // not a silently preserved box-only token.
+    let stray = AirPlaySetupSession.authorPhase1(local: boxLocalOn, config: off, proposed: proposedWith)
+    check((AirPlaySetupSession.parseDict(stray)?["enabledFeatures"] as? [String])
+            == ["hevc", "mainBuffered", "iAPChannel", "sessionManagement"],
+          "probe off in the app: the token is not authored even if the box's local has it")
+    // End to end through onSetup.
+    let drv = AirPlaySetupSession(config: on, mode: .author)
+    let out = drv.onSetup(local: boxLocalOn,
+                          req: AirPlaySetupSession.toBinary(["features": proposedWith]))
+    check((AirPlaySetupSession.parseDict(out)?["enabledFeatures"] as? [String])?.contains("vehicleStateProtocol") == true,
+          "onSetup reads the request's features and authors the echo")
+    let out2 = drv.onSetup(local: boxLocalOff, req: AirPlaySetupSession.toBinary(["features": ["hevc"]]))
+    check((AirPlaySetupSession.parseDict(out2)?["enabledFeatures"] as? [String]) == ["hevc", "mainBuffered", "iAPChannel"],
+          "onSetup: not proposed → not authored")
+}
+
+section("Ultra probe — VDP stream records (built from the DataStream relay)")
+do {
+    let u = VDPProbeRecord(rawEvent: "streamUp", clientType: "FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634", bytes: 0, keys: [])
+    let f = VDPProbeRecord(rawEvent: "frame", clientType: "3e2f3c61-aad0-42cb-a8aa-bf22186da62e", bytes: 91,
+                           keys: ["pluginID", "pluginData", "pluginID=0", "command=registerRequest", "pluginData.command"])
+    let d = VDPProbeRecord(rawEvent: "streamDown", clientType: "FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634", bytes: 123, keys: [])
+    check(u.event == .streamUp && u.lane == "vdp-high" && u.bytes == 0, "streamUp; high-priority lane named")
+    check(f.event == .frame && f.lane == "vdp" && f.bytes == 91 && f.command == "registerRequest",
+          "frame; lane named for any letter case; command name extracted from keys")
+    check(d.event == .streamDown && d.bytes == 123, "streamDown")
+    check(f.logLine.hasPrefix("vdpProbe frame lane=vdp bytes=91 keys="), "log line names event, lane, bytes, keys")
+    let other = VDPProbeRecord(rawEvent: "later", clientType: "AB", bytes: 1, keys: [])
+    check(other.event == nil && other.lane == "AB", "unknown event/client type are carried, not dropped")
+
+    var st = UltraProbeState()
+    for r in [u, f, f, d, other] { st.apply(r) }
+    let snap = st.snapshot["vdpProbe"] as? [String: Any]
+    check(snap?["streamUp"] as? Int == 1 && snap?["streamDown"] as? Int == 1 && snap?["frames"] as? Int == 2
+            && snap?["frameBytes"] as? Int == 182 && snap?["unknownEvents"] as? Int == 1,
+          "get session counts: streamUp/streamDown/frames/frameBytes/unknown")
+    check((snap?["framesByLane"] as? [String: Int]) == ["vdp": 2] && (snap?["commands"] as? [String: Int]) == ["registerRequest": 2],
+          "get session counts per lane and per command")
+    check((snap?["lastKeys"] as? [String])?.contains("command=registerRequest") == true, "last decoded keys are kept")
+    check(JSONSerialization.isValidJSONObject(st.snapshot), "snapshot serialises as JSON")
+
+    // Shared tracker: reset with the link.
+    let t = UltraProbeTracker()
+    t.noteProposed(["vehicleStateProtocol"]); t.apply(f)
+    check(t.state.frames == 1 && t.state.proposedFeatures == ["vehicleStateProtocol"], "tracker accumulates")
+    t.linkReset()
+    check(t.state == UltraProbeState(), "linkReset forgets everything")
+}
+
 runSettingsTests()
 runPhase0Tests()
 runPhase2Tests()
 runPhase1Tests()
 runL10Tests()
+runPhase4FeedTests()
 runPhase3Tests()
 runAALocationTests()
+runAAEVTests()
+runAAInsetsTests()
+runAASessionFeatureTests()
+runVDPTests()
+runFileTransferTests()
+runUISyncTests()
+runUltraTests()
+runGuidanceTests()
+runHostDiagnosticsTests()
+runThemeCatalogTests()
+runUltraPresentationTests()
 
 // MARK: - Summary
 

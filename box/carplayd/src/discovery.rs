@@ -27,6 +27,8 @@ use std::net::{IpAddr, SocketAddr, SocketAddrV6, TcpStream};
 use std::time::Duration;
 
 const PORT: u16 = 5000;
+// `CarPlayStartSession` (0x4301) param 2 names this port.
+const _: () = assert!(PORT as u32 == iap2_core::session::AIRPLAY_CONTROL_PORT);
 
 fn mac_to_dec(mac: &str) -> u64 {
     mac.split(':').fold(0u64, |v, p| {
@@ -180,7 +182,7 @@ fn run(dev_id: &str, pi: &str) -> Result<(), Box<dyn std::error::Error>> {
         ("model", "CarLink-mac-1.0"),
         ("protovers", "1.0"),
         ("pi", pi),
-        ("srcvers", "320.17"),
+        ("srcvers", iap2_core::session::DEFAULT_SOURCE_VERSION),
     ] {
         props.insert(k.to_string(), v.to_string());
     }

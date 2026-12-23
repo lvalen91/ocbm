@@ -290,6 +290,48 @@ pub fn encode_empty() -> Vec<u8> {
     Vec::new()
 }
 
+/// Optional `WifiVersionRequest` content (P-14). `None` everywhere by default: the device-proven
+/// bootstrap sends the field-less request, and that stays byte-identical unless a bench lever asks
+/// for the fields (`AAW_VERSION_REQUEST`, see `crate::version_request_from_env`).
+///
+/// Field numbers are third-party, not Apple/Google first-party: `WifiVersionRequest { int32
+/// major_version = 1; int32 minor_version = 2; WifiChannelType supported_channel_type = 3; repeated
+/// int32 supported_channel_frequencies_mhz = 4; ... }` (LIVI `livi-aa-proto/proto/wireless_setup.proto`).
+/// Only fields 1, 2 and 4 are emitted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VersionRequest {
+    pub major: u32,
+    pub minor: u32,
+    /// AP channel centre frequencies in MHz. proto2 `repeated` without `[packed=true]`: one tag per
+    /// element.
+    pub frequencies_mhz: Vec<u32>,
+}
+
+/// Encode a `WifiVersionRequest`. `None` yields the empty body (the proven default).
+pub fn encode_wifi_version_request(v: Option<&VersionRequest>) -> Vec<u8> {
+    let Some(v) = v else {
+        return encode_empty();
+    };
+    let mut out = Vec::with_capacity(8 + 4 * v.frequencies_mhz.len());
+    put_u32(&mut out, 1, v.major);
+    put_u32(&mut out, 2, v.minor);
+    for &f in &v.frequencies_mhz {
+        put_i32(&mut out, 4, f as i32);
+    }
+    out
+}
+
+/// IEEE 802.11 channel number -> centre frequency (MHz) for the 2.4 GHz and 5 GHz bands. `None` for a
+/// channel outside both (including 0, hostapd's ACS "auto").
+pub fn channel_to_mhz(ch: u8) -> Option<u32> {
+    match ch {
+        1..=13 => Some(2407 + 5 * ch as u32),
+        14 => Some(2484),
+        32..=177 => Some(5000 + 5 * ch as u32),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Messages we RECEIVE (phone -> head unit)
 // ---------------------------------------------------------------------------------------------
@@ -538,5 +580,27 @@ mod tests {
     fn empty_message_decodes_to_defaults() {
         let v = decode_wifi_version_response(&[]).expect("empty is valid");
         assert_eq!(v, WifiVersionResponse::default());
+    }
+
+    /// P-14: the default stays the field-less request (byte-identical to the proven bootstrap);
+    /// the opt-in form carries major/minor and one non-packed tag per frequency.
+    #[test]
+    fn version_request_default_is_empty_and_opt_in_encodes_fields_1_2_4() {
+        assert!(encode_wifi_version_request(None).is_empty());
+        let v = VersionRequest { major: 6, minor: 0, frequencies_mhz: vec![5180, 2437] };
+        let b = encode_wifi_version_request(Some(&v));
+        // 08 06 | 10 00 | 20 bc 28 | 20 85 13
+        assert_eq!(b, vec![0x08, 0x06, 0x10, 0x00, 0x20, 0xbc, 0x28, 0x20, 0x85, 0x13]);
+    }
+
+    #[test]
+    fn channel_numbers_map_to_centre_frequencies() {
+        assert_eq!(channel_to_mhz(1), Some(2412));
+        assert_eq!(channel_to_mhz(6), Some(2437));
+        assert_eq!(channel_to_mhz(14), Some(2484));
+        assert_eq!(channel_to_mhz(36), Some(5180));
+        assert_eq!(channel_to_mhz(149), Some(5745));
+        assert_eq!(channel_to_mhz(0), None);
+        assert_eq!(channel_to_mhz(20), None);
     }
 }

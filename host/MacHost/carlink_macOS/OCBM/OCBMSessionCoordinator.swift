@@ -99,6 +99,7 @@ final class OCBMSessionCoordinator: OCBMClientDelegate, USBTransportDelegate, @u
             // Truthful + immediate (replaces waiting on the 20 s no-A/V watchdog for this case).
             log.info("box: no iPhone on the bus — waiting for plug")
             LocationFeedService.shared.reset(.phoneAbsent)
+            AccessoryFeedsService.shared.reset()
             hop {
                 self.phonePresent = false
                 self.setStreaming(false)

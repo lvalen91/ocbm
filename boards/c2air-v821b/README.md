@@ -11,7 +11,7 @@ the complete OCBM set. Board reference, flash map, kernel work and test record:
 |---|---|
 | SoC | Allwinner V821B, 1x rv32imafdc (ilp32d hard float), 64 MiB DDR2 |
 | Flash | 16 MiB SPI NOR; CCPA MTD names and numbers (mtd0 uboot, mtd1 env, mtd2 kernel, mtd3 rootfs, mtd4 customer, mtd5 bootstate) |
-| Kernel | Linux 7.2.15 (the shared pin, `baseline/common/versions.env`), stock U-Boot kept |
+| Kernel | Linux 7.2.15 on the unit; the shared pin (`baseline/common/versions.env`) is 7.3.10, built and QEMU-tested, not flashed. Stock U-Boot kept |
 | Radio | AIC8800D80: Wi-Fi on SDIO, Bluetooth on UART1 (500000, H4) |
 | MFi | coprocessor 3.0 on `/dev/i2c-1` @0x11 |
 | USB | USB-C device port only; OCBM identity `1f3a:ace2` (host apps key on it) |

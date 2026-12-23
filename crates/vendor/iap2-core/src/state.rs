@@ -15,12 +15,10 @@
 //! distinct from the MFi coprocessor-auth plane in `mfi.rs`, which fetches the cert / signs the
 //! challenge that we then emit as 0xAA01 / 0xAA03.)
 //!
-//! NOTE ON 0x4300/0x4301. `0x4300` (CarPlayAvailability, device-source) is only ever received when
-//! we declared wired in IdentifyInfo (which we do NOT — see message.rs). We deliberately reply to it
-//! with nothing but a log (`Action::Note`): sending the `0x4301 CarPlayStartSession` (accessory-
-//! source) the iPhone would then wait for is a proven dead end (the reference resolves the endpoint
-//! but never connects to :5000). The working session-start is the mDNS path (rx-connect), not a
-//! wired 0x4301 reply.
+//! NOTE ON 0x4300/0x4301. `0x4300` (CarPlayAvailability, device-source) is only received when the
+//! Identify declared the pair, which happens only under the app-pushed `carplay_start_session`
+//! lever. This state machine answers it with a log only (`Action::Note`); the daemons hand the
+//! body to `session::StartSessionFlow`, which owns the `0x4301 CarPlayStartSession` reply.
 
 /// Authentication/identification progress. Ordering mirrors the C's integer `state` (0..=5) so
 /// `state >= Authenticated` reproduces the `state>=3` guard.

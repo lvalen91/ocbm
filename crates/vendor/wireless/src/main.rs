@@ -189,6 +189,10 @@ fn aa_ap_params() -> aa_wireless::wpp::ApParams {
     // An unreadable AP config leaves the SSID empty, which `credentials_are_sendable` refuses --
     // the AA bootstrap must not invent an AP either.
     let ap = wifi_handoff::read_hostapd_ap_config();
+    // P-14: `AAW_VERSION_REQUEST` (bench lever) fills the opening `WifiVersionRequest`; unset keeps
+    // the device-proven field-less request. The frequency is the running AP's own channel.
+    let version_request =
+        aa_wireless::version_request_from_env(ap.as_ref().and_then(|a| a.channel));
     let bssid = std::fs::read_to_string("/tmp/radio_caps")
         .ok()
         .and_then(|caps| {
@@ -211,6 +215,61 @@ fn aa_ap_params() -> aa_wireless::wpp::ApParams {
         access_point_type: aa_wireless::proto::AccessPointType::STATIC,
         ip_address: crate::av::AP_IP.to_string(),
         port: aa_wireless::DEFAULT_PORT,
+        version_request,
+    }
+}
+
+/// How long the channel-4 bootstrap waits for `aa-bridge --wireless` to be LISTENING on the endpoint
+/// it advertises (F-34), and how often it looks.
+const AA_LISTENER_WAIT: Duration = Duration::from_secs(5);
+const AA_LISTENER_POLL: Duration = Duration::from_millis(250);
+
+/// Outcome of the F-34 listener check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListenerGate {
+    /// A LISTEN socket is on the endpoint: the phone's dial can land.
+    Bound,
+    /// Still no listener after the wait: advertising the endpoint would send the phone to a port
+    /// that refuses it.
+    Absent,
+    /// The socket table is not readable (non-Linux test host): no check possible, do not block.
+    Unknown,
+}
+
+/// Poll `probe` (`reconnect::aa_listener_bound`) until the listener is up, the table is unreadable,
+/// or `wait` has elapsed. Pure apart from the sleep; the probe is injected for the tests.
+fn wait_for_aa_listener(
+    mut probe: impl FnMut() -> Option<bool>,
+    wait: Duration,
+    poll: Duration,
+) -> ListenerGate {
+    let start = std::time::Instant::now();
+    loop {
+        match probe() {
+            None => return ListenerGate::Unknown,
+            Some(true) => return ListenerGate::Bound,
+            Some(false) if start.elapsed() >= wait => return ListenerGate::Absent,
+            Some(false) => thread::sleep(poll),
+        }
+    }
+}
+
+/// What the channel-4 accept does with a fresh connect (P-13).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ch4Plan {
+    /// No live pump session: run the bootstrap.
+    Bootstrap,
+    /// A TCP session is ESTABLISHED on the endpoint (the phone re-opened channel 4 after a
+    /// Bluetooth drop while Wi-Fi projection kept running): do not re-send credentials into a live
+    /// session, only hold the channel as the bootstrap path does after `Established`.
+    HoldOnly,
+}
+
+fn ch4_plan(pump_session_live: bool) -> Ch4Plan {
+    if pump_session_live {
+        Ch4Plan::HoldOnly
+    } else {
+        Ch4Plan::Bootstrap
     }
 }
 
@@ -286,6 +345,23 @@ fn run_aa_bootstrap(sock: &mut std::fs::File) -> Option<aa_wireless::Outcome> {
     if let Err(why) = aa_wireless::credentials_are_sendable(&params) {
         log(&format!("AA: refusing to serve -- {why}"));
         return None;
+    }
+    // F-34: the bootstrap advertises `ip:DEFAULT_PORT`; the phone dials it within ~1.5 s of
+    // `Established`. If `aa-bridge --wireless` is not listening yet (supervisor ordering, a bind
+    // still retrying, or an aa-bridge launched without `--wireless`), that dial is refused. Wait a
+    // bounded time for the LISTEN socket; without it, do not start the exchange (the phone retries
+    // the channel).
+    match wait_for_aa_listener(reconnect::aa_listener_bound, AA_LISTENER_WAIT, AA_LISTENER_POLL) {
+        ListenerGate::Bound => {}
+        ListenerGate::Unknown => log("AA: socket table unreadable -- endpoint listener not checked"),
+        ListenerGate::Absent => {
+            log(&format!(
+                "AA: no listener on :{} after {}s (aa-bridge --wireless not up) -- not starting the bootstrap",
+                aa_wireless::DEFAULT_PORT,
+                AA_LISTENER_WAIT.as_secs()
+            ));
+            return None;
+        }
     }
     // Publish which projection owns the box, for ocbmd and the supervisor. Claimed HERE, after the
     // phone has actually opened the AA channel, rather than up front: the SDP records and both
@@ -555,6 +631,12 @@ fn run_active_session(
                     // link on our side is `reconnect::attempt_headset`; an earlier pass had this
                     // loop marked as the exception and dialled the phone instead, which could never
                     // work — the phone hosts no such record.
+                    if ch4_plan(reconnect::aa_pump_session_live()) == Ch4Plan::HoldOnly {
+                        log("AA: channel 4 re-opened while a pump session is live -- holding it, no new bootstrap");
+                        hold_aa_channel(&sock, &t);
+                        log("AA: bootstrap ended");
+                        continue;
+                    }
                     log("AA: RFCOMM client connected on channel 4 -- starting wireless bootstrap (the phone dialled us, as it does once the headset gate opens)");
                     match run_aa_bootstrap(&mut sock) {
                         Some(o) if o.is_established() => {
@@ -829,7 +911,10 @@ fn main() {
 
 #[cfg(test)]
 mod aa_gate_tests {
-    use super::{aa_advertised, aa_ch4_accepts};
+    use super::{
+        aa_advertised, aa_ch4_accepts, ch4_plan, wait_for_aa_listener, Ch4Plan, ListenerGate,
+    };
+    use std::time::Duration;
     use box_common::cfg::aa_lever_of;
 
     // Documents as ocbmd lands them, classified by the SAME function the live gate reads the file
@@ -858,5 +943,34 @@ mod aa_gate_tests {
         assert!(!aa_ch4_accepts(aa_lever_of(OFF)));
         assert!(!aa_ch4_accepts(aa_lever_of(NO_KEY)));
         assert!(!aa_ch4_accepts(aa_lever_of(NO_DOC)), "no config is not a request");
+    }
+
+    /// F-34: bound -> go; unreadable table -> go (no check possible); never bound -> refuse after
+    /// the wait; a listener that appears during the wait is picked up.
+    #[test]
+    fn listener_gate_waits_bounded_and_reports_each_case() {
+        let ms = Duration::from_millis;
+        assert_eq!(wait_for_aa_listener(|| Some(true), ms(50), ms(1)), ListenerGate::Bound);
+        assert_eq!(wait_for_aa_listener(|| None, ms(50), ms(1)), ListenerGate::Unknown);
+        let t0 = std::time::Instant::now();
+        assert_eq!(wait_for_aa_listener(|| Some(false), ms(40), ms(5)), ListenerGate::Absent);
+        assert!(t0.elapsed() >= ms(40));
+        let mut n = 0;
+        let late = wait_for_aa_listener(
+            || {
+                n += 1;
+                Some(n >= 3)
+            },
+            ms(500),
+            ms(1),
+        );
+        assert_eq!((late, n), (ListenerGate::Bound, 3));
+    }
+
+    /// P-13: a channel-4 connect while a TCP session is live is held, never re-bootstrapped.
+    #[test]
+    fn ch4_connect_during_a_live_pump_session_is_hold_only() {
+        assert_eq!(ch4_plan(true), Ch4Plan::HoldOnly);
+        assert_eq!(ch4_plan(false), Ch4Plan::Bootstrap);
     }
 }

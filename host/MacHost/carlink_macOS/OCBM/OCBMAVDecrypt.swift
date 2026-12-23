@@ -90,6 +90,13 @@ protocol OCBMAVDelegate: AnyObject {
     /// SEPARATE stream routed to a DEDICATED decoder. Config = plaintext avcC/hvcC; frame = AVCC AU.
     func avDidReceiveAltVideoConfig(_ config: Data)
     func avDidReceiveAltVideoFrame(_ avcc: Data, keyframe: Bool)
+    /// The RTP timestamp (plaintext header bytes 4..8) of the encrypted audio packet whose AU is
+    /// delivered by the `avDidReceiveAudio` call that immediately follows, on the same queue.
+    func avWillReceiveAudio(scid: UInt64, rtpTimestamp: UInt32)
+}
+
+extension OCBMAVDelegate {
+    func avWillReceiveAudio(scid: UInt64, rtpTimestamp: UInt32) {}
 }
 
 // @unchecked Sendable (D1 decouple, perf 2026-08-09): each lane's whole feed runs on its own serial
@@ -902,6 +909,10 @@ final class OCBMAVDecrypt: @unchecked Sendable {
                     // Streams SETUP with `supportsRTPPacketRedundancy` carry RFC 2198 payloads: redundant
                     // older access units in front of the primary one. Hand the codec the primary only.
                     let au = Self.rfc2198Primary(plain) ?? plain
+                    if pkt.count >= 8 {
+                        let ts = UInt32(pkt[4]) << 24 | UInt32(pkt[5]) << 16 | UInt32(pkt[6]) << 8 | UInt32(pkt[7])
+                        delegate?.avWillReceiveAudio(scid: scid, rtpTimestamp: ts)
+                    }
                     delegate?.avDidReceiveAudio(au, scid: scid, format: audioFormats[scid])
                 } else {
                     stats.withLock { h in
@@ -1085,10 +1096,9 @@ final class OCBMAVDecrypt: @unchecked Sendable {
 /// NOTE the SDK's setter is `ScreenStreamSetViewArea(stream, width, height, originX, originY)` — this
 /// project's docs previously recorded it as `(x, y, w, h)`, wrong in both order and first pair.
 ///
-/// Deliberately observation-only: it logs on CHANGE and publishes the latest value for the control
-/// socket. Nothing consumes it to move a window yet — that is Stage 2, and it must not land before a
-/// capture tells us whether iOS keeps the coded size constant and moves the crop, or re-encodes at the
-/// new size. Apple's own receiver tolerates both, so ours will have to.
+/// It logs on CHANGE, publishes the latest value for the control socket and calls `onChange`: the
+/// app fits the main window to a view area that is a sub-rect of the coded frame (`ViewAreaCrop`;
+/// CarPlay Ultra 2026-12: a 1920x1080 stream with a 1920x720 view area).
 struct ScreenGeometry: Sendable, Equatable {
     var codedWidth: Float = 0
     var codedHeight: Float = 0
@@ -1118,6 +1128,10 @@ struct ScreenGeometry: Sendable, Equatable {
         guard let g = _latest else { return nil }
         return (g, _changes)
     }
+    /// Called (on the A/V queue) with each CHANGED geometry; the app fits the main window to the
+    /// view area from it (`ViewAreaCrop`). Set once at launch.
+    nonisolated(unsafe) static var onChange: (@Sendable (ScreenGeometry) -> Void)?
+
     /// Session teardown — a stale rect from the previous session must not read as live.
     static func reset() {
         lock.lock(); defer { lock.unlock() }
@@ -1159,6 +1173,7 @@ struct ScreenGeometry: Sendable, Equatable {
         if changed {
             Logger(subsystem: "com.carlink.ocbm", category: "screengeom")
                 .info("view area #\(n, privacy: .public): \(g.summary, privacy: .public)")
+            onChange?(g)
         }
         // Config-in-force check (2026-09-05): the coded size is what the phone is ACTUALLY encoding,
         // and it is compared against the pushed main panel in `ConfigIntegrity` — which is where the

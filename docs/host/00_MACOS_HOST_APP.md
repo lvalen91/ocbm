@@ -13,6 +13,9 @@ Scope: the shipping host application — decode, UI, settings/YAML authoring, an
   is on (`docs/wireless/01_BT_AND_RADIO.md`).
 - Adapter/management tab: a confirmed **Enter NCM** action plus a `carlink://box/enter-ncm` URL handler
   (`open -a <app> carlink://box/enter-ncm`, `App/AppDelegate.swift`).
+- Controls window Telephony panel: **End (iAP2)** sends iAP2 `EndCall` 0x415C (empty body) on `CH_IAP_TX`
+  (`ControlsBridge.endCallIap` → `OCBMClient.sendEndCallIap`; CarPlay only); **End** stays HID Telephony
+  Drop 0x26. Box gate and verdict: `../carplay/05_METADATA_AND_CONTROLS.md`. Not tested on device.
 
 ## Host app — SDK audit and plan
 
@@ -145,7 +148,8 @@ they are the 4K fix.)*
   in carplayd; the app's stored default is **ON** (`SettingsWindow`: `b("enablesHEVC", true)`). Only the
   app-less / parse-failure path clears the lever to off; that path is the H.264 fallback.
 - **AltVideo — DONE:** `CH_ALT_VIDEO 0x24` from box seam `:9005`, decoded on a dedicated host decoder in
-  its own window (`App/AltVideoWindow.swift`).
+  its own window (`App/AltVideoWindow.swift`); with Ultra cluster video on it is the "CarPlay Cluster" window
+  (CarPlay Ultra presentation, below).
 - **Real nav / VDC / NMEA GPS** — implementable in *our* box (see correction above); large feature.
 - **NACK retransmit** — fuller SDK parity beyond forceKeyFrame-on-gap; needs a bidirectional NACK channel.
 - **Audio**: the 24 kHz mic rate shipped (`MicCapture.startCapture(sampleRate:channels:)` takes the
@@ -219,6 +223,25 @@ semantics as iAP2. Navigation shows the phone's maneuver type as a glyph (the AA
 no image), the exit cue, step distance and the phone's own ETA string. State is cleared when the AA
 session ends. Wire details: `docs/androidauto/01_SESSION_AND_AV.md` §"Metadata services".
 
+### Metadata window — turn card, seek scrubber, Phones pane
+
+Implemented; not tested on device.
+- **Turn card** (Navigation pane, `TurnCardView` in `App/MetadataWindow.swift`): glyph, instruction,
+  distance, road; CarPlay from `OCBM/RouteGuidanceModel.swift` (`card`), Android Auto from `applyAANav`. Route
+  model rules: `../carplay/05_METADATA_AND_CONTROLS.md`.
+- **Seek scrubber** (Media pane, `SeekControl`): shown only with the "Seek from this app" setting saved;
+  enabled only when this link declared 0x5003 and the iPhone reported PlaybackSetElapsedTimeAvailable true
+  (`AccessoryFeeds.swift` `canSeek`); on release sends 0x5003 SetNowPlayingInformation (ElapsedTime) on
+  `CH_IAP_TX`. Wire: `../carplay/05_METADATA_AND_CONTROLS.md`.
+- **Phones pane** (`PhonesPane`, model `OCBM/PhonesModel.swift`, owner `PhonesStore`). Inputs: `MGMT_INFO`
+  `devices` (bonded BR/EDR addresses), `CT_PHONE_IDENT` (phone in session), `sessionState` records
+  (`OCBM/SessionState.swift`). Cards: *Session* (phone, in session / no session, box session number,
+  sessions this app run, transport, last replacement notice); *Phones* (bonded or identified phones:
+  address, model, OS, bonded, session count, last seen; **Forget** on a bonded entry after a confirmation =
+  `boxForgetDevice`; **Refresh**; **Restart wireless** = `boxRestartWireless`); *Session history* (last 50
+  entries; end `teardown` / `replaced` / `linkLost`). The box has no phone-select verb: the pane selects no
+  phone. Names persist in UserDefaults `phones.knownNames`.
+
 ### Android Auto identity file (PKCS#12) and macOS TCC
 
 - Path order (`AA/AAIdentityFile.swift` `resolvePath`): `AA_P12`; `~/Library/Application
@@ -258,18 +281,53 @@ renderers consume it:
   were constants or `AA_*` environment levers. It now renders from the neutral profile: `display.panel` → resolution tier (+ margins when `androidAuto.fitPanelWithMargins`),
   `panel.dpi` → density, `appearance.theme` → the `night_mode` sensor (`auto` = this Mac's appearance,
   resolved at the AppDelegate call site), `driverPosition` → wire 2 / 1 / 3, `restrictions` → the
-  `driving_status` mask, `video.hevcAllowed` / `androidAuto.preferHEVC` → codec. Approximations the
+  `driving_status` mask, `video.hevcAllowed` / `androidAuto.preferHEVC` → codec,
+  `androidAuto.marginAnchor` (`auto` default / `center` / `top`; bench override `AA_MARGIN_ANCHOR`) →
+  placement of the visible rect in a margin-declared codec frame and the `UiConfig.margins` split
+  (`center`/`auto` even; `top` all margin on bottom/right, unverified on a device; `auto` measures the
+  first decodable IDR), `androidAuto.contentInsetsSource` (`off` default / `panel` = `display.insets`
+  scaled to visible px, rounded up / `custom` = `androidAuto.contentInsets`, visible px) →
+  `UiConfig.content_insets`, `androidAuto.stableContentInsetsEnabled` (default off) +
+  `stableContentInsets` → `UiConfig.stable_content_insets` (field 3; number from the gearhead 17.5
+  decompile, phone effect unverified), `androidAuto.clusterDisplay` (default off; requires `altDisplay`;
+  sink: `../androidauto/01_SESSION_AND_AV.md` "Cluster video sink"), `input.touchscreen.multiTouch` (default off; requires a declared touchscreen) → two-finger
+  trackpad gestures sent as multi-pointer `TouchEvent`s (no service-discovery field). Both: not tested on
+  a phone; wire: `../androidauto/01_SESSION_AND_AV.md`. Inset sets are sent
+  only when non-zero and legal (`AAInsetsRule`); wire behaviour: `../androidauto/01_SESSION_AND_AV.md`
+  "Safe area and content insets". Approximations the
   renderer had to make are recorded as `negotiationNotes` and shown in the Vehicle tab. Bench `AA_*`
   variables still override; they are test fixtures, not vehicle facts.
 
 **Tabs** (width 460; height per pane: Vehicle 620, Adapter 520, Diagnostics 280): **Vehicle** (the neutral profile; sections Identity & branding, Display,
 Appearance, Driving, Vehicle, Input, Audio, Data feeds), **Adapter** (wireless radios, hot hand-over,
 pairing, Wi-Fi access point, Android Auto projection, app-driven SETUP, then the live box state that was
-the adapter/management tab), **Diagnostics** (the Box Log stream toggle + cap, and the Stream Performance
-section `StreamPerfSection`, moved from the Adapter tab 2026-09-09; the Adapter tab duplicates neither). Each feature renders as: neutral
+the adapter/management tab), **Diagnostics** (the Box Log stream toggle + cap, the Stream Performance
+section `StreamPerfSection`; the Adapter tab duplicates neither; and
+*Audio Timing (experimental)*: "Report audio playout position to the box", UserDefaults
+`feedbackPlayoutReport`, default off; on = `OCBMAVBridge` sends `INPUT_PLAYOUT` reports on `CH_INPUT`, at most
+1/s per stream, for the box's `POST /feedback` reply — `../carplay/02_SESSION_LIFECYCLE.md`; not tested on
+device). Each feature renders as: neutral
 control → one badge per projection (supported / limited / unsupported) → per-protocol explanation rows
 → badged sub-groups for protocol-exclusive keys → a value note when the current value has one. Protocol
 names appear only in those rows; the save bar and the reboot / NCM alerts are worded neutrally.
+
+**CarPlay iAP2 feed settings (Vehicle tab).** All default off, persisted as `vc.*`, carried in
+`CarPlayExtensions` (profile round-trip); applied at the next iAP2 link (wired: replug). Emitter:
+`YamlEmit.metadataAddRows` / `routeGuidanceDisplayBlock` (`App/VehicleConfig.swift`); host senders:
+`Vehicle/AccessoryFeeds.swift` (`AccessoryFeedsService`) over `CH_IAP_TX`. Box declaration rules:
+`../carplay/04_CAPABILITIES_AND_CONFIG.md`; wire: `../carplay/05_METADATA_AND_CONTROLS.md`. Device results, AirPlayTunnel
+arm: `../carplay/05_METADATA_AND_CONTROLS.md` §5.8 (route guidance limits), §5.9 (feeds). Usb arm and `power_source`: not
+tested on device.
+
+| Control (section) | Pushed | App behaviour |
+|---|---|---|
+| Declare vehicle status (Vehicle) | `iapConfig.vehicleStatus` (Identify param 21) + `metadata.add: [vehicle_status]` (0xA100/0xA101/0xA102); `VehicleConfigModel.vehicleStatusUnlocked = true` | 0xA101 of the simulated values (Vehicle Data window, `veh set`); send rules: `../carplay/05_METADATA_AND_CONTROLS.md` §5.9 senders |
+| Offer USB power to the iPhone (Vehicle): available current 0/500/1000/1500/2100/2400/3000 mA (0xAE03 param 0 values, `tools/i2mspec_dump.py --message 0xAE03 --text`), battery should charge | `metadata.add: [power_source]` (0xAE03; the box declares it on the wired arm only) | 0xAE03 PowerSourceUpdate after each `iapIdentified` record with arm `usb` whose `sent` carries 0xAE03, and on a setting change; the value is the setting, not a port measurement |
+| Seek from this app (0x5003) (Data feeds) | `metadata.add: [now_playing_set]` | Metadata window seek scrubber |
+| Route guidance display limits (Data feeds) | `iapConfig.routeGuidanceDisplay` (Identify param 30 subs 2–8; keys per `../carplay/04_CAPABILITIES_AND_CONFIG.md` §2a); empty field = not emitted; 0…65535 | — |
+
+Audio-format rows: `in:` token rule (`CarPlayExtensions.AudioFormat.refusingUnserved`):
+`../carplay/04_CAPABILITIES_AND_CONFIG.md` §2a.
 
 **Bundle identity** (2026-11-11; wire format in `docs/ocbm/00_PROTOCOL.md`, *Bundle identity*). The Adapter
 tab's box state opens with a **Bundle** section, and Window ▸ Adapter / Phone Info prints the same as text:
@@ -323,7 +381,8 @@ CarPlay element — a projection that cannot express a member says so).
   `REQUIRED_IDENT_PARAMS`, the retry is byte-identical, and CarPlay stays dead until the phone is
   unplugged and replugged. `all` must never be the default.
 - **Unverified on a device:** driver position CENTER (wire 3) and AA voice at 24 kHz.
-- **Recorded in the profile but NOT sent:** AA insets, status-bar policy, powertrain.
+- **Recorded in the profile but NOT sent:** status-bar policy, powertrain.
+- AA content insets: see `../androidauto/01_SESSION_AND_AV.md` "Safe area and content insets".
 
 **Two export artifacts, deliberately not merged.**
 - Vehicle tab ▸ *Generated YAML* disclosure + *Export YAML…* (CarPlay-badged) writes the RENDERED
@@ -475,19 +534,158 @@ past bug:
    transport would hide the routing bug under test).
 2. `set` is an explicit allowlist that writes the same `VehicleConfigModel` fields the form writes (a
    generic writer could push a YAML the emitter has never seen).
-3. Every read is one-line JSON and side-effect-free.
+3. Every read is one-line JSON and side-effect-free. Replies are serialised by `JSONLine`
+   (`App/LineSocketServer.swift`): a non-finite number becomes `null`, a non-JSON value its description;
+   `ERR could not serialise` only when the sanitised object is still invalid.
 
 | Verb | Reply | Notes |
 |---|---|---|
 | `key <home\|back\|select\|up\|down\|left\|right\|play\|pause\|playpause\|next\|prev\|answer\|end\|assistant>` | prose | D-Pad / media / telephony panels |
 | `knob <select\|home\|back\|cw\|ccw\|up\|down\|left\|right>` | prose | the knob panel — a separate call-site set from `key` |
 | `tap <x 0-10000> <y 0-10000>` | prose | down+up through the view's real touch path |
+| `drag <x1> <y1> <x2> <y2> <ms>`, `pinch <cx> <cy> <scaleFrom> <scaleTo> <ms>`, `scroll <dx> <dy> [ms]` | JSON | scripted gestures (`GestureScript`), same 0–10000 space, fed timed to the trackpad entry points: one finger via `injectTouch` (CarPlay and AA), two fingers (`pinch`, `scroll`) via `injectTouchTwo`, CarPlay only and only when the pushed config arms `touchScreenSupportsMultiTouch`. A second gesture before the first ends is refused. Reply `{ok, gesture, fingers, steps, durationMs, note}` or `{ok:false, reason}`; `ok` = accepted for send |
 | `dark\|night\|limitedui <on\|off>`, `siri`, `status` | prose | |
-| `get session\|box\|av\|profile\|aa\|viewarea\|presets` | JSON | read-only |
-| `preset <id>`, `set <key> <value>`, `save` | JSON | `save` commits; it lands at the next SUBSCRIBE. **Clamps are reported, not silent** — see below |
+| `get session\|box\|av\|profile\|aa\|viewarea\|presets\|gps` | JSON | read-only |
+| `get veh` | JSON | `AccessoryFeedsService.json()`: `simulated`, `vehicleStatus` {setting, declared, subscribed, selectors, wanted, values, sent/ok/fail/writeFailed, starts/stops, lastFailWhy, lastBody}, `powerSource` {setting, availableCurrentMa, shouldCharge, linkReady, sent/ok/fail, lastFailWhy, lastBody}, `nowPlayingSet` {setting, declaredOnLink, setElapsedAvailable, canSeek, sent/ok/fail, lastElapsedMs, lastFailWhy} |
+| `veh set <field> <value\|none>` | JSON | simulated VehicleStatus value (= Vehicle Data window card); fields `rangeKm rangeElectricKm maxRangeElectricKm outsideTemperatureC batteryMinKWh batteryCurrentKWh batteryMaxKWh displayedBatteryPercent` (numbers), `rangeWarning charging` (true/false), `activeConnector` (connector name), `chargePowerKW` (number), `chargingParameterJSON consumptionParameterJSON` (0xA101 26/27 override, ../carplay/05_METADATA_AND_CONTROLS.md §5.9 EV routing); `none` clears. Reply = `get veh` + `ok`, or `{ok:false, reason}`. VDP add-on fields (sent as `updateNotify`, refused while the accessory toggle is off): `climate.<field>` (`hvacOn acOn maxAC maxDefrost driverOn driverTargetC driverCurrentC passengerOn passengerTargetC passengerCurrentC fanOn fanLevel fanAuto recirculation autoClimate zonesSynced`; with `climate.full`: `frontDefrost rearDefrost driverSeatLevel driverSeatOn passengerSeatLevel passengerSeatOn`), `radio.<field>` (`source FM\|DAB`, `frequency <kHz>`, `station <id>`, `playing`, `seek up\|down`, `fmStations <kHz>:<name>,…\|default`, `dabStations <name>,…\|default`; rest of the line), `cluster.zone1\|zone2 <url>\|none\|map\|instructioncard\|charging\|notification` (needs `clusterContent`). Reply = `vehicle` (`climate`, `radio`, `cluster`) + `ok` |
+| `veh cluster next [zone1\|zone2]` | JSON | next zone url preset (default zone2) as `updateNotify`; needs `clusterContent` |
+| `veh notify <title>\|<text>\|<symbol>`, `veh notify close` | JSON | MinimalRemoteNotification values (≤ 256 characters each; symbol = SF Symbol name, default `info.circle`), then zone 1 temporary content `minimalRemoteNotification://` `on` true; `close` = `on` false ([3P] LIVI sequence). Needs `clusterContent` |
+| `cluster none\|map\|card\|app\|zoomin\|zoomout\|keyframe` | JSON | Controls window cluster content (`none` / `map` / `card` / `app` = `CMD_NAV_STOP` / `CMD_NAV_START` / `CMD_NAV_CARD` / `CMD_NAV_APP`; box cluster forward gate, ../ocbm/00_PROTOCOL.md), zoom commands, alt IDR request. Reply `{ok, cluster, note}`; result in `get session` `ultraPresentation` |
+| `get box` | JSON | `MGMT_INFO` re-queried on SUBSCRIBE, at streaming start and by Adapter tab Refresh (`infoUpdatedAt`); `daemons` {`ocbmd`, `iap2d` (= `iap2dWired`: wired iAP2 daemon only; false during wireless CarPlay, whose iAP2 runs in carplayd), `iap2dWiredOnly: true`, `airplayd`, `carplayWireless`} (`OCBM/HostDiagnostics.swift` `BoxSnapshotFields`) |
+| `get session` `routeGuidance` | JSON | `{requestedAt, firstRecordAt, stalled, previousSessionHadGuidance}` (`RouteGuidanceWatchdog`): request = `iapIdentified` `sent` containing 0x5200; stall = no `routeGuidance` record 10 s after it while VDP RouteSharing SharingState (iid 261) = 3 or RouteStatus app name (iid 271) is non-empty, or when the previous session had guidance; one log line per request |
+| `get aa` `evSensors` | JSON | Android Auto EV sensors: `wouldDeclare` (types 6/23, fuel / EV connector types), `nowFuel` / `nowEnergyModel` from the EV profile, session started types, sent counters, last values, VEM hex (../androidauto/01_SESSION_AND_AV.md sensors) |
+| `set aashareevdata on\|off` | JSON | `androidAuto.shareEVData` (default off; declares only with an electric engine type) |
+| `set focusclick on\|off` | JSON | Settings "Pass window-activating click to the phone" (`FocusClickPolicy`, UserDefaults; default on) |
+| `set ultraprobe.<option> <value>` | JSON | `accessory.<id> on\|off`, `accessories a,b,…\|all\|none`, `displaypanels`, `displayplugins`, `uisync`, `uisyncwithouttheme`, `filetransfer` (on\|off), `filetransfer.reply empty\|opack-empty\|echo-keys\|none`, `themeasset <identifier>:<version>[:<sdk version>]\|none`, `themedisplays <centre id>,<cluster id>\|none`, `clusteridentifier off\|panel\|info`, `clusterknob`, `themegeometry` (on\|off), `clustervideo auto\|on\|off`, `cluster.zone1\|cluster.zone2 <url>\|none\|map\|instructioncard\|charging\|notification`; accessory ids include `climate.full`, `radio`, `clusterContent`; `get session` `ultraProbe` shows the options. Pushed keys: ../carplay/04_CAPABILITIES_AND_CONFIG.md §2a |
+| `set startsession.<option> <value>` | JSON | `carplay_start_session` lever (../carplay/02_SESSION_LIFECYCLE.md §4.5): `wired`, `wireless`, `mutualauth`, `themeassets` on\|off; `sourceversion`, `sdkversion` 1–64 printable characters\|none; `securitytype` 0–255\|none. Reply `stored` (also `get session` `ultraProbe.options.startSession`) = `{wired, wireless, sourceVersion, sdkVersion, mutualAuth, themeAssets, securityType, pushed}` (`pushed` = the YAML `save` emits). Not pushed until `save`; wired applies at the next `iap2d` start (replug), wireless at the next Bluetooth session |
+| `theme on\|off`, `theme fetch <id>:<version> [force]`, `theme get`, `theme use` | JSON | theme catalog fetch, below. `on\|off` = the app setting (applies at once, not pushed); `fetch` blocks the socket thread up to 180 s, a stored theme is returned without network unless `force`; `use` = "Use this theme" (not saved). `fetch`/`use` refuse while the setting is off |
+| `veh seek <ms>` | JSON | 0x5003 ElapsedTime when `canSeek`; else `ok:false` with the three conditions |
+| `get vdp` | JSON | VehicleDataProtocol state, fields below |
+| `set vdp <iid> <value>` | JSON | iid decimal or `0x…`; car-owned iids only (../carplay/03_SDK_GROUND_TRUTH.md §6); value = rest of the line (`""` = empty string; bool `true/false/on/off/1/0/yes/no`; enumerations by number or Apple name). Reply `{iid, name, ok, sent, text}` or `{ok:false, reason}`. Value saved (below). Never written into the pushed YAML |
+| `set vdp reset` | JSON | = Vehicle Data window "Reset vehicle data values": saved values removed, app defaults provided (changed values of registered iids sent as `updateNotify`). Reply `{ok, reset, sent, car:[{iid, text}]}` |
+| `preset <id>`, `set <key> <value>`, `save` | JSON | `save` commits; it lands at the next SUBSCRIBE. A document over `OCBM.maxSubscribeYAML` (65514 B) is not committed: `save` answers `{ok:false, reason:"config too large: <size> > 65514", wasDirty}` without a modal (`save(interactive: false)`, `lastSaveRefusal`); Settings Save shows the same reason in an alert (size budget: ../carplay/04_CAPABILITIES_AND_CONFIG.md §What's applied vs parse-only). **Clamps are reported, not silent** — see below. Keys: `width height fps dpi hevc androidauto aaprovidelocation aacluster aainsets aastableinsets wireless wifiap mfitestsigner ultraprobe multitouch theme driverposition statusbaredge physicalmm` (`aacluster on\|off` = `androidAuto.clusterDisplay`; `multitouch on\|off` = `touchScreenSupportsMultiTouch`, reply adds `pushed` (whether the last pushed config arms it); the box arms the two-contact HID descriptor at the next phone session after `save`) (`ultraprobe on\|off`: pushes `data_streams`, `setup_features`, `info_extensions`, ../carplay/04_CAPABILITIES_AND_CONFIG.md §What's applied vs parse-only) |
+| `set aainsets <top,left,bottom,right>\|panel\|off`, `set aastableinsets <top,left,bottom,right>\|off` | JSON | AA content / stable insets in visible px; an illegal set is stored and not sent; the reply and `get aa` carry `insets` (the resolved plan). Applies at the next AA session after `save`. `set aauimargins` returns ERR (removed; margins accompany every `UiConfig` on a margin tier) |
 | `viewarea arm <WxH@X,Y>` / `viewarea off` (alias `viewarea arm off`) | JSON | arm the second main view area through the model |
 | `viewarea request <index>` | JSON | command a view-area transition |
 | `shot [path]` | JSON | PNG of the current decoded main-lane frame |
+
+Bench verbs `drag`, `pinch`, `scroll`, `set multitouch` on device (CarPlay, Apple Maps; C2Air V821B, wireless; overlay `20261208T1307Z` (`1b95da1`); macOS app CFBundleVersion 17; iPhone19,2 iOS 27.3): with
+`multitouch on` saved and pushed, `pinch` zoomed the map, two-finger `scroll` tilted it, `drag` panned it; box
+`[input] #n down|move|up x=… y=… hid_sent=true` per contact; with multitouch off `pinch` replied `ok:false` with the
+`touchScreenSupportsMultiTouch` reason. `veh seek`: `../carplay/05_METADATA_AND_CONTROLS.md` §5.9. `get veh`, `veh set`,
+`set aacluster`: not tested on device.
+Logging (`OCBM/HostDiagnostics.swift`): one app-log line per touch contact start/end with origin (`mouse`, `bench tap`,
+`bench gesture`, `focus click`); one line per ControlServer verb, secret-looking values redacted. Device results, build-18 run (C2Air overlay `20261208T1439Z`, `fc60057`; macOS app CFBundleVersion 18; iPhone19,2 iOS 27.3, wireless): `get box` `status: Connected`, `iap2dWiredOnly: true`, `iap2d: false` while streaming
+wirelessly. Watchdog: `stalled: false` with guidance flowing (record 3.5 s after the request); three
+reconnects with a route active: 1 record 0.7 s after the request; 2 navd `TurnByTurn → NoDestination` at reconnect,
+no record, `stalled: true` (cause unknown); 3 no record, `stalled: false` (`previousSessionHadGuidance` false after 2).
+`ultraprobe.displaypanels`, `.themedisplays`, `.themeasset`, `.filetransfer`, `.filetransfer.reply empty`: used on device
+(../carplay/05_METADATA_AND_CONTROLS.md §1.9 conditions). `ultraprobe.clusteridentifier`, `.clusterknob` (build 25),
+`.themegeometry`, `.clustervideo`, `get session` `ultraPresentation` (build 26), `.accessory.climate`, `.climate.full`,
+`.nowPlayingInformation`, `.radio`, `veh set climate.driverTargetC` (build 27): used on device (../ops/04_OPEN_ITEMS.md
+CarPlay Ultra). `.accessory.clusterContent`, `.cluster.zone1|zone2`, `veh set cluster.*`, `veh cluster next`,
+`veh notify`, `veh set radio.*`, `evSensors`, `focusclick`, touch/verb log lines: not tested on device.
+
+`get session` vehicle-data fields (`UltraProbeTracker`, `OCBM/SessionState.swift`; `DataStreamRelay`;
+reset when the OCBM link drops):
+
+| Field | Content |
+|---|---|
+| `setupProposedFeatures` | last phase-1 SETUP request `features`, verbatim; null = none relayed (box-driven SETUP relays none) or no `features` array |
+| `setupProposed` | `{requests, vehicleStateProtocol, uiSync, videoPlayback}` (tokens: ../carplay/03_SDK_GROUND_TRUTH.md §3) |
+| `vdpProbe` | key name retained; app-side counts (not a box record) from relayed VDP streams (`DS_OPEN` = `streamUp`, `DS_CLOSE` = `streamDown`, each phone message = `frame`): `streamUp`, `streamDown`, `frames`, `frameBytes`, `framesByLane`, `commands` (per `command` name), `lastKeys`, `unknownEvents` |
+| `dataStreams` | `CH_DATASTREAM` relay (null = no OCBM link): `open` [`{stream, session, clientType, received, receivedBytes}`], `opened`, `closed`, `sent`, `sentBytes`, `boxErrors`, `lastBoxError`, `undecodable` |
+| `ultraProbe` | `{stored, pushed}`: the setting, and `ultraProbeVehicleState` of the config last pushed (null = none) |
+| `ultraPresentation` | `themeGeometry` `{inForce, blocker, target, userValues, model}`, `clusterGate` `{enabled, phase, content}`, `clusterWindow` `{clusterMode, title, visible, display, decoded, content, frames, fps, state}`, `mainCrop` `{active, coded, viewArea}` (CarPlay Ultra presentation, below) |
+
+**VehicleDataProtocol (macOS app).** The box relays the two VDP streams unparsed (`CH_DATASTREAM`,
+../ocbm/00_PROTOCOL.md); the app implements the protocol. Protocol and device results:
+../carplay/05_METADATA_AND_CONTROLS.md §1.6. Active only with the Ultra probe setting on (then the pushed
+document carries `VDPInfo.pushedYAML`). Requires a box overlay containing `receiver::ds_relay`.
+
+| File | Content |
+|---|---|
+| `OCBM/DataStreamRelay.swift` | host end of `CH_DATASTREAM`: `DS_*` codec, `DSTR` frame buffer (magic resync), open-stream table, `send` of `DS_DATA` runs, `get session` `dataStreams` |
+| `Vehicle/OPACK.swift` | OPACK decoder, encoder, `OPACKFragment` (a value's bytes moved between documents without re-encoding) |
+| `Vehicle/VehicleDataProtocol.swift` | `VDPInfo` (advertised tree), `UltraProbe.pushedYAML` (pushed `data_streams`/`setup_features`/`info_extensions`), `VDPResponder` (replies, write echo with the phone's value bytes), `VDPService` (state, provided values, `get vdp`/`set vdp`), `UnownedStreamHandler` / `PhoneFileStore` (relayed streams no protocol of the app owns) |
+| `Vehicle/FileTransfer.swift` | `CarPlayUpdateData` receiver: `FileTransferResponder` (`rply`, chunk reassembly, accept message), `FileTransferAssembly` |
+
+Replies are sent on the OCBM read queue; display of messages above 32 KiB (`deferRecordAbove`) runs on a separate queue.
+Every `DataStreamRelay` and `OCBMClient.onDataStream` callback is `@Sendable` and runs on the OCBM read queue; UI
+updates hop with `Task { @MainActor }`. A main-actor-isolated closure there traps in `dispatch_assert_queue`
+(build 22: crash at `CarPlayUpdateData` stream open; fixed in build 23).
+
+**fileTransfer receive (macOS app).** Option "Ultra probe: fileTransfer receive" (Settings ▸ Vehicle ▸ Data feeds;
+`set ultraprobe.filetransfer`; default off). Pushes `info_extensions.fileTransferInfo: {}`,
+`setup_features.if_proposed: [fileTransfer]` and `data_streams.relay_unlisted_except`; the SETUP answer carries
+`fileTransfer` when proposed. Protocol and device results: ../carplay/05_METADATA_AND_CONTROLS.md §1.9.
+
+- **Store.** Every message of a relayed stream no protocol of the app owns, with the option on at stream open, is
+  written as received to `~/Library/Application Support/Carlink/themes/phone-<yyyyMMdd-HHmmss>/`: `index.tsv` (one
+  line per open / message / close), `stream<id>-<clientTypeUUID>/<seq>-<kind>-<type>.bin`, `.plist.xml` for a
+  binary property list payload; ≤ 512 MiB per store.
+- **CarPlayUpdateData** (`09A8AA2D-…`): `FileTransferResponder` answers each `sync` before other handling, reply
+  payload per `set ultraprobe.filetransfer.reply` (`empty` default = no payload; `opack-empty`; `echo-keys` =
+  `{messageType, sessionID, chunkIndex}` from the request; `none` = no `rply`); header files `certificate.pem`,
+  `signature.bin`, `additions.bin`; chunks reassembled in memory (≤ 256 MiB) into `payload.bin` in the same folder,
+  size and SHA-256 logged, then the accept message `{messageType: 5, accepted: 0}`. Nothing is verified.
+  `get session` `ultraProbe` shows `fileTransfer`, `fileTransferReply`.
+- Separate from `accessoryConfig.enablesFileTransfer`, which the box does not read.
+Link drop clears the phone-side state and keeps the provided values.
+
+| `get vdp` field | Content |
+|---|---|
+| `accessory` | `{name: "Navigation", type: "0E000002"}` |
+| `streams` | VDP lanes up (`vdp-high`, `vdp`) |
+| `registered` | iids the phone registered (`{iid, name, type, format}`) |
+| `car` | values this app provides (`value`, `text`) |
+| `phoneWrites` | last phone write per iid: `text`, `status`, `count`, `bytes` (encoded value size), `ageSeconds` |
+| `requests` | `{config, read, other{command: n}}` |
+| `received` / `sent` / `sentBytes` | messages on the VDP streams |
+| `box` | `{errors, lastError}`: `DS_ERR` for this app's messages |
+| `hostValues` | `{notified, refused}`: `updateNotify` values sent for changes made in the app |
+| `echo` | `{largestBytes, largestRequestBytes}`: largest write-confirming `updateNotify` and its write message size |
+| `handlingMs` | `{lastWrite, max}`: message arrival to replies queued on the OCBM link |
+| `gaugeStubs` | `{enabled, advertised: false, count}` |
+
+Car-owned values the app provides (iids, names, formats: ../carplay/03_SDK_GROUND_TRUTH.md §6); served in
+`registerResponse`/`readResponse` in place of the advertised `initialValue`s; a change of a registered iid is
+sent as `updateNotify`:
+
+| iid | App default |
+|---|---|
+| 263 UserVisibleReason | `"OCBM"` |
+| 264 VehicleEnabled | true |
+| 273 RouteSource | 1 (DeviceUnchanged) |
+| 274 UserVisibleNavigationSystemName | head-unit name setting, else `"OCBM"` |
+| 275 UserVisibleVehicleBrand | head-unit name setting, else `"OCBM"` |
+
+A value set by `set vdp` or the window is saved per iid in UserDefaults `vdp.carValue.<iid>` (Bool, number
+or String by format; a saved object of the wrong type is ignored) and provided again after an app restart.
+Reset: Vehicle Data window "Reset vehicle data values" or `set vdp reset` (saved values removed, defaults
+above provided).
+
+Vehicle Data window, card "Vehicle Data Protocol — Navigation / Route Sharing": streams, registered iids,
+config/read request counts, provided values with a VehicleEnabled (264) switch (= `set vdp 264`), "Reset
+vehicle data values", last phone write per iid. Route sharing needs 264 = true
+(../carplay/05_METADATA_AND_CONTROLS.md §1.6 device results). Gauge stubs: `defaults write <app bundle id>
+vdp.gaugeStubs -bool true` only sets `gaugeStubs.enabled` in `get vdp`; status and prerequisites:
+../ops/04_OPEN_ITEMS.md.
+
+Vehicle Data window, card "Vehicle status (0xA100 / 0xA101 / 0xA102) — SIMULATED": feed state (setting off /
+waiting for 0xA100 / subscribed + selectors), parameters being sent, the simulated values (= `veh set`
+fields; not saved across app restarts), sent/ok/fail, starts/stops, last 0xA101 body in hex. Card "Power
+source (0xAE03) / seek (0x5003)": power setting, whether the wired link declares 0xAE03, power sent/ok/fail;
+seek setting, whether the link declares 0x5003, the iPhone's PlaybackSetElapsedTimeAvailable, seek
+sent/ok/fail. Settings: *CarPlay iAP2 feed settings* above.
+
+Vehicle Data window, Ultra cards (each shown only with its condition): "CarPlay Ultra — displays" (always; theme
+geometry state, theme displays, applied main / cluster values, the user's values kept for restore, cluster video mode
+and gate phase, cluster window state / fps / frames / decoded size, main view-area fit); "Climate (VDP, SIMULATED)"
+(`climate` on; `climate.full` adds defrost and seat rows); "Radio (VDP Media, SIMULATED tuner)" (`radio` on; source,
+FM frequency, seek, playing, station lists); "Cluster content (VDP, SIMULATED)" (`clusterContent` on; zone urls,
+next preset, post / close notice, temporary zone 1 state). Edits = the `veh set climate.|radio.|cluster.`,
+`veh cluster next`, `veh notify` verbs (sent as `updateNotify`, not saved across app restarts).
 
 **`shot [path]`** — `{"ok":true,"path":..,"width":..,"height":..,"frameAgeMs":..,"sequence":..,
 "decodeFailures":..}`, default path `/tmp/vashots/shot-<epoch>.png`; `{"ok":false,"path":..,"reason":..}`
@@ -560,6 +758,88 @@ settles at the armed area; `request 0` returns; `request 5` is refused box-side 
 with the session healthy.
 
 `tools/va_wired_sweep.sh` (docs/ops/02_TESTING.md) is the consumer these three were built for.
+
+### Session failures and wireless recovery
+
+`OCBM/SessionFailureTracker.swift` reads the box's CH_LOG lines (backfill ignored) and keeps the last failure,
+the consecutive count and the attempt phase (`get session` `failure`). A teardown counts as a failure only when the
+attempt never streamed A/V. The box's `[events] command response NOT OK` line (names CSeq and command type;
+../carplay/02_SESSION_LIFECYCLE.md §10) is kept as a precursor of the failure.
+
+Wireless recovery: on `[sup] wireless session ended (transport flag cleared)` within 30 s of a failure of kind
+iPhone TEARDOWN or link loss that never streamed, the tracker waits 8 s; if no new attempt has started, no phone is
+present and nothing streams, it logs `WIRELESS RECOVERY: restarting the box wireless stack (n/2) — …` and sends
+`MGMT_RESTART_WIRELESS` (`OCBMClient.boxRestartWireless`, ../ocbm/00_PROTOCOL.md). At most 2 per run of failures; a
+streamed session resets the budget; a session that streamed and then ended never triggers it. Not tested on device.
+
+### Theme catalog fetch (test only, owner decision D7)
+
+Manual test tool; the target source of theme assets is the iPhone. `Vehicle/ThemeCatalog.swift`,
+`App/ThemeCatalogWindow.swift`, tests `tests/ThemeCatalogTests.swift`. [3P] LIVI (`theme_catalog.rs`) for the
+endpoint, request field names, pin, JWT `Assets` lookup and ZIP layout; no code taken.
+
+- **Gate.** App setting "Theme catalog fetch (test only)" (Settings ▸ Vehicle ▸ Data feeds; UserDefaults
+  `themeCatalogFetchEnabled`, default off; not pushed). Runs only from the "Fetch theme…" window or `theme fetch`;
+  never automatic. Nothing is pushed to the adapter.
+- **Request.** `POST https://gdmf.apple.com/v2/assets`, `AssetType` `com.apple.MobileAsset.CarDDPAssets`, fixed
+  `AssetAudience` ([3P] LIVI value), `DeviceName` `"iPhone"` (device class). `ProductType` = the connected phone's
+  model from `CT_PHONE_IDENT` when of the form `iPhone<n>,<n>`, else `iPhone17,1`; `ProductVersion` / `BuildVersion` =
+  fixed `27.0` / `24A446` (the box forwards no OS build, and a version is used only with its build); `HWModelStr`
+  `D93AP` only with the fixed model. No serial, UDID, ECID, user-set name or other identifier. The full body is
+  logged.
+- **Trust.** System trust evaluation plus a pin: the chain must end in Apple Root CA, DER SHA-256
+  `b0b1730e…1001f024` (`ThemeCatalog.appleRootSHA256`).
+- **Package.** JWT payload `Assets` entry matched on `ContentIdentifier` + `_ContentVersion`; package URL =
+  `__BaseURL` + `__RelativePath` (https only). HTTP Range reads: tail 65,557 B (EOCD), central directory, local
+  header and data of `AssetData/CarPlayPhone.assets/package.json` and `theme.json` only (≤ 16 MiB each).
+- **Stored.** `~/Library/Application Support/Carlink/themes/<id>-<version>/`: `package.json`, `theme.json` (bytes as
+  read), `summary.json` (displays, layouts, map zones, palettes), `fetch.json` (catalog entry, package URL, request).
+  The window can also import a local package.json / theme.json.
+- **Use this theme** (`theme use`): fills the Ultra probe theme asset `<id>:<version>` (the SDK version already set
+  is kept) and the centre / cluster display ids when both are valid; not saved.
+
+Device result. Test conditions: macOS app build 19, iPhone19,2 connected (iOS 27.3, wireless). `theme fetch
+44C9FA31EC:985`: request `ProductType` `iPhone19,2` (connected iPhone), `ProductVersion`/`BuildVersion` fixed,
+`HWModelStr` omitted; pin matched; catalog HTTP 200, 4 assets; ZIP 50,870,896 B, central directory 314 entries;
+package.json 250,479 B and theme.json 342,948 B inflated. Parsed: `Cluster_Display` (cluster, 6 layouts) and
+`Center_Display` (centerConsole, 2 layouts), both density 157 (cluster
+layout `MapsMedia` `DCA_Map` component 1920×720), 8 palettes; package `vehicleType` `ICE`;
+catalog `MinimumSDKVersion` `19.0`. App log and the stored files, not archived in the repo. Display size: the
+package.json displays carry `size: [width, height]`, read since build 26 (`ThemeSummary` parser; build 19 read no size):
+`Center_Display` and `Cluster_Display` 1920×720 each (`get session` `ultraPresentation.themeGeometry.target`,
+build 26). `ThemeStore.current` re-parses a stored package.json, so a summary.json written by an older parser does not
+hide fields read since.
+
+### CarPlay Ultra presentation
+
+`App/UltraPresentation.swift` (pure logic, tests `tests/UltraPresentationTests.swift`); AppKit side in
+`SettingsWindow.swift` (theme geometry at Save), `ControlsWindow.swift` (cluster gate), `AltVideoWindow.swift`
+(cluster window), `CarPlayView.swift` (crop). Settings ▸ Vehicle ▸ Data feeds; control keys
+`set ultraprobe.themegeometry|clustervideo` (above). State: `get session` `ultraPresentation`, Vehicle Data window
+"CarPlay Ultra — displays".
+
+- **Theme display geometry** ("Ultra: theme display geometry", default off). In force when the theme asset, both theme
+  display ids and a parsed theme package are present (else `blocker`: `setting off`, `no theme asset`, `no theme
+  display ids`, `no parsed theme package …`, `theme centre display … has no size`). At Save: main size, physical size
+  (px × 25.4 / density, rounded, 1–2000 mm) and density from the theme's centre display; with a sized cluster display,
+  alt stream on at the cluster size and physical size; main and cluster safe-area insets 0 (full frame). The user's
+  own values are kept (`themeGeometryBackup`) and restored when the option is off or the theme is cleared.
+- **Cluster video** ("Ultra: cluster video", `auto|on|off`, default `auto` = on while the Ultra lever set is present:
+  theme asset + theme display ids + a `carplay_start_session` arm). On: once per phone session, when commands can
+  reach the phone, the app sends the cluster Map selection (`CMD_NAV_START`, opens the box cluster forward gate,
+  ../ocbm/00_PROTOCOL.md) unless a cluster content is already selected; a user None selection holds until the next
+  session. The alt window is titled "CarPlay Cluster", sized to the cluster aspect (long edge ≤ 960 pt and ≤ 0.6 of
+  the screen, short edge ≥ 200 pt), shows frames / fps / waiting-live-stalled (stalled = no frame for 2 s), and
+  requests an alt IDR on open and on the first frame after a gap. Off = "Nav / Alt Video" behaviour unchanged.
+- **Main view-area fit**: CarPlay main video follows a phone-reported view area that is a sub-rect of the coded frame
+  (../carplay/06_AV_PIPELINE.md multi-stream §3); not applied to the app's own declared second main area or to
+  Android Auto.
+
+Device results (C2Air overlay `20261209T1151Z`, macOS app build 26 and 27, iPhone19,2 iOS 27.3, wireless; Ultra lever
+set B of ../ops/04_OPEN_ITEMS.md CarPlay Ultra): `themegeometry` on → main and cluster 1920×720, 311×116 mm, density
+157 pushed; coded main 1920×720 fills the window. Cluster window: gate `open`, decoded 1920×720, 11–53 frames received
+then `stalled`, window black (../ops/04_OPEN_ITEMS.md CarPlay Ultra). Main view-area fit result:
+../carplay/06_AV_PIPELINE.md multi-stream §3.
 
 ### AirPlay Test Host — AirPlay-only mode client (2026-11-12)
 

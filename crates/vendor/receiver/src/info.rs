@@ -13,6 +13,65 @@ pub const DISPLAY_UUID: &str = "E0CB6FB0-0000-0000-0000-0000C0FFEE01";
 /// Distinct UUID for the ALT / cluster display (docs/carplay/06_AV_PIPELINE.md) — must differ from the main display's.
 pub const ALT_DISPLAY_UUID: &str = "E0CB6FB0-0000-0000-0000-0000C0FFEE02";
 
+/// App-pushed replacement of the two display uuids (`display_uuids: {main, alt}`, armed per
+/// control connection by carplayd; `None` = the two constants above, the default wire).
+///
+/// Step D8 groundwork: [3P] LIVI names `/info` `displays[].uuid` after the display ids of the
+/// configured theme (`livi-cp/src/info.rs` `display_uuids`); no Apple source for that rule was
+/// found. Every place that names a display on the wire (`displays[].uuid`, `hidDevices[].displayUUID`,
+/// `showUI` / `stopUI` / `forceKeyFrame` / appearance / `updateViewArea` / `changeMapZoomLevel`)
+/// reads [`display_uuid`] / [`alt_display_uuid`], so the declaration and its uses stay one value.
+static DISPLAY_UUIDS: std::sync::Mutex<Option<(String, String)>> = std::sync::Mutex::new(None);
+
+/// Longest pushed display uuid.
+pub const MAX_DISPLAY_UUID_LEN: usize = 64;
+
+/// Arm the display uuids for the connection about to be served (`None` = the constants).
+pub fn set_display_uuids(pair: Option<(String, String)>) {
+    *crate::plock(&DISPLAY_UUIDS) = pair;
+}
+
+/// `displays[].uuid` of the main (type-110) display.
+pub fn display_uuid() -> String {
+    crate::plock(&DISPLAY_UUIDS).as_ref().map_or_else(|| DISPLAY_UUID.to_string(), |p| p.0.clone())
+}
+
+/// `displays[].uuid` of the alt / cluster (type-111) display.
+pub fn alt_display_uuid() -> String {
+    crate::plock(&DISPLAY_UUIDS).as_ref().map_or_else(|| ALT_DISPLAY_UUID.to_string(), |p| p.1.clone())
+}
+
+/// Validate a pushed `display_uuids` block: a mapping with exactly `main` and `alt`, each 1 to
+/// [`MAX_DISPLAY_UUID_LEN`] characters of `[A-Za-z0-9._-]`, different from each other. `Ok(None)` =
+/// a null block. `Err` = why the block is refused (the constants stay in force).
+pub fn parse_display_uuids(v: &serde_yaml::Value) -> Result<Option<(String, String)>, String> {
+    if v.is_null() {
+        return Ok(None);
+    }
+    let map = v.as_mapping().ok_or_else(|| "not a mapping".to_string())?;
+    let (mut main, mut alt) = (None, None);
+    for (k, val) in map {
+        let key = k.as_str().ok_or_else(|| format!("non-string key {k:?}"))?;
+        let s = val.as_str().ok_or_else(|| format!("{key} is not a string"))?;
+        let ok = !s.is_empty()
+            && s.len() <= MAX_DISPLAY_UUID_LEN
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+        if !ok {
+            return Err(format!("{key} {s:?} is not a display id"));
+        }
+        match key {
+            "main" => main = Some(s.to_string()),
+            "alt" => alt = Some(s.to_string()),
+            other => return Err(format!("unknown key {other:?}")),
+        }
+    }
+    match (main, alt) {
+        (Some(m), Some(a)) if m != a => Ok(Some((m, a))),
+        (Some(_), Some(_)) => Err("main and alt are the same id".to_string()),
+        _ => Err("both main and alt are required".to_string()),
+    }
+}
+
 // HID constants (airplay_receiver_main.c).
 const HID_VENDOR_ID: i64 = 0x05AC;
 const HID_UID_TOUCHSCREEN: u32 = 0x01;
@@ -21,6 +80,9 @@ const HID_UID_DPAD: u32 = 0x03; // CarPlay D-Pad (uid 3) — gated behind CARPLA
 const HID_UID_KNOB: u32 = 0x04; // CarPlay rotary Knob (uid 4) — gated behind CARPLAY_KNOB; this is the
                                 // device the CarPlay Simulator drives ALL of its "hardware" navigation
                                 // through (wheel rotation AND the four arrows AND select), not the D-Pad.
+const HID_UID_CLUSTER_KNOB: u32 = 0x06; // Cluster knob (uid 6) — gated behind the pushed `cluster_knob`
+                                        // flag (`ultraprobe.clusterknob`); bound to the ALT/cluster
+                                        // display uuid, emitted only when the alt display is present.
 const HID_UID_TELEPHONY: u32 = 0x05; // CarPlay Telephony (uid 5) — gated behind CARPLAY_TELEPHONY;
                                      // Hook Switch / Flash / Drop / Mute / DTMF keypad (Apple HIDTelephony).
 const HID_PRODUCT_TOUCHSCREEN: i64 = 0x0001;
@@ -28,6 +90,7 @@ const HID_PRODUCT_MEDIA_BUTTONS: i64 = 0x0002;
 const HID_PRODUCT_DPAD: i64 = 0x0003;
 const HID_PRODUCT_KNOB: i64 = 0x0004;
 const HID_PRODUCT_TELEPHONY: i64 = 0x0005;
+const HID_PRODUCT_CLUSTER_KNOB: i64 = 0x0006;
 const HID_COUNTRY_CODE: i64 = 0;
 
 /// Static description of this receiver.
@@ -131,6 +194,14 @@ pub struct DeviceConfig {
     /// §2, D3 2026-10-19). Before that a pushed config that declared ONE area still picked the
     /// lever's rect up off the box.
     pub host_configured: bool,
+    /// Pushed `cluster_knob` ([`crate::vehicle_config`], `ultraprobe.clusterknob`): advertise a
+    /// cluster knob `hidDevices[]` entry (uid 6, Apple's exact [`knob_descriptor`] bytes) bound to
+    /// the ALT/cluster display uuid. [3P] LIVI binds a "LIVI Cluster Knob" to the cluster display
+    /// uuid (`livi-cp/src/info.rs` `add_display_panels`, `hid.rs` `cluster_knob_device`); it emits
+    /// that device only alongside a cluster display, which is why the box emits it ONLY when the
+    /// alt display is present (no dangling `displayUUID` foreign key). Default `false` ⇒ no entry,
+    /// byte-identical `/info`.
+    pub cluster_knob: bool,
 }
 
 impl Default for DeviceConfig {
@@ -179,6 +250,7 @@ impl Default for DeviceConfig {
             oem_icon_visible: false,
             right_hand_drive: false,
             host_configured: false,
+            cluster_knob: false,
         }
     }
 }
@@ -380,10 +452,19 @@ fn telephony_descriptor() -> Vec<u8> {
 ///     allocator; never hardcode `1..4 / 5..8`, and bind by id rather than array index (Apple's own
 ///     emission order is not stable).
 fn hid_device(uid: u32, name: &str, product_id: i64, descriptor: Vec<u8>) -> Value {
+    hid_device_on(uid, name, product_id, descriptor, display_uuid())
+}
+
+/// As [`hid_device`] but bound to an explicit `displayUUID`. The ONLY caller that passes a
+/// non-main display is the cluster knob (`ultraprobe.clusterknob`), which binds to
+/// [`alt_display_uuid`] — the type-111 entry's uuid, i.e. the cluster VIDEO-STREAM uuid Apple keys
+/// HID by (the trap documented on [`hid_device`]). It is emitted only when the alt display exists,
+/// so the foreign key never dangles.
+fn hid_device_on(uid: u32, name: &str, product_id: i64, descriptor: Vec<u8>, display: String) -> Value {
     let mut d = Dictionary::new();
     d.insert("uuid".into(), Value::String(format!("{uid:X}")));
     d.insert("name".into(), Value::String(name.into()));
-    d.insert("displayUUID".into(), Value::String(DISPLAY_UUID.into()));
+    d.insert("displayUUID".into(), Value::String(display));
     d.insert("hidProductID".into(), Value::Integer(product_id.into()));
     d.insert("hidVendorID".into(), Value::Integer(HID_VENDOR_ID.into()));
     d.insert(
@@ -909,6 +990,17 @@ fn build_info_parts(
     second: Option<ViewArea2>,
     alt: Option<(i64, i64)>,
 ) -> Vec<u8> {
+    build_info_parts_ext(cfg, second, alt, crate::info_ext::info_extensions().as_ref())
+}
+
+/// [`build_info_parts`] with the app-pushed `/info` additions already read (`info_ext`; `None` =
+/// none), so tests can drive both shapes without the process-wide state.
+fn build_info_parts_ext(
+    cfg: &DeviceConfig,
+    second: Option<ViewArea2>,
+    alt: Option<(i64, i64)>,
+    extensions: Option<&Dictionary>,
+) -> Vec<u8> {
     let mut d = Dictionary::new();
 
     // audioFormats — the 8 wireless-CarPlay entries (C `_BuildAudioFormatsArray`).
@@ -961,7 +1053,7 @@ fn build_info_parts(
     // harmless — the teardown risk runs the other way (echoing a feature whose /info structure is missing).
     // uuid == the HID displayUUID.
     let mut disp = Dictionary::new();
-    disp.insert("uuid".into(), Value::String(DISPLAY_UUID.into()));
+    disp.insert("uuid".into(), Value::String(display_uuid()));
     // Display feature bits gate which HID inputs iOS ROUTES to this display.
     //
     // ⚠️ THE BIT NAMES HERE WERE WRONG UNTIL 2026-07-30, and docs/carplay/05_METADATA_AND_CONTROLS.md §2.7.4 still needs the same
@@ -1074,7 +1166,7 @@ fn build_info_parts(
     let mut displays = vec![Value::Dictionary(disp)];
     if let Some((aw, ah)) = alt {
         let mut alt = Dictionary::new();
-        alt.insert("uuid".into(), Value::String(ALT_DISPLAY_UUID.into()));
+        alt.insert("uuid".into(), Value::String(alt_display_uuid()));
         alt.insert("features".into(), Value::Integer(0.into()));
         alt.insert("primaryInputDevice".into(), Value::Integer(0.into()));
         // Use the alt stream's OWN maxFPS when the YAML supplied one; 0 = inherit the main stream's.
@@ -1186,6 +1278,11 @@ fn build_info_parts(
     if crate::levers::mainbuffered() {
         d.insert("mainBufferedInfo".into(), Value::Dictionary(Dictionary::new()));
     }
+    // App-pushed `/info` additions (plan G5, `info_extensions`): content authored by the app,
+    // checked by `info_ext::parse_info_extensions`, merged here. Absent = nothing is added.
+    if let Some(ext) = extensions {
+        crate::info_ext::merge_into(&mut d, ext);
+    }
     // sessionManagementInfo (docs/carplay/02_SESSION_LIFECYCLE.md, docs/carplay/05_METADATA_AND_CONTROLS.md §7, docs/carplay/05_METADATA_AND_CONTROLS.md): a SEPARATE experiment from iAPChannel
     // above, deliberately gated on its OWN env var rather than reused — docs/carplay/05_METADATA_AND_CONTROLS.md cross-referenced Apple's
     // own validated-`/info`-key cluster (`carEndpoint_validateInfoResponseKeyPresentForFeature`) and
@@ -1278,6 +1375,20 @@ fn build_info_parts(
             "CarLink Telephony",
             HID_PRODUCT_TELEPHONY,
             telephony_descriptor(),
+        ));
+    }
+    // Cluster knob (uid 6) — a knob for the instrument cluster, bound to the ALT/cluster display
+    // uuid (the type-111 entry's uuid, i.e. the cluster VIDEO-STREAM uuid Apple keys HID by), [3P]
+    // LIVI's "LIVI Cluster Knob". Pushed by `ultraprobe.clusterknob`. Emitted ONLY when the alt
+    // display is present, so its `displayUUID` foreign key always resolves; default off ⇒ absent.
+    // Apple's EXACT `knob_descriptor` bytes (the 2026-07-06 incident was a GUESSED descriptor).
+    if cfg.cluster_knob && alt.is_some() {
+        hids.push(hid_device_on(
+            HID_UID_CLUSTER_KNOB,
+            "CarLink Cluster Knob",
+            HID_PRODUCT_CLUSTER_KNOB,
+            knob_descriptor(),
+            alt_display_uuid(),
         ));
     }
     d.insert("hidDevices".into(), Value::Array(hids));
@@ -1996,6 +2107,34 @@ videoStreamsConfig:
     }
 
     #[test]
+    fn cluster_knob_emits_a_uid6_device_bound_to_the_alt_display_only_when_both_hold() {
+        let hids = |info: &[u8]| -> Vec<Dictionary> {
+            let d: Value = plist::from_bytes(info).unwrap();
+            d.as_dictionary().unwrap()["hidDevices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_dictionary().unwrap().clone())
+                .collect()
+        };
+        let uid6 = |hs: &[Dictionary]| hs.iter().find(|h| h["uuid"].as_string() == Some("6")).cloned();
+
+        // Default (cluster_knob off): no uid-6 device, with or without an alt display.
+        assert!(uid6(&hids(&build_info_parts(&DeviceConfig::default(), None, None))).is_none());
+        assert!(uid6(&hids(&build_info_parts(&DeviceConfig::default(), None, Some((800, 480))))).is_none());
+
+        let knob = DeviceConfig { cluster_knob: true, ..DeviceConfig::default() };
+        // cluster_knob on but NO alt display: still absent (its displayUUID foreign key would dangle).
+        assert!(uid6(&hids(&build_info_parts(&knob, None, None))).is_none());
+        // cluster_knob on WITH an alt display: present, bound to the alt/cluster display uuid, with
+        // Apple's exact 70-byte knob descriptor.
+        let dev = uid6(&hids(&build_info_parts(&knob, None, Some((800, 480))))).expect("uid-6 emitted");
+        assert_eq!(dev["displayUUID"].as_string(), Some(alt_display_uuid().as_str()));
+        assert_eq!(dev["name"].as_string(), Some("CarLink Cluster Knob"));
+        assert_eq!(dev["hidDescriptor"].as_data().map(<[u8]>::len), Some(knob_descriptor().len()));
+    }
+
+    #[test]
     fn status_bar_edge_is_emitted_on_main_areas_and_never_on_alt() {
         for (name, want) in [("auto", 0), ("bottom", 1), ("driver", 2), ("DRIVER", 2), ("Bottom", 1)] {
             let info = pushed(
@@ -2067,5 +2206,131 @@ videoStreamsConfig:
             let alt = pushed("", "", "", &format!("    physicalDimensions: {bad}\n"));
             assert_eq!(alt, GOLDEN_PUSHED_ALT, "alt {bad}");
         }
+    }
+
+    // ---- app-pushed /info additions (plan G5) --------------------------------------------------
+
+    #[test]
+    fn no_extension_is_byte_identical_to_the_goldens() {
+        assert_eq!(
+            build_info_parts_ext(&DeviceConfig::default(), None, None, None),
+            GOLDEN_DEFAULT
+        );
+        let vc = crate::vehicle_config::VehicleConfig::from_yaml(GOLDEN_YAML.as_bytes()).expect("parse");
+        let cfg = vc.apply(DeviceConfig::default());
+        let second = resolve_view_area_2(&cfg, None);
+        assert_eq!(
+            build_info_parts_ext(&cfg, second, Some((800, 480)), None),
+            GOLDEN_PUSHED_ALT
+        );
+    }
+
+    /// The macOS app pushes the `vehicleStateProtocolInfo` tree in flow style (one line per
+    /// characteristic). With every Ultra lever on, the compact document and the block-style form
+    /// of the same tree (both written by the app's tests, `VDPTests.swift`) give byte-identical
+    /// `/info`, and the compact one fits the SUBSCRIBE limit with the app's base document beside it.
+    #[test]
+    fn compact_and_block_pushed_documents_give_identical_info_bytes() {
+        use crate::vehicle_config::{tests::APP_EMITTED_DOCUMENT, VehicleConfig};
+        const COMPACT: &str = include_str!("../tests/fixtures_vdp/pushed_ultra_all_on.yaml");
+        const BLOCK: &str = include_str!("../tests/fixtures_vdp/pushed_ultra_all_on_block.yaml");
+        // host/MacHost OCBM.maxSubscribeYAML: 65536 - opcode - newline - "mic_host_eld: false\n".
+        const MAX_SUBSCRIBE_YAML: usize = 65_514;
+        let info = |pushed: &str| {
+            let doc = format!("{APP_EMITTED_DOCUMENT}{pushed}");
+            let vc = VehicleConfig::from_yaml(doc.as_bytes()).expect("parse");
+            let ext = vc.info_extensions();
+            assert_eq!(
+                ext.keys().collect::<Vec<_>>(),
+                ["vehicleStateProtocolInfo", "uiSyncInfo", "fileTransferInfo", "displayPanels", "showsInstrumentsIdentifier"],
+                "accepted whole"
+            );
+            (doc.len(), build_info_parts_ext(&vc.apply(DeviceConfig::default()), None, None, Some(&ext)), ext)
+        };
+        let (compact_len, compact, ext) = info(COMPACT);
+        let (block_len, block, block_ext) = info(BLOCK);
+        assert!(COMPACT != BLOCK && COMPACT.contains("- {iid: 258,type: 1157628163,"));
+        assert_eq!(ext, block_ext);
+        assert_eq!(compact, block, "identical /info bytes");
+        // Navigation + every catalog accessory (16 with the add-ons, clusterContent and the
+        // gasoline `engine` set: InternalCombustionEngine, Fuel, UIControl).
+        let accs = ext["vehicleStateProtocolInfo"].as_dictionary().unwrap()["pluginConfigs"].as_array().unwrap()[0]
+            .as_dictionary()
+            .unwrap()["accessories"]
+            .as_array()
+            .unwrap()
+            .len();
+        assert_eq!(accs, 17);
+        assert!(block_len > MAX_SUBSCRIBE_YAML / 2, "{block_len} B");
+        // Base document + every Ultra lever: at most 36 KiB, so at least 28 KiB of the limit remain
+        // for the OEM icon set and free text.
+        assert!(compact_len <= 36 * 1024 && MAX_SUBSCRIBE_YAML - compact_len >= 28 * 1024, "{compact_len} B");
+    }
+
+    #[test]
+    fn a_pushed_extension_adds_exactly_its_keys() {
+        let parse = |b: &[u8]| {
+            Value::from_reader(std::io::Cursor::new(b))
+                .expect("plist")
+                .into_dictionary()
+                .expect("dict")
+        };
+        let ext = crate::info_ext::tests::navigation();
+        let off = parse(&build_info_parts_ext(&DeviceConfig::default(), None, None, None));
+        let mut on = parse(&build_info_parts_ext(&DeviceConfig::default(), None, None, Some(&ext)));
+        // No allowed extension key is one the box writes itself.
+        for key in crate::info_ext::ALLOWED_INFO_KEYS {
+            assert!(!off.contains_key(key), "{key}");
+        }
+        let added = on.remove("vehicleStateProtocolInfo").expect("key present when pushed");
+        assert_eq!(Some(&added), ext.get("vehicleStateProtocolInfo"), "the app's value, unchanged");
+        assert_eq!(on, off, "no other key changes");
+
+        // Steps D6 / D7: `displayPanels` and `uiSyncInfo` are added the same way and change nothing else.
+        let doc: serde_yaml::Value = serde_yaml::from_str(
+            "info_extensions:\n  uiSyncInfo: {}\n  displayPanels:\n    - uid: \"p\"\n      widthPixels: 800\n",
+        )
+        .unwrap();
+        let ext2 = crate::info_ext::parse_info_extensions(&doc["info_extensions"]).expect("accepted");
+        let mut on2 = parse(&build_info_parts_ext(&DeviceConfig::default(), None, None, Some(&ext2)));
+        assert_eq!(on2.remove("uiSyncInfo").as_ref(), ext2.get("uiSyncInfo"));
+        assert_eq!(on2.remove("displayPanels").as_ref(), ext2.get("displayPanels"));
+        assert_eq!(on2, off, "no other key changes");
+        // The bytes with no extension are the bytes of the plain builder.
+        assert_eq!(
+            build_info_parts_ext(&DeviceConfig::default(), None, None, None),
+            build_info_parts_ext(&DeviceConfig::default(), None, None, Some(&plist::Dictionary::new()))
+        );
+    }
+
+    #[test]
+    fn pushed_display_uuids_are_validated() {
+        let y = |s: &str| parse_display_uuids(&serde_yaml::from_str::<serde_yaml::Value>(s).unwrap());
+        assert_eq!(y("~"), Ok(None));
+        assert_eq!(
+            y("{main: Center-1, alt: Cluster_1.a}"),
+            Ok(Some(("Center-1".to_string(), "Cluster_1.a".to_string())))
+        );
+        for bad in [
+            "[a, b]",
+            "{main: a}",
+            "{alt: a}",
+            "{main: a, alt: a}",
+            "{main: \"\", alt: b}",
+            "{main: \"a b\", alt: c}",
+            "{main: 1, alt: b}",
+            "{main: a, alt: b, other: c}",
+        ] {
+            assert!(y(bad).is_err(), "{bad}");
+        }
+        let long = "x".repeat(MAX_DISPLAY_UUID_LEN + 1);
+        assert!(y(&format!("{{main: {long}, alt: b}}")).is_err());
+        assert!(y(&format!("{{main: {}, alt: b}}", &long[..MAX_DISPLAY_UUID_LEN])).is_ok());
+    }
+
+    /// `CarPlayStartSession` (0x4301) param 5 defaults to this receiver's `/info` `sourceVersion`.
+    #[test]
+    fn default_source_version_is_the_start_session_default() {
+        assert_eq!(DeviceConfig::default().source_version, iap2_core::session::DEFAULT_SOURCE_VERSION);
     }
 }

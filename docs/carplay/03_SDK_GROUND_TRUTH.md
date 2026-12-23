@@ -55,11 +55,12 @@ Templates: `Widescreen.yaml` = single 1920×720 main (closest to us); `*Instrume
 ### 3. `/info` wire schema + activation + change model [E]
 Served by `_requestProcessInfo` (GET /info, binary plist; may carry a `qualifier` for a subset).
 
-**Top-level `/info` keys [E]:** `deviceID`, `name`, `model`, `manufacturer`, `firmwareRevision`, `hardwareRevision`, `OSInfo`, `sourceVersion`, `bluetoothIDs`, `features`, `extendedFeatures`, `statusFlags`, **`displays[]`**, **`displayPanels`**, `hevcInfo`, `mainBufferedInfo`, `audioFormats`, `audioLatencies`, `hidDevices`, `hidLanguages`, `buttonInfo`, `limitedUI`/`limitedUIElements`, `nightMode`, `oemIcon(s)`, `rightHandDrive`, `modes`, `enhancedSiriInfo`, `altScreenSuggestUIURLs`, `uiContext{Last,Now}OnDisplayURLs`, `vehicleStateProtocolInfo`, `vehicleInformation`, `sessionManagementInfo`, `iAPChannelInfo`, `logTransferInfo`, `keepAlive{SendStatsAsBody,LowPower}`, `pluginConfigs`/`pluginMapping`/`pluginCount`, `protocolVersion`, `clientOSBuildVersionMin`, `txtAirPlay`, `viewAreas`, `safeArea`. Bonjour TXT mirror (`_UpdateBonjourAirPlay`): `deviceid`, `features`, `flags`, `model`, `srcvers`.
+**Top-level `/info` keys [E]:** `deviceID`, `name`, `model`, `manufacturer`, `firmwareRevision`, `hardwareRevision`, `OSInfo`, `sourceVersion`, `bluetoothIDs`, `features`, `extendedFeatures`, `statusFlags`, **`displays[]`**, **`displayPanels`**, `hevcInfo`, `mainBufferedInfo`, `audioFormats`, `audioLatencies`, `hidDevices`, `hidLanguages`, `buttonInfo`, `limitedUI`/`limitedUIElements`, `nightMode`, `oemIcon(s)`, `rightHandDrive`, `modes`, `enhancedSiriInfo`, `altScreenSuggestUIURLs`, `uiContext{Last,Now}OnDisplayURLs`, `vehicleStateProtocolInfo`, `vehicleInformation`, `sessionManagementInfo`, `iAPChannelInfo`, `logTransferInfo`, `keepAlive{SendStatsAsBody,LowPower}`, `protocolVersion`, `clientOSBuildVersionMin`, `txtAirPlay`, `viewAreas`, `safeArea`. Bonjour TXT mirror (`_UpdateBonjourAirPlay`): `deviceid`, `features`, `flags`, `model`, `srcvers`.
 
 **Activation sequence [E]:** Bonjour TXT → **GET /info** (advertises the superset) → /pair-setup → /pair-verify → /auth-setup → GET /info (re-read, encrypted) → **SETUP phase1** (the iPhone sends a *feature-support description*; the accessory applies session params incl. `displayPanels`) → SETUP phase2 (streams) → **RECORD (= session established)**. RTSP verbs: `ANNOUNCE SETUP RECORD PAUSE FLUSH TEARDOWN OPTIONS POST GET PUT GET_PARAMETER SET_PARAMETER FLUSHBUFFERED SETRATE*`. Endpoints: `/info /pair-setup /pair-verify /auth-setup /feedback /command /logs /diag-info /metrics`.
 
 **The SETUP feature-intersection gate [E]** (`### <X> supported: %s`): `/info` advertises the superset; the SETUP `features` array intersects it; `AirPlayCopyAccessoryEnabledFeatures` = the live set. Gated features: `enhancedSiri, altScreen, uiContext, cornerMasks, focusTransfer, h.264Level5.1, hevc, mainBuffered, sessionManagement, iAPChannel, logTransfer, vehicleStateProtocol`. **A capability is enabled only if it survives this intersection; advertising it is not enough.**
+OCBM logs the phase-1 request `features` verbatim once per request: box `session::proposed_log_line` (`SETUP proposed features: [...]`), macOS app `SetupProposal.logLine` (`OCBM/SessionState.swift`, app-driven SETUP only; same text plus ` (vsp=yes|no uiSync=yes|no videoPlayback=yes|no)`). Device-observed, wireless, no `vehicleStateProtocolInfo` advertised (evidence: 05_METADATA_AND_CONTROLS.md §1.2): `[uiContext, viewAreas, cornerMasks, focusTransfer, h.264Level5.1, mainBuffered, altScreen, enhancedSiri, hevc, vehicleStateProtocol, sessionManagement, videoPlayback, logTransfer, iAPChannel]` (vsp=yes uiSync=no videoPlayback=yes). Wired: not observed.
 
 **Change-propagation model [E]:**
 - **Class A — reconnect-only** (read pre-SETUP): `features`/`extendedFeatures`/`statusFlags`, `audioFormats`, `hevcInfo`, `hidDevices`, identity/`sourceVersion`/`model`, `protocolVersion`, and **the existence of a display** (add/remove a `displays[]` entry). Change requires a fresh session (`/info` re-read). Our SUBSCRIBE-pushed config works because it starts a new session; resolution proven (docs/carplay/06_AV_PIPELINE.md).
@@ -87,6 +88,103 @@ color is hardwired (ITU-R 709 / 601-4 / sRGB).
 ### 6. AltVideo / navigation / GPS / maps [E]
 **AltVideo** (declarative): `altVideoStreams[]{videoStreamID: VideoStream.Alt1, pixelDimensions, viewAreas, initialURL: maps:/car/instrumentcluster/map}` + `altDisplayPanels[]{displayProperties:[showsInstruments]}` + `enablesMapAppearance`. Becomes a 2nd AirPlay screen stream `(AirPlayStreamType, UUID, port)` — display-only (no `hidConfig`). Runtime: `initialVideoStreams`, `ScreenStreamStart`, `getClusterLayer:`.
 **Navigation / route guidance** = the **VDC `Navigation` accessory** `0E000002` over the two-channel `VehicleDataProtocol` (`_AirPlayReceiverSessionVehicleDataProtocol{1,2}Send`, ch1 low / ch2 high priority). Services (see `reference/carplay_sdk/apple_vdc/`): `RouteStatus`(1E000102, required — `RouteState`{NotActive/Active/Arrived/Loading/Locating/Rerouting/…}, `Origin`/`Destination`=PointOfInterest, `GeodeticSystem`{WGS84/GCJ02}, `RerouteReason`), `SystemInformation`(1E000103, required — `RouteSource`, names), `RouteSharing`(1E000104, optional — `SharingState`, `Legs`=RouteLeg, `CurrentLegIndex`, `Identifier`). Types: `Coordinate{lat,lon,alt}`, `PointOfInterest`, `RouteLeg`.
+**`vehicleStateProtocolInfo` builder [E]** (CarPlaySDK 509.11, `_AirPlayCopyServerInfo` `0x52cc`, block `0x6510`–`0x66b0`):
+
+| Step | Code | Result |
+|---|---|---|
+| 1 | `_VehicleDataHandlerGetManager`, `_VehicleDataHandlerGetConfig` | vehicle data config; null → step 2 skipped |
+| 2 | `_VehicleDataProtocolServerCreatePluginConfig(manager, config, 0, "Communication Plug-in", 0)`, result appended to the `pluginConfigs` array | plug-in config with `name`; body built by `__CreateConfiguration` → `__TransformConfigFor{Accessory,Service,Characteristic,Control}`. `pluginID` 0 from the third argument: unverified |
+| 3 | `CFDictionarySetInt64(pluginMapping, "Communication Plug-in", 0)` | `pluginMapping` = `{name: 0}` |
+| 4 | set `pluginConfigs`, `pluginMapping`; `CFDictionarySetInt64(pluginCount, 1)` | `pluginCount` = 1 (constant) |
+| 5 | set `protocolVersion` from a constant CFString | value of the CFString: unverified |
+| 6 | set the dictionary under `vehicleStateProtocolInfo` | `/info` key |
+
+Key strings: `vehicleStateProtocolInfo` `0x31748d`, `Communication Plug-in` `0x3174a6`, `pluginConfigs`
+`0x3174bc`, `pluginMapping` `0x3174ca`, `pluginCount` `0x3174d8`, `protocolVersion` `0x3174e4`;
+`accessories` `0x3543cc`, `characteristics` `0x3547b4`, `controls` `0x3547e5`. Configuration keys
+`0x356ec3`–`0x356ff6`: `VehicleStateFeatures priority multipleInstances indexBy sortBy format writable
+mutable initialValue minimumValue maximumValue maximumLength stepValue units largePayload
+supportsInvalid iidError iidDisabled iidNotifier iidRestricted iidHidden oemWritable hasResponse
+requestParameters responseParameters nameCharacteristics`. Format-name table `0x3585a3` (in
+`_LogCharacteristic`), in order: `Bool UInt8 UInt16 UInt32 UInt64 Int8 Int16 Int32 Int64 Float String
+Data Dictionary Array`. Numeric `format` code = index in this table: [3P] (LIVI codes 0/1/3/10/12/13
+for Bool/UInt8/UInt32/String/Dictionary/Array match the index); no Apple source read for the code.
+Value types and per-characteristic key set inside the plug-in config: not extracted (the
+`__TransformConfigFor*` bodies were not decompiled). Message encoding: 05_METADATA_AND_CONTROLS.md §1.6.
+
+**VDP protocol-server constants [E]** (CarPlaySDK 509.11, md5 `a00261a6d5ea505486919995dea3db17`; `__DATA_CONST,__const` pointers to CFStrings, read from the binary):
+
+| Address | CFString |
+|---|---|
+| `0x3be898` / `0x3be8a0` | `pluginID` / `pluginData` |
+| `0x3be8a8`–`0x3be8c8` | `command`, `values`, `errors`, `error`, `transactionID` |
+| `0x3be8d0`–`0x3be948` | the 16 command names, `configNotify` … `generalError`, in the order of 05_METADATA_AND_CONTROLS.md §1.6 `command` values (`updateNotify` `0x3be940`, `generalError` `0x3be948`) |
+| `0x3be950` | `*` (register wildcard) |
+| `0x3be4e0` | `accessories` |
+
+`__SendOutgoingCommand` `0x2d3218` arguments: x0 server, x1 command name, x2 `transactionID`, x3 u8
+passed through as the second argument of the server's send callback (`blr x28` at `0x2d3374`), x4
+`values`, x5 `errors`, w6 status; it calls `_VehicleDataProtocolServerCreateCommand` `0x2d36ec` with
+(command, `transactionID`, `values`, `errors`, status). Callers: `_VehicleDataProtocolServerHandleUpdate`
+`0xae568` (`updateNotify`, `transactionID` 0, errors 0, status 0); `__HandleIncomingData` `0xaf238`,
+`0xaf670`, and the error path `0xaf804` (response command, or `generalError` when none, with status
+only). x3 as the request's arrival stream priority: unverified (value source in `__HandleIncomingData`
+not traced).
+
+**OCBM emission** (authored by the macOS app, `VDPInfo.info` in `host/MacHost/carlink_macOS/Vehicle/VehicleDataProtocol.swift`; pushed as `info_extensions` and merged by the box, `info_ext::merge_into`; fixture `crates/vendor/receiver/tests/fixtures_vdp/info_extensions_navigation.yaml`; status: [04 §Capability status](04_CAPABILITIES_AND_CONFIG.md#capability-status) row 4):
+one plug-in, the Navigation accessory only, iids 256–275. Source column: [E] = Apple source; [3P] =
+LIVI only, not Apple-confirmed; unverified = OCBM value, no source checked; "OCBM's own" = chosen
+value. The phone accepted the dictionary (05_METADATA_AND_CONTROLS.md §1.6); that does not confirm the
+[3P] cells.
+
+| Path | OCBM value | Source |
+|---|---|---|
+| `protocolVersion` | `"1.0"` | key [E]; value unverified |
+| `pluginCount` | 1 | [E] |
+| `pluginMapping` | `{"Communication Plug-in": 0}` | [E] |
+| `pluginConfigs[0]` | `{name: "Communication Plug-in", pluginID: 0, accessories: [1]}` | keys [E]; `pluginID` value unverified |
+| accessory | `{iid: 256, type: 0x0E000002, version: "1.0", services: [3]}` | keys [E]; type id [E] schema; `version` [E] `Navigation.vdc.json`; integer encoding of `type` [3P] |
+| services (order, iid, type) | RouteSharing 257 `0x1E000104`; RouteStatus 265 `0x1E000102`; SystemInformation 272 `0x1E000103`; each `{iid, type, characteristics}` | order [E] `Navigation.vdc.json`; iids 256–275 [E] Simulator runtime |
+| characteristics | 16 (schema's 17 minus optional `Identifier`): iids 258–264, 266–271, 273–275 | type ids [E] `VDCSchema-External.json` |
+| characteristic `iid`, `type` | as above | keys [E]; integer encoding [3P] |
+| `format` | numeric code, index in the format-name table above | key and table [E]; code = index [3P] |
+| `mutable` | true (all 16) | [E] schema |
+| `writable` / `oemWritable` | `oemWritable` = schema `oemWritability: always` (the five car-owned: `UserVisibleReason`, `UserVisibleNavigationSystemName`, `UserVisibleVehicleBrand`, `VehicleEnabled`, `RouteSource`); `writable` = not `oemWritable` | keys and `oemWritability` [E]; boolean mapping and rule [3P] |
+| `priority` | 1 | key [E]; value [3P] |
+| `minimumValue`/`maximumValue`/`stepValue` | `CurrentLegIndex` 0/4294967295/1; uint8 enumerations 0/highest schema enum value/1 | keys [E]; `CurrentLegIndex` [E] schema; enumerations [3P] |
+| `maximumLength` | 65535 on String/Dictionary/Array | key [E]; presence and value [3P] |
+| `supportsInvalid` | true where the schema sets `supportsInvalidState` | [E] |
+| `initialValue` | car-owned five only: the three `UserVisible*` = `"OCBM"`; `VehicleEnabled` = false (Simulator template: true); `RouteSource` = 0 (Inactive) | key [E]; values OCBM's own |
+| key set per characteristic | as listed | [3P] |
+
+Navigation accessory characteristics [E] (`VDCSchema-External.json`: name, type id, format, enumerations;
+owner: car = `oemWritability: always` (`oemWritable`), phone = `oemWritability: none`). Accessory iid 256;
+services RouteSharing 257, RouteStatus 265, SystemInformation 272.
+
+| iid | Characteristic | Type | Format | Owner |
+|---|---|---|---|---|
+| 258 | RouteSharing.ApplicationEnabled | `45000103` | bool | phone |
+| 259 | RouteSharing.CurrentLegIndex | `45000112` | uint32 | phone |
+| 260 | RouteSharing.Legs | `45000109` | array | phone |
+| 261 | RouteSharing.SharingState | `4500010D` | uint8 (0 NotActive, 1 Unavailable, 2 Loading, 3 Active, 4 RegionUnavailable) | phone |
+| 262 | RouteSharing.UserEnabled | `45000104` | bool | phone |
+| 263 | RouteSharing.UserVisibleReason | `4500010E` | string | car |
+| 264 | RouteSharing.VehicleEnabled | `45000105` | bool | car |
+| 266 | RouteStatus.Destination | `45000108` | dictionary | phone |
+| 267 | RouteStatus.GeodeticSystem | `45000106` | uint8 (0 Unknown, 1 WGS84, 2 GCJ02) | phone |
+| 268 | RouteStatus.Origin | `45000107` | dictionary | phone |
+| 269 | RouteStatus.RerouteReason | `45000110` | uint8 (0 NoReroute, 1 Unknown, 2 MissedTurn, 3 OfflineOnlineTransition, 4 AlternateRoute, 5 WaypointsModified, 6 Forced) | phone |
+| 270 | RouteStatus.RouteState | `45000101` | uint8 (0 NotActive, 1 Active, 2 Arrived, 3 Loading, 4 Locating, 5 Rerouting, 6 ProceedToRoute, 255 ApplicationError) | phone |
+| 271 | RouteStatus.UserVisibleApplicationName | `45000102` | string | phone |
+| 273 | SystemInformation.RouteSource | `4500010C` | uint8 (0 Inactive, 1 DeviceUnchanged, 2 DeviceRouteModified, 3 DeviceRouteDestinationsModified, 4 DeviceDestinationsOnly, 5 Vehicle) | car |
+| 274 | SystemInformation.UserVisibleNavigationSystemName | `4500010A` | string | car |
+| 275 | SystemInformation.UserVisibleVehicleBrand | `45000111` | string | car |
+
+Values the macOS app serves for the car-owned iids in `registerResponse`/`readResponse` (in place of the `initialValue`s above):
+../host/00_MACOS_HOST_APP.md §Bench control surface.
+
+The [3P] points are listed in code: `VDPInfo.thirdPartyFields` (advertised fields), `VDPResponder.thirdPartyPoints` (reply rules).
+Catalog accessories beside Navigation (iids 768–2827, [3P] type ids, opt-in): 05_METADATA_AND_CONTROLS.md §1.6.
 **GPS forwarding** (accessory→iPhone) = **NMEA-0183**: `GPRMC/GPGGA/GPGLL/GPGSA/GPGSV/GPHDT/GPVTG/GPZDA` + Apple-proprietary `OHPR` (IMU heading-pitch-roll), `PAACD`/`PAGCD`/`PASCD` (accel/gyro/speed for dead-reckoning). Field formats at binary ~0x34a5xx.
 **Maps zoom:** `AirPlayReceiverSessionChangeMapZoomLevel(session, uuid, AirPlayZoomDirection, …)` → `{zoomDirection, zoomFactor}`. **TBT audio** = the `turns` AirPlay mode. **Cluster telemetry** = `ClusterDP.*` (speed/range/battery/fuel, `CommonStates.lua`).
 
@@ -128,7 +226,7 @@ Transport: `POST /command` (`_requestProcessCommand`), binary plist `{type, para
 | Multi-display / cluster | extra `displays[]` + `altVideoStream` + altScreen URL | ✅ `altScreen` negotiated, streamed on `CH_ALT_VIDEO`, rendered by host `AltVideoWindow.swift` |
 | Corner masks (cutout) | `cornerMasks` + `ScreenStreamSetCornerMask` | ✅ negotiated (`session.rs`), forwarded (`server.rs::forward_corner_mask`), host `CornerMask.swift` |
 | Siri / telephony / alt audio | `audioType` streams + `requestSiri` + `AuxIn` | ✅ voice/telephony/alert routed to the :9003 sink → `CH_ALT_AUDIO`; mic uplink over `CH_MIC` with a REAL AAC-ELD encoder (`eld-codec`, not a stub); button-Siri via `requestSiri`. Owner-confirmed on hardware 2026-08-10; before `536dfb8` (2026-08-16) the encoder emitted LD-SBR and iOS silently discarded every access unit, so Siri received no audio (`R-13-2`). ❌ **Enhanced Siri only** (`AuxOut` 106 / `AuxIn` 107) + `MainBuffered` — omitted from SETUP (the "Still unimplemented and therefore omitted" comment at `session.rs:1724`; `mainBuffered` itself is echoed under `enablesMainBufferedAudio`, `session.rs:770-781`) |
-| Navigation / GPS | VDC `Navigation` accessory + NMEA | ⚠️ split: the **iAP2** NMEA plane is implemented but DELIBERATELY NOT DECLARED (`metadata/src/location.rs`; param 22 withheld by default). The **AirPlay VDC** `VehicleDataProtocol` is ❌ absent |
+| Navigation / GPS | VDC `Navigation` accessory + NMEA | ⚠️ split: the **iAP2** NMEA plane is implemented but DELIBERATELY NOT DECLARED (`metadata/src/location.rs`; param 22 withheld by default). The **AirPlay VDC** `VehicleDataProtocol`: see 04_CAPABILITIES_AND_CONFIG.md capability row 4 |
 | `/command` handling | full catalog §9 | ⚠️ 18 `pub fn send_*` in `events.rs` (2026-10-19 count; incl. `showUI`/`stopUI`, `setLimitedUI`, `ui/mapAppearanceUpdate`, `setNightMode`, `updateViewArea`, `changeMapZoom`); inbound acts on `modesChanged`, `requestViewArea` + iAP-tunnel frames and logs the rest. ❌ missing outbound: `updateDisplayPanels`, `updateVehicleInformation`, focus, `changeUIContext`, `suggestUI`, `updateVocoderInfo`, `hidSetInputMode`, `requestViewArea` |
 
 > The table is current: every ✅ is cited to code (rewritten 2026-08-10, when seven of ten rows were
@@ -900,8 +998,8 @@ where each comparison sets a type tag and loads its name CFString on the next in
 | 6 | OverlayUI | `E3DC3EA6-E6C3-4B30-847C-B7ACFEBEA654` |
 | 7 | SenderSettingsData | `BB493F61-A6B8-4769-8D74-80C23A9F71C4` |
 
-docs/carplay/05_METADATA_AND_CONTROLS.md's "positional and therefore inferred" hedge is retired. Our gate is an allowlist of one, so
-tags 5–7 were always correctly excluded.
+docs/carplay/05_METADATA_AND_CONTROLS.md's "positional and therefore inferred" hedge is retired. Our gate routes tag 1 (iAP), and
+relays the client types listed in the pushed `data_streams.relay` to the host (macOS app: tags 3, 4, answered by the app) (05_METADATA_AND_CONTROLS.md §1.2); tags 5–7 are not routed.
 
 **Divergence:** an *absent* `clientTypeUUID` sends Apple's receiver to the teardown path (`-6735`),
 identically to an unrecognised one. We default absent to iAP. The branch should be unreachable, so
@@ -1074,8 +1172,9 @@ work. All four repacked with UPX 3.96 from the current build. This is a developm
    - The param-30 expansion (item 2) is still open; this stated reason for it is wrong. The same applies one level down: `metadata.rs` parses
      `CurrentRoadName` and `DestinationName`, which iOS will not populate while subs 2 and 3 are
      absent.
-2. **Param 30 expansion.** Gate to `AirPlayTunnel` **first** — the block is currently ungated and
-   growing it would grow the byte-pinned BT-time Identify. Then subs 2/3/4 = 40, 5 = 64, 7 = 32, and
+2. **Param 30 expansion.** Subs 0/1 are emitted on every arm; limit subs 2-8 are app-pushed and emitted only
+   off the `Wireless` arm (`message.rs` `!matches!(transport, TransportComponent::Wireless { .. })`;
+   docs/carplay/04_CAPABILITIES_AND_CONFIG.md §2a). Values for subs 2/3/4 = 40, 5 = 64, 7 = 32, and
    sub 6 = 4 / sub 8 = 2 — **not 0**. Zero on 6 or 8 makes iOS dump the entire route as individual
    `0x5202`/`0x5204` messages at route start and on every reroute, each needing its own
    ChaCha20-Poly1305 open and TLV walk on a 528 MHz single core. CINEMO ships both at 0, but that is

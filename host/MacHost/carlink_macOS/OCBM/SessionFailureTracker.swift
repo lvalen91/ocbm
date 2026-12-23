@@ -199,6 +199,36 @@ final class SessionFailureTracker: @unchecked Sendable {
     }
     private var _onLog: (@Sendable (_ isError: Bool, _ line: String) -> Void)?
 
+    // MARK: Wireless recovery after a failed session
+    //
+    // Recorded 2026-12-08 (build 18): after a wireless session the iPhone ended with TEARDOWN before
+    // any A/V, the box logged `[sup] wireless session ended (transport flag cleared)`, the phone went
+    // ABSENT, and no new session started until the app was relaunched. The relaunch's SUBSCRIBE made
+    // the box run a clean wireless bring-up (Bluetooth reconnect → iAP2 → 0x5702/0x5703), after which
+    // the phone connected. This is the same bring-up, requested by the app over MGMT_RESTART_WIRELESS
+    // when no new session has started `wirelessRecoveryDelay` seconds after such a failure. Bounded by
+    // `wirelessRecoveryMaxAttempts` per run of failures; a streamed session resets the budget. A
+    // session that streamed and then ended (user disconnect) never triggers it.
+
+    static let wirelessRecoveryDelay: TimeInterval = 8
+    static let wirelessRecoveryMaxAttempts = 2
+    /// How recent the failure must be when the box reports the wireless session ended.
+    static let wirelessRecoveryWindow: TimeInterval = 30
+
+    /// Called (outside the lock) to request the box's wireless restart. AppDelegate wires it to
+    /// `OCBMClient.boxRestartWireless()`.
+    var onWirelessRestart: (@Sendable (_ why: String) -> Void)? {
+        get { lock.lock(); defer { lock.unlock() }; return _onWirelessRestart }
+        set { lock.lock(); _onWirelessRestart = newValue; lock.unlock() }
+    }
+    private var _onWirelessRestart: (@Sendable (_ why: String) -> Void)?
+    /// Timer seam: runs `work` after `delay` seconds. Tests replace it to run the work on demand.
+    var schedule: @Sendable (_ delay: TimeInterval, _ work: @escaping @Sendable () -> Void) -> Void = { d, w in
+        DispatchQueue.main.asyncAfter(deadline: .now() + d, execute: w)
+    }
+    private var recoveryGeneration = 0
+    private var recoveryAttempts = 0
+
     init() {}
 
     // MARK: - Inputs from the coordinator (main queue)
@@ -210,6 +240,7 @@ final class SessionFailureTracker: @unchecked Sendable {
         if present {
             if attempt == nil { attempt = Attempt() }
             lastIsProvisional = false
+            recoveryGeneration += 1   // a new attempt started: no recovery due
         } else {
             // ABSENT with an attempt still open: if the box had reported a session milestone and no
             // teardown line closed it, that is a teardown the box did not explain. Record it as such
@@ -235,6 +266,8 @@ final class SessionFailureTracker: @unchecked Sendable {
             attempt?.milestone = true
             consecutive = 0
             runSignatures.removeAll()
+            recoveryGeneration += 1
+            recoveryAttempts = 0
         }
         lock.unlock()
     }
@@ -250,6 +283,7 @@ final class SessionFailureTracker: @unchecked Sendable {
         attempt = nil
         phonePresent = false
         streamingNow = false
+        recoveryGeneration += 1
         lock.unlock()
     }
 
@@ -269,8 +303,15 @@ final class SessionFailureTracker: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock(); if let fire { onChange?(fire) } }
 
+        // ── wireless recovery trigger ─────────────────────────────────────────────────────────
+        if text.hasPrefix("[sup] wireless session ended (transport flag cleared)") {
+            armWirelessRecoveryLocked(at: date)
+            return
+        }
+
         // ── session milestones ────────────────────────────────────────────────────────────────
         if text.hasPrefix("[session] RECORD done") {
+            recoveryGeneration += 1
             if attempt == nil { attempt = Attempt(); lastIsProvisional = false }
             attempt?.reachedRecord = true
             attempt?.milestone = true
@@ -333,6 +374,39 @@ final class SessionFailureTracker: @unchecked Sendable {
     }
 
     // MARK: - Internals
+
+    /// Arm the wireless restart when the session that just ended was a failure (TEARDOWN or link
+    /// loss before any A/V, within `wirelessRecoveryWindow`) and the budget is not spent.
+    private func armWirelessRecoveryLocked(at date: Date) {
+        guard let l = last, !l.streamed, l.kind == .iphoneTeardown || l.kind == .linkLoss,
+              consecutive > 0, abs(date.timeIntervalSince(l.date)) <= Self.wirelessRecoveryWindow else { return }
+        guard recoveryAttempts < Self.wirelessRecoveryMaxAttempts else {
+            emit(isError: false, "WIRELESS RECOVERY: not restarting — \(recoveryAttempts) restart(s) already requested since the last streamed session")
+            return
+        }
+        recoveryGeneration += 1
+        let gen = recoveryGeneration
+        let delay = Self.wirelessRecoveryDelay
+        let run = schedule
+        // `schedule` runs the work later on another stack; never under this lock.
+        DispatchQueue.global().async { [weak self] in
+            run(delay) { [weak self] in self?.fireWirelessRecovery(generation: gen) }
+        }
+    }
+
+    private func fireWirelessRecovery(generation: Int) {
+        lock.lock()
+        guard generation == recoveryGeneration, attempt == nil, !phonePresent, !streamingNow,
+              recoveryAttempts < Self.wirelessRecoveryMaxAttempts, let l = last else {
+            lock.unlock(); return
+        }
+        recoveryAttempts += 1
+        let why = "no new session \(Int(Self.wirelessRecoveryDelay)) s after: \(l.summary)"
+        emit(isError: true, "WIRELESS RECOVERY: restarting the box wireless stack (\(recoveryAttempts)/\(Self.wirelessRecoveryMaxAttempts)) — \(why)")
+        let restart = _onWirelessRestart
+        lock.unlock()
+        restart?(why)
+    }
 
     private func snapshotLocked() -> SessionFailureSnapshot {
         let phase: SessionAttemptPhase

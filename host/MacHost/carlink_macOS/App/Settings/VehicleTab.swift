@@ -243,6 +243,10 @@ private struct DisplayLayoutPreview: View {
     let panelW: Int, panelH: Int
     let safeLeft: Int, safeTop: Int, safeRight: Int, safeBottom: Int
     var area: ResizeArea? = nil
+    /// Legend overrides, for a caller whose outer box is not a panel (Android Auto: the visible
+    /// video area and the content area its insets leave).
+    var panelLabel: String? = nil
+    var safeLabel: String = "Safe area"
 
     var body: some View {
         let c = PreviewCanvas.size(resW: panelW, resH: panelH)
@@ -290,10 +294,10 @@ private struct DisplayLayoutPreview: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 12) {
                     PreviewCanvas.legend(fill: PreviewCanvas.panelFill, stroke: PreviewCanvas.panelStroke,
-                                         area == nil ? "Panel \(panelW)×\(panelH)" : "Area 0 · full panel")
+                                         area == nil ? (panelLabel ?? "Panel \(panelW)×\(panelH)") : "Area 0 · full panel")
                     if hasInsets {
                         PreviewCanvas.legend(fill: PreviewCanvas.safeFill, stroke: PreviewCanvas.safeStroke,
-                                             "Safe area")
+                                             safeLabel)
                     }
                 }
                 if let area {
@@ -376,6 +380,10 @@ private struct DisplayLayoutBox: View {
     var exclusiveToCarPlay: Bool = false
     /// One line under the picture for a state the PICTURE alone cannot say. Ten-word rule applies.
     var footnote: String? = nil
+    /// The Android Auto layout box draws the visible video area and its content area.
+    var exclusiveToAndroidAuto: Bool = false
+    var panelLabel: String? = nil
+    var safeLabel: String = "Safe area"
 
     var body: some View {
         GroupBox {
@@ -383,7 +391,7 @@ private struct DisplayLayoutBox: View {
                 DisplayLayoutPreview(
                     panelW: panelW, panelH: panelH,
                     safeLeft: safeLeft, safeTop: safeTop, safeRight: safeRight, safeBottom: safeBottom,
-                    area: area)
+                    area: area, panelLabel: panelLabel, safeLabel: safeLabel)
                 if let footnote {
                     Text(footnote)
                         .font(.caption2).foregroundStyle(.orange)
@@ -395,6 +403,9 @@ private struct DisplayLayoutBox: View {
                 Text(title).font(.caption).foregroundStyle(.secondary)
                 if exclusiveToCarPlay {
                     ProjectionBadge(projection: .carPlay).help("CarPlay only")
+                }
+                if exclusiveToAndroidAuto {
+                    ProjectionBadge(projection: .androidAuto).help("Android Auto only")
                 }
             }
         }
@@ -520,11 +531,14 @@ private struct SafeAreaField: View {
     let resHeight: Int
     var infoKey: String = "panelInsets"
     var lockedByCornerMasks: Bool = false
+    /// Row titles, for the Android Auto editor (same fields, same rule, visible video pixels).
+    var title: String = "Insets (px)"
+    var boxTitle: String = "Safe box"
 
     private var safeW: Int { resWidth - max(0, left) - max(0, right) }
     private var safeH: Int { resHeight - max(0, top) - max(0, bottom) }
     private var invalid: Bool {
-        left < 0 || top < 0 || right < 0 || bottom < 0 || safeW < 16 || safeH < 16
+        !PanelInsetRule.isValid(left: left, top: top, right: right, bottom: bottom, width: resWidth, height: resHeight)
     }
     private var isInset: Bool { left > 0 || top > 0 || right > 0 || bottom > 0 }
 
@@ -551,7 +565,7 @@ private struct SafeAreaField: View {
             .disabled(lockedByCornerMasks)
             .opacity(lockedByCornerMasks ? 0.5 : 1)
         } label: {
-            InfoLabel(title: "Insets (px)", key: infoKey)
+            InfoLabel(title: title, key: infoKey)
         }
         // One of §11.4's live-computed warnings in kind: a hard fail, stated where the dead fields
         // are, in ten words. iOS rejects the whole feature set when both are declared, so the box
@@ -562,7 +576,7 @@ private struct SafeAreaField: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
 
-        LabeledContent("Safe box") {
+        LabeledContent(boxTitle) {
             Text(isInset ? "\(max(0, safeW)) × \(max(0, safeH)) px @ (\(max(0, left)), \(max(0, top)))"
                          : "full frame (no inset)")
                 .font(.caption)
@@ -575,7 +589,7 @@ private struct SafeAreaField: View {
         // One of the six live-computed warnings (DESIGN.md §11.4): unconditional inline text,
         // never hover-only, and not subject to the ten-word rule.
         if invalid {
-            Text("Insets leave too little room — each side must keep ≥16 px.")
+            Text(PanelInsetRule.tooLittleRoom)
                 .font(.caption).foregroundStyle(.red)
         }
 
@@ -632,9 +646,11 @@ enum AudioLabels {
 private struct CodecPicker: View {
     let title: String
     @Binding var value: String
+    /// The tokens offered. The input picker passes `AudioFormat.inputCodecs` (F-10).
+    var codecs: [String] = VehicleConfigModel.audioCodecs
     var body: some View {
         Picker(title, selection: $value) {
-            ForEach(VehicleConfigModel.audioCodecs, id: \.self) { c in
+            ForEach(codecs, id: \.self) { c in
                 let mark = VehicleConfigModel.verifiedCodecs.contains(c) ? "●" : "○"
                 Text("\(mark)  \(AudioLabels.codec(c))").tag(c)
             }
@@ -670,7 +686,16 @@ private struct AudioFormatsEditor: View {
                     }
                     GridRow {
                         Text("In (mic)").font(.caption).foregroundStyle(.secondary)
-                        CodecPicker(title: "", value: $row.input).labelsHidden()
+                        // F-10: only tokens with an uplink path, and only on the stream type the
+                        // box arms for input (100).
+                        let inputAllowed = row.streamType == CarPlayExtensions.AudioFormat.inputStreamType
+                        CodecPicker(title: "", value: $row.input, codecs: CarPlayExtensions.AudioFormat.inputCodecs)
+                            .labelsHidden()
+                            .disabled(!inputAllowed)
+                            .help(inputAllowed ? "PCM or AAC-ELD" : "Microphone input is armed on stream type 100 only")
+                            .onChange(of: row.streamType) { _, new in
+                                if new != CarPlayExtensions.AudioFormat.inputStreamType { row.input = "none" }
+                            }
                     }
                     GridRow {
                         Text("Out").font(.caption).foregroundStyle(.secondary)
@@ -1265,6 +1290,12 @@ private struct DisplaySection: View {
                     .help(FieldInfo.text["aaMarginAnchor"] ?? "")
                 }
             }
+            // exclusiveKeys(.insets, on: .androidAuto): content insets, stable content insets and
+            // UiConfig.margins — the Android Auto twin of the main display's "Safe area / view areas"
+            // group, built from the same `SafeAreaField` and `DisplayLayoutBox`.
+            GateReveal(feature: .insets, projection: .androidAuto, isOn: true) {
+                AAInsetsField(model: model)
+            }
         }
     }
 
@@ -1479,6 +1510,11 @@ private struct DisplaySection: View {
                                     widthMm: $model.altPhysicalWidthMm, heightMm: $model.altPhysicalHeightMm,
                                     diagonalInches: 0,
                                     pixelWidth: model.altWidth, pixelHeight: model.altHeight)
+                }
+                // exclusiveKeys(.altDisplay, on: .androidAuto) == ["aaClusterDisplay"] (plan A04).
+                GateReveal(feature: .altDisplay, projection: .androidAuto, isOn: true, caption: "cluster display") {
+                    InfoToggle(title: "Project Android Auto cluster to this display", key: "aaClusterDisplay",
+                               isOn: $model.aaClusterDisplay)
                 }
             }
         } extras: {
@@ -1776,9 +1812,9 @@ private struct VehicleSection: View {
                                           projection: .carPlay)
                 }
                 .disabled(!VehicleConfigModel.vehicleStatusUnlocked)
-                GateReveal(feature: .powertrain, projection: .carPlay, isOn: model.vehicleStatusEnabled, caption: "vehicle status (C-4 gated)") {
+                GateReveal(feature: .powertrain, projection: .carPlay, isOn: model.vehicleStatusEnabled, caption: "vehicle status") {
                     // Warning #5 (DESIGN.md §11.4) — never moves to hover.
-                    Text("⚠️ Not yet supported by the adapter — the messages that service this component are not declared, and iOS can reject the whole identification for the connection. Leave off until the adapter ships it.")
+                    Text("⚠️ SIMULATED — values come from Window ▸ Vehicle Data. Declares iAP2 VehicleStatus at the next iAP2 link (wired: after a replug); not verified on hardware, and iOS can reject the whole identification for the connection.")
                         .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     ForEach(VehicleConfigModel.vehicleStatusCapNames, id: \.self) { c in
                         Toggle(c, isOn: Binding(
@@ -1823,9 +1859,113 @@ private struct VehicleSection: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
+                // exclusiveKeys(.powertrain, on: .carPlay) also carries "powerSourceEnabled",
+                // "powerCurrentMa", "powerShouldCharge" (plan L09, decision D5): default off.
+                Toggle(isOn: $model.powerSourceEnabled) {
+                    ExclusiveControlLabel(title: "Offer USB power to the iPhone", key: "powerSourceEnabled",
+                                          projection: .carPlay)
+                }
+                GateReveal(feature: .powertrain, projection: .carPlay, isOn: model.powerSourceEnabled, caption: "power source (wired)") {
+                    Text("⚠️ Declares iAP2 PowerSourceUpdate on the wired identification (takes effect after a replug); not verified on hardware. The value is this app's setting, not a measurement of the adapter's port.")
+                        .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    Picker(selection: $model.powerCurrentMa) {
+                        ForEach(IAP2Encode.availableCurrentValuesMa, id: \.self) { v in Text("\(v) mA").tag(Int(v)) }
+                    } label: { InfoLabel(title: "Available current", key: "powerCurrentMa") }
+                    InfoToggle(title: "Battery should charge", key: "powerShouldCharge", isOn: $model.powerShouldCharge)
+                }
                 // exclusiveKeys(.powertrain, on: .androidAuto) == ["aaProvideLocation"] (decision D16):
                 // default off; SIMULATED badge while the location source is a fixed point or a file.
                 AALocationSensorControl(model: model)
+                // exclusiveKeys(.powertrain, on: .androidAuto) also carries "aaShareEVData": default off.
+                AAEVSensorControl(model: model)
+            }
+        }
+    }
+}
+
+/// Android Auto content insets / stable content insets / UiConfig.margins
+/// (`AndroidAutoExtensions.contentInsetsSource` and neighbours). Values are VISIBLE video pixels.
+/// A view over `VehicleConfigModel.aaInsetsPlan`: it clamps nothing and re-derives no rule; an
+/// illegal edge set is shown with its verdict and is not sent.
+private struct AAInsetsField: View {
+    @ObservedObject var model: VehicleConfigModel
+
+    private func rectText(_ e: AAEdgeInsets, _ plan: AAInsetsRule.Plan) -> String {
+        let r = AAInsetsRule.contentRect(e, visibleW: plan.visibleW, visibleH: plan.visibleH)
+        return "\(max(0, r.w)) × \(max(0, r.h)) @ (\(r.x), \(r.y))"
+    }
+
+    private func sentText(_ plan: AAInsetsRule.Plan) -> String {
+        func edges(_ e: AAEdgeInsets?) -> String { e.map { "T\($0.top) L\($0.left) B\($0.bottom) R\($0.right)" } ?? "not sent" }
+        var lines = ["Codec \(plan.codecW) × \(plan.codecH), visible \(plan.visibleW) × \(plan.visibleH)"]
+        lines.append("Content insets: " + edges(plan.content.sent)
+                     + (plan.content.sent.map { " → content area " + rectText($0, plan) } ?? ""))
+        lines.append("Stable content insets: " + edges(plan.stable.sent)
+                     + (plan.stable.sent.map { " → " + rectText($0, plan) } ?? ""))
+        let marginTier = plan.codecW != plan.visibleW || plan.codecH != plan.visibleH
+        lines.append("UiConfig margins: " + (plan.uiConfig == nil ? "not sent (no UiConfig)"
+                     : marginTier ? edges(plan.uiConfig?.margins) + " (always sent with insets)"
+                     : "none (tier has no margins)"))
+        return lines.joined(separator: "\n")
+    }
+
+    var body: some View {
+        let plan = model.aaInsetsPlan
+        let source = AAContentInsetsSource(rawValue: model.aaContentInsetsSource) ?? .off
+        Picker(selection: $model.aaContentInsetsSource) {
+            Text("Off").tag(AAContentInsetsSource.off.rawValue)
+            Text("Panel safe area").tag(AAContentInsetsSource.panel.rawValue)
+            Text("Custom").tag(AAContentInsetsSource.custom.rawValue)
+        } label: {
+            ExclusiveControlLabel(title: "Content insets", key: "aaContentInsetsSource", projection: .androidAuto)
+        }
+        if source != .off || model.aaStableInsetsEnabled {
+            let drawn = plan.content.requested ?? .zero
+            DisplayLayoutBox(
+                title: "Android Auto layout",
+                panelW: plan.visibleW, panelH: plan.visibleH,
+                safeLeft: drawn.left, safeTop: drawn.top, safeRight: drawn.right, safeBottom: drawn.bottom,
+                footnote: plan.content.verdict != nil ? "Content insets not sent until legal." : nil,
+                exclusiveToAndroidAuto: true,
+                panelLabel: "Visible \(plan.visibleW)×\(plan.visibleH)",
+                safeLabel: "Content area")
+        }
+        if source == .custom {
+            SafeAreaField(left: $model.aaInsetLeft, top: $model.aaInsetTop,
+                          right: $model.aaInsetRight, bottom: $model.aaInsetBottom,
+                          resWidth: plan.visibleW, resHeight: plan.visibleH,
+                          infoKey: "aaContentInsets", title: "Content insets (px)", boxTitle: "Content area")
+        } else if source == .panel, let q = plan.content.requested {
+            LabeledContent("From panel insets") {
+                Text(q.isZero ? "panel has no insets — nothing sent"
+                              : "T\(q.top) L\(q.left) B\(q.bottom) R\(q.right) px of \(plan.visibleW) × \(plan.visibleH)")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).padding(.trailing, 8)
+            }
+        }
+        if source != .off, let v = plan.content.verdict {
+            Text(v).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+        }
+
+        Toggle(isOn: $model.aaStableInsetsEnabled) {
+            ExclusiveControlLabel(title: "Stable content insets", key: "aaStableInsetsEnabled", projection: .androidAuto)
+        }
+        if model.aaStableInsetsEnabled {
+            Text("Field number 3 is unverified. An unrecognised field can end the session.")
+                .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            SafeAreaField(left: $model.aaStableInsetLeft, top: $model.aaStableInsetTop,
+                          right: $model.aaStableInsetRight, bottom: $model.aaStableInsetBottom,
+                          resWidth: plan.visibleW, resHeight: plan.visibleH,
+                          infoKey: "aaStableInsets", title: "Stable insets (px)", boxTitle: "Stable area")
+            if let v = plan.stable.verdict {
+                Text(v).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        if source != .off || model.aaStableInsetsEnabled {
+            LabeledContent("Sent at session setup") {
+                Text(sentText(plan))
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.trailing)
+                    .fixedSize(horizontal: false, vertical: true).padding(.trailing, 8)
             }
         }
     }
@@ -1864,6 +2004,38 @@ private struct AALocationSensorControl: View {
         case .coreLocation?: return "Position source: this Mac (CoreLocation)." + tail
         case nil: return "No location source selected (Window ▸ Vehicle Data) — the sensors are declared and nothing is sent." + tail
         }
+    }
+}
+
+/// "Android Auto: share EV data" (`androidAuto.shareEVData`).
+private struct AAEVSensorControl: View {
+    @ObservedObject var model: VehicleConfigModel
+
+    var body: some View {
+        Toggle(isOn: $model.aaShareEVData) {
+            HStack(spacing: 6) {
+                InfoLabel(title: "Android Auto: share EV data", key: "aaShareEVData")
+                if model.aaShareEVData { SimulatedBadge() }
+                Spacer(minLength: 6)
+                ProjectionBadge(projection: .androidAuto).help("Android Auto only")
+            }
+        }
+        GateReveal(feature: .powertrain, projection: .androidAuto, isOn: model.aaShareEVData,
+                   caption: "EV sensors") {
+            Text(line)
+                .font(.caption)
+                .foregroundStyle(model.engineTypes.contains("electric") ? AnyShapeStyle(.orange) : AnyShapeStyle(.red))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var line: String {
+        guard model.engineTypes.contains("electric") else {
+            return "No electric engine selected above — nothing is declared."
+        }
+        return "⚠️ SIMULATED — the values are authored in Window ▸ Vehicle Data (the CarPlay vehicle status values). "
+            + "Declares the FUEL (6) and VEHICLE_ENERGY_MODEL (23) sensors, the engine types and the charging connectors "
+            + "at the next Android Auto session; not verified on a phone."
     }
 }
 
@@ -2044,6 +2216,8 @@ private struct AudioSection: View {
 
 private struct DataFeedsSection: View {
     @ObservedObject var model: VehicleConfigModel
+    /// App setting, not a pushed key; applies at once.
+    @AppStorage(ThemeCatalog.enabledDefaultsKey) private var themeCatalogEnabled = false
 
     var body: some View {
         CollapsibleFeatureSection(.dataFeeds) {
@@ -2083,6 +2257,164 @@ private struct DataFeedsSection: View {
                     InfoToggle(title: "Log transfer", key: "enablesLogTransfer", isOn: $model.enablesLogTransfer)
                     InfoToggle(title: "Vehicle data protocol", key: "enablesVehicleDataProtocol", isOn: $model.enablesVehicleDataProtocol)
                     InfoToggle(title: "DCX", key: "enablesDCX", isOn: $model.enablesDCX)
+                    // Plan L08: `metadata.add: [now_playing_set]`.
+                    InfoToggle(title: "Seek from this app (0x5003)", key: "seekFromApp", isOn: $model.seekFromApp)
+                    // Plan F-14: Identify param 30 limit subs (`iapConfig.routeGuidanceDisplay`).
+                    InfoToggle(title: "Route guidance display limits", key: "routeGuidanceLimitsEnabled",
+                               isOn: $model.routeGuidanceLimitsEnabled)
+                    if model.routeGuidanceLimitsEnabled {
+                        ForEach(YamlEmit.routeGuidanceLimitKeys, id: \.sub) { k in
+                            HStack {
+                                InfoLabel(title: k.key, key: "routeGuidanceLimits")
+                                Spacer()
+                                TextField("", text: Binding(
+                                    get: { model.routeGuidanceLimits[k.sub].map(String.init) ?? "" },
+                                    set: { t in
+                                        let v = Int(t.trimmingCharacters(in: .whitespaces))
+                                        if let v, (0...0xFFFF).contains(v) { model.routeGuidanceLimits[k.sub] = v }
+                                        else if t.trimmingCharacters(in: .whitespaces).isEmpty { model.routeGuidanceLimits[k.sub] = nil }
+                                    }), prompt: Text("not declared"))
+                                    .frame(width: 110)
+                                    .accessibilityLabel(k.key)
+                            }
+                        }
+                    }
+                    InfoToggle(title: "Ultra probe: vehicle data (experimental)", key: "ultraProbeVehicleState",
+                               isOn: $model.ultraProbeVehicleState)
+                    // Catalog accessories (steps D4 / D5): one toggle each, all off by default.
+                    ForEach(VDPCatalog.all, id: \.id) { a in
+                        InfoToggle(title: "Ultra probe accessory: \(a.title) (\(a.step), unverified)", key: "ultraProbeAccessory",
+                                   isOn: Binding(
+                                    get: { model.ultraProbe.accessories.contains(a.id) },
+                                    set: { on in
+                                        model.ultraProbe.accessories = VDPCatalog.toggled(model.ultraProbe.accessories, a.id, on: on)
+                                    }))
+                            .disabled(!model.ultraProbeVehicleState)
+                    }
+                    if model.ultraProbe.accessories.contains("clusterContent") {
+                        HStack {
+                            InfoLabel(title: "Cluster zone urls (zone1, zone2)", key: "ultraProbeClusterZones")
+                            Picker("", selection: $model.ultraProbe.clusterZone1) {
+                                ForEach(VDPCatalog.clusterPresets, id: \.self) { Text($0.isEmpty ? "none" : $0).tag($0) }
+                            }
+                            .frame(width: 200)
+                            .accessibilityLabel("ultraProbeClusterZone1")
+                            Picker("", selection: $model.ultraProbe.clusterZone2) {
+                                ForEach(VDPCatalog.clusterPresets, id: \.self) { Text($0.isEmpty ? "none" : $0).tag($0) }
+                            }
+                            .frame(width: 200)
+                            .accessibilityLabel("ultraProbeClusterZone2")
+                        }
+                    }
+                    InfoToggle(title: "Ultra probe: displayPanels (experimental)", key: "ultraProbeDisplayPanels",
+                               isOn: $model.ultraProbe.displayPanels)
+                    InfoToggle(title: "Ultra probe: displayPlugins (experimental)", key: "ultraProbeDisplayPlugins",
+                               isOn: $model.ultraProbe.displayPlugins)
+                        .disabled(!model.ultraProbe.displayPanels)
+                    Group {
+                        InfoToggle(title: "Ultra probe: uiSync (experimental)", key: "ultraProbeUISync",
+                                   isOn: $model.ultraProbe.uiSync)
+                        InfoToggle(title: "Ultra probe: uiSync without theme ids", key: "ultraProbeUISyncWithoutTheme",
+                                   isOn: $model.ultraProbe.uiSyncWithoutTheme)
+                            .disabled(!model.ultraProbe.uiSync)
+                        InfoToggle(title: "Ultra probe: fileTransfer receive (experimental)", key: "ultraProbeFileTransfer",
+                                   isOn: $model.ultraProbe.fileTransfer)
+                    }
+                    HStack {
+                        InfoLabel(title: "Ultra probe: cluster display identifier", key: "ultraProbeClusterIdentifier")
+                        Picker("", selection: $model.ultraProbe.clusterIdentifier) {
+                            ForEach(UltraProbeOptions.clusterIdentifierModes, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 240)
+                        .accessibilityLabel("ultraProbeClusterIdentifier")
+                    }
+                    InfoToggle(title: "Ultra probe: cluster knob HID (experimental)", key: "ultraProbeClusterKnob",
+                               isOn: $model.ultraProbe.clusterKnob)
+                    HStack {
+                        InfoLabel(title: "Theme asset id : version [: SDK]", key: "ultraProbeThemeAsset")
+                        TextField("", text: Binding(
+                            get: { model.ultraProbe.themeAssetText },
+                            set: { t in
+                                var o = model.ultraProbe
+                                if o.setThemeAsset(t) { model.ultraProbe = o }
+                            }), prompt: Text("none"))
+                            .frame(width: 220)
+                            .accessibilityLabel("ultraProbeThemeAsset")
+                    }
+                    HStack {
+                        InfoLabel(title: "Theme display ids (centre, cluster)", key: "ultraProbeThemeDisplays")
+                        TextField("", text: $model.ultraProbe.themeMainDisplayID, prompt: Text("centre"))
+                            .frame(width: 140)
+                            .accessibilityLabel("ultraProbeThemeMainDisplayID")
+                        TextField("", text: $model.ultraProbe.themeClusterDisplayID, prompt: Text("cluster"))
+                            .frame(width: 140)
+                            .accessibilityLabel("ultraProbeThemeClusterDisplayID")
+                    }
+                    InfoToggle(title: "Ultra: theme display geometry", key: "ultraProbeThemeGeometry",
+                               isOn: $model.ultraProbe.themeGeometry)
+                    if model.ultraProbe.themeGeometry {
+                        Text(verbatim: model.themeGeometryTarget.map { "Theme: main \($0.main.text); cluster \($0.cluster?.text ?? "no size")" }
+                             ?? "Not in force: \(model.themeGeometryBlocker ?? "—")")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: "Applied at Save. Your values: "
+                             + (model.themeGeometryBackup.map { "main \($0.mainText), cluster \($0.altText)" } ?? "in use"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    HStack {
+                        InfoLabel(title: "Ultra: cluster video", key: "ultraProbeClusterVideo")
+                        Picker("", selection: $model.ultraProbe.clusterVideo) {
+                            ForEach(UltraProbeOptions.clusterVideoModes, id: \.self) { Text($0).tag($0) }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 180)
+                        .accessibilityLabel("ultraProbeClusterVideo")
+                    }
+                    InfoToggle(title: "iAP2 CarPlayStartSession: wired (experimental)", key: "startSessionWired",
+                               isOn: $model.ultraProbe.startSessionWired)
+                    InfoToggle(title: "iAP2 CarPlayStartSession: wireless (experimental)", key: "startSessionWireless",
+                               isOn: $model.ultraProbe.startSessionWireless)
+                    Group {
+                        InfoToggle(title: "CarPlayStartSession: mutual authentication flag", key: "startSessionMutualAuth",
+                                   isOn: $model.ultraProbe.startSessionMutualAuth)
+                        InfoToggle(title: "Identify: TransportSupportsThemeAssets", key: "startSessionThemeAssets",
+                                   isOn: $model.ultraProbe.startSessionThemeAssets)
+                        HStack {
+                            InfoLabel(title: "CarPlayStartSession source version / SDK version", key: "startSessionVersions")
+                            TextField("", text: Binding(
+                                get: { model.ultraProbe.startSessionSourceVersion },
+                                set: { t in
+                                    var o = model.ultraProbe
+                                    if o.setStartSession(option: "sourceversion", value: t) { model.ultraProbe = o }
+                                }), prompt: Text("adapter"))
+                                .frame(width: 110)
+                                .accessibilityLabel("startSessionSourceVersion")
+                            TextField("", text: Binding(
+                                get: { model.ultraProbe.startSessionSDKVersion },
+                                set: { t in
+                                    var o = model.ultraProbe
+                                    if o.setStartSession(option: "sdkversion", value: t) { model.ultraProbe = o }
+                                }), prompt: Text("theme asset"))
+                                .frame(width: 110)
+                                .accessibilityLabel("startSessionSDKVersion")
+                        }
+                        HStack {
+                            InfoLabel(title: "CarPlayStartSession Wi-Fi SecurityType value", key: "startSessionSecurityType")
+                            TextField("", text: Binding(
+                                get: { model.ultraProbe.startSessionSecurityType < 0 ? "" : String(model.ultraProbe.startSessionSecurityType) },
+                                set: { t in
+                                    var o = model.ultraProbe
+                                    if o.setStartSession(option: "securitytype", value: t) { model.ultraProbe = o }
+                                }), prompt: Text("absent"))
+                                .frame(width: 80)
+                                .accessibilityLabel("startSessionSecurityType")
+                        }
+                    }
+                    .disabled(!model.ultraProbe.startSessionWired && !model.ultraProbe.startSessionWireless)
+                    // D7 (owner): manual, test-only theme package fetch from Apple's asset catalog.
+                    InfoToggle(title: "Theme catalog fetch (test only)", key: "themeCatalogFetch", isOn: $themeCatalogEnabled)
+                    Button("Fetch theme…") { ThemeCatalogWindowController.shared.show() }
+                        .disabled(!themeCatalogEnabled)
                 }
             }
         }

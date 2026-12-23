@@ -188,6 +188,10 @@ the absolute path of the executable.
   frame.
 - Physical 3.x coprocessor end to end is verified (C2Air macOS validation, fresh iPhone pairing, hardware MFi 3.0).
   Open: AuthV3 in AirPlay-only mode.
+- Scope: the chip paths and the AuthV3 test signer authenticate the accessory to the phone (iAP2 authentication,
+  one-way MFi-SAP). Neither covers MFi4 mutual authentication, which `0x4301` param 8 `SupportsMutualAuthentication`
+  declares (../carplay/02_SESSION_LIFECYCLE.md §4.5); OCBM has no mutual-authentication path (device result with param 8:
+  `auth-setup FAILED: BadInput`, same section).
 
 macOS Host app:
 

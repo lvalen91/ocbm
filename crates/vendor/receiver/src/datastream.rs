@@ -78,14 +78,25 @@ pub const MSGTYPE_CMND: &[u8; 4] = b"cmnd";
 /// Kind `'asyn'` (we owe no reply and expect none) and message type **`'cmnd'`** — see the module docs
 /// for why that byte sequence is load-bearing.
 pub fn wrap(payload: &[u8]) -> Vec<u8> {
+    envelope(KIND_ASYN, MSGTYPE_CMND, 0, 0, payload)
+}
+
+/// Largest RCS message (`totalLength`, header included) accepted from the phone or built for it.
+/// `totalLength` is a u32 from the peer; without a ceiling a corrupt length would let a remote
+/// party drive allocation on a 123 MB box.
+pub const MAX_RCS: usize = 256 * 1024;
+
+/// Build one RCS message with every header field given by the caller (the DataStream relay,
+/// `ds_relay`: the host names kind, message type, message id and status).
+pub fn envelope(kind: &[u8; 4], msg_type: &[u8; 4], message_id: u64, status: u32, payload: &[u8]) -> Vec<u8> {
     let total = (HEADER_LEN + payload.len()) as u32;
     let mut out = Vec::with_capacity(HEADER_LEN + payload.len());
     out.extend_from_slice(&total.to_be_bytes()); // 0x00 totalLength
-    out.extend_from_slice(KIND_ASYN); // 0x04 transport kind
+    out.extend_from_slice(kind); // 0x04 transport kind
     out.extend_from_slice(&0u64.to_be_bytes()); // 0x08 reserved
-    out.extend_from_slice(MSGTYPE_CMND); // 0x10 messageType  <-- direction-asymmetric
-    out.extend_from_slice(&0u64.to_be_bytes()); // 0x14 messageID (0 for 'asyn')
-    out.extend_from_slice(&0u32.to_be_bytes()); // 0x1c OSStatus
+    out.extend_from_slice(msg_type); // 0x10 messageType  <-- direction-asymmetric
+    out.extend_from_slice(&message_id.to_be_bytes()); // 0x14 messageID (0 for 'asyn')
+    out.extend_from_slice(&status.to_be_bytes()); // 0x1c OSStatus
     out.extend_from_slice(payload);
     out
 }
@@ -98,6 +109,8 @@ pub struct Frame<'a> {
     pub msg_type: [u8; 4],
     /// Reply token at 0x14; echo it if `kind == 'sync'`.
     pub message_id: u64,
+    /// OSStatus at 0x1c (meaningful only in `'rply'`).
+    pub status: u32,
     /// The iAP2 link packet.
     pub payload: &'a [u8],
 }
@@ -142,6 +155,7 @@ pub fn unwrap(pt: &[u8]) -> Option<Frame<'_>> {
         kind,
         msg_type,
         message_id: u64::from_be_bytes(idb),
+        status: u32::from_be_bytes([pt[28], pt[29], pt[30], pt[31]]),
         payload: &pt[HEADER_LEN..],
     })
 }
@@ -273,7 +287,7 @@ pub fn send(iap_frame: &[u8]) -> bool {
 /// Retrying rather than keeping-and-skipping is the point: the counter is burned at encrypt time, so
 /// "keep the sink, drop this frame" would leave the peer permanently one frame behind. Either these
 /// bytes go out, or the channel is finished.
-fn write_all_retrying(sock: &mut TcpStream, buf: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_all_retrying(sock: &mut TcpStream, buf: &[u8]) -> std::io::Result<()> {
     use std::io::ErrorKind::{Interrupted, TimedOut, WouldBlock};
     const DEADLINE: Duration = Duration::from_secs(6); // 3× the socket's own 2 s write timeout
     let start = Instant::now();

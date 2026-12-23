@@ -46,8 +46,13 @@ xcrun swiftc \
     carlink_macOS/OCBM/StreamMetrics.swift \
     carlink_macOS/OCBM/InputSequencing.swift \
     carlink_macOS/OCBM/SessionState.swift \
+    carlink_macOS/OCBM/RouteGuidanceModel.swift \
+    carlink_macOS/OCBM/NowPlayingArtwork.swift \
+    carlink_macOS/OCBM/PhonesModel.swift \
+    carlink_macOS/OCBM/HostDiagnostics.swift \
     carlink_macOS/OCBM/OCBMClient.swift \
     carlink_macOS/OCBM/OCBMControlRelay.swift \
+    carlink_macOS/OCBM/DataStreamRelay.swift \
     carlink_macOS/OCBM/AirPlaySetupSession.swift \
     carlink_macOS/Video/AVCCFastPath.swift \
     carlink_macOS/Audio/AudioBacklog.swift \
@@ -65,21 +70,51 @@ xcrun swiftc \
     carlink_macOS/App/BoxLogStore.swift \
     carlink_macOS/App/LineSocketServer.swift \
     carlink_macOS/Vehicle/VehicleState.swift \
+    carlink_macOS/Vehicle/OPACK.swift \
+    carlink_macOS/Vehicle/FileTransfer.swift \
+    carlink_macOS/Vehicle/UISync.swift \
+    carlink_macOS/Vehicle/VehicleDataProtocol.swift \
     carlink_macOS/Vehicle/NMEA.swift \
     carlink_macOS/Vehicle/IAP2Encode.swift \
     carlink_macOS/Vehicle/LocationSource.swift \
     carlink_macOS/Vehicle/LocationFeed.swift \
+    carlink_macOS/Vehicle/AccessoryFeeds.swift \
+    carlink_macOS/Vehicle/ThemeCatalog.swift \
+    carlink_macOS/App/UltraPresentation.swift \
     carlink_macOS/AA/AALocationSensor.swift \
+    carlink_macOS/AA/AAEVSensor.swift \
     carlink_macOS/AA/AAIdentityFile.swift \
     tests/SyntheticOCBMBox.swift \
     tests/Phase0Tests.swift \
     tests/Phase2Tests.swift \
     tests/Phase1Tests.swift \
     tests/L10Tests.swift \
+    tests/Phase4FeedTests.swift \
     tests/Phase3Tests.swift \
     tests/AALocationTests.swift \
+    tests/AAEVTests.swift \
+    tests/AAInsetsTests.swift \
+    tests/AASessionFeatureTests.swift \
+    tests/VDPTests.swift \
+    tests/FileTransferTests.swift \
+    tests/UISyncTests.swift \
     tests/SettingsTests.swift \
+    tests/GuidanceTests.swift \
+    tests/HostDiagnosticsTests.swift \
+    tests/ThemeCatalogTests.swift \
+    tests/UltraPresentationTests.swift \
     tests/main.swift \
     -o "$OUT"
+
+# DataStreamRelay callbacks under Swift 6 isolation, called from a background queue
+# (tests/DataStreamIsolation/main.swift).
+xcrun swiftc \
+    -swift-version 6 \
+    -target "$(uname -m)-apple-macos15" \
+    carlink_macOS/OCBM/OCBMFraming.swift \
+    carlink_macOS/OCBM/DataStreamRelay.swift \
+    tests/DataStreamIsolation/main.swift \
+    -o "$OUT.isolation"
+"$OUT.isolation"
 
 exec "$OUT"

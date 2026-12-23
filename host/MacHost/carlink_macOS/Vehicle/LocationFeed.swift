@@ -25,8 +25,11 @@ enum IapFeedRecord: Equatable, Sendable {
     case stop(id: Int, feed: String)
     /// `{"kind":"iapTxResult","id":n,"ok":bool,"why":"<token>"}`
     case txResult(id: Int, ok: Bool, why: String)
+    /// `{"kind":"iapIdentified","arm":"usb"|"tunnel","sent":[ids]}` — the device accepted this
+    /// link's Identify; `sent` = its param-6 ids (what CH_IAP_TX may carry). `id` is 0x1D02.
+    case identified(arm: String, sent: [Int])
 
-    static let kinds: Set<String> = ["iapStart", "iapStop", "iapTxResult"]
+    static let kinds: Set<String> = ["iapStart", "iapStop", "iapTxResult", "iapIdentified"]
 
     private static func integer(_ v: Any?) -> Int? {
         guard let n = v as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID(),
@@ -36,6 +39,12 @@ enum IapFeedRecord: Equatable, Sendable {
 
     /// nil unless `kind` is one of `kinds` and the record carries a message id 0…0xFFFF.
     static func parse(object: [String: Any]) -> IapFeedRecord? {
+        if object["kind"] as? String == "iapIdentified" {
+            guard let arm = object["arm"] as? String, let raw = object["sent"] as? [Any] else { return nil }
+            let sent = raw.compactMap { integer($0) }.filter { (0...0xFFFF).contains($0) }
+            guard sent.count == raw.count else { return nil }
+            return .identified(arm: arm, sent: sent)
+        }
         guard let kind = object["kind"] as? String, kinds.contains(kind),
               let id = integer(object["id"]), (0...0xFFFF).contains(id) else { return nil }
         let feed = object["feed"] as? String ?? ""
@@ -168,6 +177,8 @@ struct LocationFeed: Sendable {
             guard id == Int(IAP2Encode.msgStopLocationInformation) else { return }
             stops += 1
             goIdle(.stop)
+        case .identified:
+            return
         case let .txResult(id, good, why):
             guard id == Int(IAP2Encode.msgLocationInformation) else { return }
             if good {

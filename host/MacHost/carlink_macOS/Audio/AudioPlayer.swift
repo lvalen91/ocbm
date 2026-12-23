@@ -134,8 +134,26 @@ final class AudioPlayer: @unchecked Sendable {
         /// Underruns accumulated since the last underrun log (same ~1 line/s throttle as drops).
         var underrunCount = 0
         var lastUnderrunLogNs: UInt64 = 0
+        /// The node each PCM format was last scheduled on (L14 playout report lookup).
+        var nodeForKey: [PCMKey: ObjectIdentifier] = [:]
+        /// Seconds held in media pre-roll staging per node (mirrors `mediaStagedSeconds`).
+        var stagedSeconds: [ObjectIdentifier: Double] = [:]
+        /// `engine.outputNode.presentationLatency`, refreshed on the engine queue.
+        var outputLatency: Double = 0
     }
     private let backlog = Mutex(BacklogState())
+
+    /// Seconds of audio scheduled or staged ahead of the output for the stream format, from any
+    /// thread (L14 playout report). 0 when nothing of that format was scheduled yet.
+    func queuedSeconds(rate: Int, channels: Int, voice: Bool) -> Double {
+        backlog.withLock { b in
+            guard let id = b.nodeForKey[PCMKey(rate: rate, channels: channels, voice: voice)] else { return 0 }
+            return b.ledger.queuedSeconds(id) + (b.stagedSeconds[id] ?? 0)
+        }
+    }
+
+    /// Output device presentation latency (s), from any thread.
+    var outputLatencySeconds: Double { backlog.withLock { $0.outputLatency } }
 
     /// MEDIA pre-roll staging — buffers held per media node until `mediaPrerollSeconds` is accumulated,
     /// then released in order. Touched ONLY on engineQueue (feedPCM/enqueue + stop/config-change, all
@@ -582,6 +600,13 @@ final class AudioPlayer: @unchecked Sendable {
             // voice-class streams, so gating on energy is what makes the duck actually modulate.
             if voice && peak >= Self.voiceActivityPeak { duckMediaForVoice() }
             let streamKind: StreamKind = voice ? .voiceAudio : .mediaAudio
+            let target: AVAudioPlayerNode = prewarmed[key] ?? (voice ? navPlayer : mediaPlayer)
+            let latency = engine.outputNode.presentationLatency
+            backlog.withLock { b in
+                b.nodeForKey[key] = ObjectIdentifier(target)
+                b.stagedSeconds[ObjectIdentifier(target)] = mediaStagedSeconds[ObjectIdentifier(target)] ?? 0
+                b.outputLatency = latency
+            }
             if let node = prewarmed[key] {
                 if !node.isPlaying { try? node.playAudio() }
                 enqueue(buffer, on: node, kind: streamKind, preroll: preroll)

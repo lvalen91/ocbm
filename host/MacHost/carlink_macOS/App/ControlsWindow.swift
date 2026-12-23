@@ -54,6 +54,9 @@ final class ControlsBridge: ObservableObject {
     /// human at the trackpad — and it deliberately goes through the delegate rather than straight to
     /// the session, so it exercises the real coordinate scaling and clamp.
     var injectTouch: ((TouchAction, UInt32, UInt32) -> Void)?
+    /// Injects two-finger points (normalised 0…1, finger ids 0/1) through the delegate entry point
+    /// of a trackpad two-finger gesture (ControlServer `pinch` / `scroll`). Set by AppDelegate.
+    var injectTouchTwo: (([(action: MultiTouchAction, x: Float32, y: Float32, id: UInt32)]) -> Void)?
 
     // MARK: - Availability
     //
@@ -208,6 +211,9 @@ final class ControlsBridge: ObservableObject {
             // channel exists, and this streaming edge no longer sends (it would duplicate). A box
             // that sends no such record keeps the streaming-edge behaviour.
             if sessionActive && !oldValue && !eventChannelSignalled { syncAppearance() }
+            // Cluster video: also on the streaming edge (an app started mid-session sees no
+            // eventChannelUp replay with a client). The gate sends at most once per phone session.
+            if sessionActive && !oldValue { autoOpenCluster() }
             refreshLimitedUIDeclared()
         }
     }
@@ -273,6 +279,31 @@ final class ControlsBridge: ObservableObject {
 
     /// Convenience for the alt-frame gate: is any cluster content requested (window may open)?
     var navVideoOn: Bool { clusterContent != .none }
+
+    // MARK: - Cluster video (Ultra; `UltraProbeOptions.clusterVideoWanted`)
+
+    /// Opens the box's cluster forward gate once per phone session when cluster video is wanted.
+    private(set) var clusterGate = ClusterAutoGate()
+
+    /// Per OCBM link, from the committed config (AppDelegate). Off = the Alt Video use case,
+    /// unchanged: the gate opens only on the user's cluster content selection.
+    func configureClusterVideo(_ on: Bool) {
+        clusterGate.enabled = on
+        if !on { clusterGate.reset() }
+    }
+
+    var clusterGateSnapshot: [String: Any] {
+        ["enabled": clusterGate.enabled, "phase": clusterGate.phase.rawValue, "content": clusterContent.rawValue]
+    }
+
+    /// Commands can reach the phone: open the cluster gate (the cluster Map selection, CMD_NAV_START)
+    /// if cluster video is wanted and nothing is selected yet. CarPlay only.
+    private func autoOpenCluster() {
+        guard !isAndroidAuto else { return }
+        guard clusterGate.sessionReady(contentSelected: wantedClusterContent != .none) else { return }
+        NSLog("[controls] cluster video: opening the cluster forward gate (cluster Map, CMD_NAV_START)")
+        setClusterContent(.map, auto: true)
+    }
 
     // EVERY lastSent update routes through `report(_:_:)`, now driven by the send's ACTUAL outcome (C3)
     // rather than a guess: the client tells us whether the control reached the wire (`sent`), was
@@ -360,6 +391,15 @@ final class ControlsBridge: ObservableObject {
         guard let client else { report(.droppedNotSubscribed, wire); return }
         client.sendTelephony(index) { [weak self] outcome in self?.report(outcome, wire) }
     }
+    /// P-16: end the call with the iAP2 `EndCall` message instead of the HID Drop (CarPlay only).
+    func endCallIap() {
+        let wire = Wire.telEndIap
+        if isAndroidAuto { lastSent = "⚠︎ Not available on Android Auto — \(wire)"; return }
+        guard let client else { report(.droppedNotSubscribed, wire); return }
+        client.sendEndCallIap { [weak self] written in
+            Task { @MainActor in self?.report(written ? .sent : .writeFailed, wire) }
+        }
+    }
     func siriDown() {
         let wire = "/command requestSiri {siriAction:2 buttondown}"
         guard let client else { report(.droppedNotSubscribed, wire); return }
@@ -413,14 +453,23 @@ final class ControlsBridge: ObservableObject {
     /// Select the cluster content iOS renders into the type-111 stream, at runtime (no reconnect). The
     /// cluster display must already be advertised in /info. Instruction Card = the maneuver/ETA info
     /// cards; None releases focus + hides the window. Mirrors the Simulator's Content picker.
-    func setClusterContent(_ c: ClusterContent) {
+    /// `auto` = the cluster video gate's own open (`autoOpenCluster`); otherwise a user selection
+    /// or its replay.
+    func setClusterContent(_ c: ClusterContent, auto: Bool = false) {
         // AA serves its cluster from NAVIGATION METADATA, not a video stream we can point at content
         // (docs/androidauto/01_SESSION_AND_AV.md) — so there is nothing to select until we render a cluster ourselves.
-        if refuseIfUnavailable(.cluster, "cluster content \(c)") { return }
+        if refuseIfUnavailable(.cluster, "cluster content \(c)") {
+            if auto { clusterGate.autoSent(false) }
+            return
+        }
         wantedClusterContent = c
         let cmd = Self.clusterCommand(c)
         let wire = "/command \(c == .none ? "stopUI" : "requestUI") {url: \(c.url)}"
-        guard let client else { report(.droppedNotSubscribed, wire); return }
+        guard let client else {
+            report(.droppedNotSubscribed, wire)
+            if auto { clusterGate.autoSent(false) }
+            return
+        }
         // Commit clusterContent ONLY when the command actually reached the box (.sent). Setting it up
         // front would claim a phone-side cluster state we never sent — and would re-arm the alt-window
         // gate (`navVideoOn`) for a request the phone never got. Until .sent lands the Picker's binding
@@ -431,6 +480,15 @@ final class ControlsBridge: ObservableObject {
             if case .sent = outcome {
                 self.clusterContent = c
                 if c == .none { AltVideoWindowController.shared.sessionEnded() }
+                if auto { self.clusterGate.autoSent(true) } else { self.clusterGate.userSelected(open: c != .none) }
+                // Cluster video: show the cluster window now and ask for a cluster IDR, so the
+                // stream decodes from its first forwarded frame.
+                if c != .none && self.clusterGate.enabled {
+                    AltVideoWindowController.shared.clusterGateOpened()
+                    self.client?.requestAltKeyframe()
+                }
+            } else if auto {
+                self.clusterGate.autoSent(false)
             }
         }
     }
@@ -667,6 +725,7 @@ final class ControlsBridge: ObservableObject {
         clusterContent = .none
         limitedUIOn = false
         lastSent = "—"
+        clusterGate.reset()
     }
 
     // MARK: - Phone-session boundaries (box `sessionState` records)
@@ -678,6 +737,7 @@ final class ControlsBridge: ObservableObject {
         if clusterContent != .none { AltVideoWindowController.shared.sessionEnded() }
         clusterContent = .none
         limitedUIOn = false
+        clusterGate.reset()
     }
 
     /// `eventChannelUp`: commands can reach the iPhone from now (F-15/F-16/F-17). Re-send the
@@ -713,6 +773,7 @@ final class ControlsBridge: ObservableObject {
                 setClusterContent(wantedClusterContent)
             }
         }
+        autoOpenCluster()
     }
 }
 
@@ -760,6 +821,7 @@ enum Wire {
     // Telephony (uid 5, Apple HIDTelephony)
     static let telAnswer = "HID uid 5 · Telephony Hook Switch 0x20 (answer)"
     static let telEnd = "HID uid 5 · Telephony Drop 0x26 (end)"
+    static let telEndIap = "iAP2 0x415C EndCall (CH_IAP_TX)"
     static let telFlash = "HID uid 5 · Telephony Flash 0x21 (swap / call-waiting)"
     static let telMute = "HID uid 5 · Telephony Mute 0x2F"
     static let telStar = "HID uid 5 · Telephony PhoneKey * 0xBA"
@@ -1023,6 +1085,7 @@ struct TelephonyControlView: View {
                 HStack(spacing: 10) {
                     CtrlButton(label: "Answer", systemImage: "phone.fill", width: 92, wire: Wire.telAnswer) { bridge.telephony(OCBM.telAnswer, Wire.telAnswer) }
                     CtrlButton(label: "End", systemImage: "phone.down.fill", width: 92, wire: Wire.telEnd) { bridge.telephony(OCBM.telEnd, Wire.telEnd) }
+                    CtrlButton(label: "End (iAP2)", systemImage: "phone.down.circle", width: 92, wire: Wire.telEndIap) { bridge.endCallIap() }
                     CtrlButton(label: "Flash", systemImage: "arrow.2.squarepath", width: 92, wire: Wire.telFlash) { bridge.telephony(OCBM.telFlash, Wire.telFlash) }
                         .disabled(!bridge.isAvailable(.callExtras))
                         .help(bridge.unavailableReason(.callExtras) ?? "")

@@ -42,6 +42,10 @@ enum AAWire {
     static let chMediaPlayback: UInt8 = 10
     static let chNavigationStatus: UInt8 = 11
     static let chPhoneStatus: UInt8 = 12
+    /// Cluster video sink (plan A04). Declared only when the profile option
+    /// `androidAuto.clusterDisplay` is on (`AACapability.cluster`); first free id above the
+    /// metadata services.
+    static let chClusterVideo: UInt8 = 13
 
     /// Human-readable channel kind for logging (AASession service-discovery / channel-open lines).
     /// Purely diagnostic — never consulted for protocol behaviour.
@@ -59,6 +63,7 @@ enum AAWire {
         case chMediaPlayback: return "media_playback"
         case chNavigationStatus: return "navigation_status"
         case chPhoneStatus: return "phone_status"
+        case chClusterVideo: return "cluster_video"
         default: return "ch\(ch)"
         }
     }
@@ -134,6 +139,11 @@ enum AAWire {
     static let inputActionDown: UInt64 = 0
     static let inputActionUp: UInt64 = 1
     static let inputActionMoved: UInt64 = 2
+    /// Second and later pointers. gearhead 17.5 `ikb.i` maps the wire action through a table holding
+    /// exactly 0, 1, 2, 5, 6 (ikb.java:61-67) and `iob` treats 5/6 as ACTION_POINTER_DOWN/UP with
+    /// `action_index` selecting the pointer (iob.java:1415-1465).
+    static let inputActionPointerDown: UInt64 = 5
+    static let inputActionPointerUp: UInt64 = 6
 
     // Enum values used in bodies
     static let audioFocusTypeRelease: UInt64 = 4
@@ -407,12 +417,45 @@ enum AAWire {
 
     /// InputReport { timestamp, touch_event{ pointer{x,y,id}, action_index, action } }.
     static func inputReportTouch(timestamp: UInt64, x: UInt32, y: UInt32, action: UInt64) -> Data {
-        var ptr = Data()
-        putVarintField(&ptr, 1, UInt64(x)); putVarintField(&ptr, 2, UInt64(y)); putVarintField(&ptr, 3, 0)
+        inputReportTouch(timestamp: timestamp, pointers: [AATouchPointer(x: x, y: y, id: 0)],
+                         actionIndex: 0, action: action)
+    }
+
+    /// InputReport { timestamp(1), touch_event(3){ pointer_data(1)[]{x 1, y 2, pointer_id 3},
+    /// action_index(2), action(3) } }. gearhead 17.5 TouchEvent `xom` message info: field 1 repeated
+    /// `xol` {1, 2, 3}, field 2 uint32, field 3 enum (xom.java:28, xol.java:28); `ikb.i` copies
+    /// pointer x/y/id and `action_index` (ikb.java:88-140). One pointer at index 0 is the
+    /// single-touch encoding sent since 2026-08-24.
+    static func inputReportTouch(timestamp: UInt64, pointers: [AATouchPointer], actionIndex: UInt32,
+                                 action: UInt64) -> Data {
         var te = Data()
-        putLenField(&te, 1, ptr); putVarintField(&te, 2, 0); putVarintField(&te, 3, action)
+        for p in pointers {
+            var ptr = Data()
+            putVarintField(&ptr, 1, UInt64(p.x)); putVarintField(&ptr, 2, UInt64(p.y)); putVarintField(&ptr, 3, UInt64(p.id))
+            putLenField(&te, 1, ptr)
+        }
+        putVarintField(&te, 2, UInt64(actionIndex)); putVarintField(&te, 3, action)
         var o = Data()
         putVarintField(&o, 1, timestamp); putLenField(&o, 3, te)
+        return o
+    }
+
+    /// `Insets { top = 1, bottom = 2, left = 3, right = 4 }`, every edge written, zero included
+    /// (host/CarlinkAndroid AaWire.kt:306-315).
+    static func insetsMessage(_ e: AAEdgeInsets) -> Data {
+        var o = Data()
+        putVarintField(&o, 1, UInt64(max(0, e.top))); putVarintField(&o, 2, UInt64(max(0, e.bottom)))
+        putVarintField(&o, 3, UInt64(max(0, e.left))); putVarintField(&o, 4, UInt64(max(0, e.right)))
+        return o
+    }
+
+    /// `UiConfig { margins = 1, content_insets = 2, stable_content_insets = 3 }` (AaWire.kt:316-324
+    /// for 1 and 2; field 3 from the gearhead 17.5 decompile, see AAPolicy.swift).
+    static func uiConfigMessage(_ u: AAUiConfig) -> Data {
+        var o = Data()
+        if let m = u.margins { putLenField(&o, 1, insetsMessage(m)) }
+        if let c = u.contentInsets { putLenField(&o, 2, insetsMessage(c)) }
+        if let s = u.stableContentInsets { putLenField(&o, 3, insetsMessage(s)) }
         return o
     }
 
@@ -429,7 +472,11 @@ enum AAWire {
                                              metadata: AACapability.MetadataServices = .none,
                                              hevc: Bool = false,
                                              touchscreen: Bool = true,
-                                             extraSensorTypes: [UInt64] = []) -> Data {
+                                             extraSensorTypes: [UInt64] = [],
+                                             fuelTypes: [UInt64] = [],
+                                             evConnectorTypes: [UInt64] = [],
+                                             uiConfig: AAUiConfig? = nil,
+                                             cluster: AACapability.ClusterDisplay? = nil) -> Data {
         // video sink id=3
         var vc = Data()
         putVarintField(&vc, 1, UInt64(resolution)); putVarintField(&vc, 2, UInt64(fps))
@@ -441,6 +488,8 @@ enum AAWire {
         // video_codec_type (10); gearhead's 1080p H.264 cap keys off the latter (`ivf.B`).
         let codec: UInt64 = hevc ? 7 : 3
         if hevc { putVarintField(&vc, 10, codec) }
+        // 11: ui_config, after field 10 (AaWire.kt:303-324). nil = not written.
+        if let uiConfig { putLenField(&vc, 11, uiConfigMessage(uiConfig)) }
         var mssV = Data(); putVarintField(&mssV, 1, codec); putLenField(&mssV, 4, vc)
         var scVideo = Data(); putVarintField(&scVideo, 1, 3); putLenField(&scVideo, 3, mssV)
 
@@ -471,6 +520,10 @@ enum AAWire {
         for t in extraSensorTypes {
             var s = Data(); putVarintField(&s, 1, t); putLenField(&sss, 1, s)
         }
+        // Profile option `androidAuto.shareEVData` (AAEVSensor.swift): SensorSourceService field 3
+        // (FuelType) and field 4 (EvConnectorType), unpacked; empty by default (nothing written).
+        for t in fuelTypes { putVarintField(&sss, 3, t) }
+        for t in evConnectorTypes { putVarintField(&sss, 4, t) }
         var scSensor = Data(); putVarintField(&scSensor, 1, 1); putLenField(&scSensor, 2, sss)
 
         // audio sinks (media/guidance/system) — from the SAME table AASession plays them back
@@ -522,11 +575,38 @@ enum AAWire {
             var scPhone = Data(); putVarintField(&scPhone, 1, UInt64(chPhoneStatus)); putLenField(&scPhone, 10, Data())
             putLenField(&out, 1, scPhone)
         }
+        // Plan A04: the cluster video sink, last, only when declared. nil writes nothing, so the
+        // response is byte-identical to the pre-A04 encoder.
+        if let cluster { putLenField(&out, 1, clusterVideoSink(cluster)) }
         putVarintField(&out, 6, driverPosition) // driver_position (gal DriverPosition; see AACapability.driverPosition)
         putLenField(&out, 14, Array("\(name) OCBM".utf8)) // display_name
         putVarintField(&out, 15, 0) // probe_for_support = false
         putLenField(&out, 17, hui) // headunit_info
         return out
+    }
+
+    /// Cluster video ServiceConfiguration { id, media_sink_service(3){ codec_type 1,
+    /// video_configs 4 { resolution 1, fps 2, width_margin 3, height_margin 4, density 5 },
+    /// display_id 6, display_type 7 } }.
+    ///
+    /// Field numbers: gearhead 17.5 MediaSinkService `xko` message info (xko.java:36): 1 enum,
+    /// 2 enum, 3 repeated audio config, 4 repeated `xpd` VideoConfiguration, 6 uint32, 7 enum,
+    /// 8 enum, 9 enum. `ivc` reads field 6 as the `CarDisplayId` and field 7 as `xjc` DisplayType
+    /// (MAIN 0, CLUSTER 1, AUXILIARY 2; xjc.java:5-7, ivc.java:166-176). `jon` requires display ids
+    /// unique, display 0 of type MAIN, at most one CLUSTER (jon.java:308-330); the main sink writes
+    /// neither field (default 0 / MAIN).
+    static func clusterVideoSink(_ c: AACapability.ClusterDisplay) -> Data {
+        var vc = Data()
+        putVarintField(&vc, 1, UInt64(c.resolution.rawValue)); putVarintField(&vc, 2, UInt64(c.frameRate.rawValue))
+        putVarintField(&vc, 3, 0); putVarintField(&vc, 4, 0)
+        putVarintField(&vc, 5, UInt64(c.density))
+        var mss = Data()
+        putVarintField(&mss, 1, 3)   // MEDIA_CODEC_VIDEO_H264_BP: the cluster is limited to the H.264 tiers
+        putLenField(&mss, 4, vc)
+        putVarintField(&mss, 6, UInt64(c.displayId))
+        putVarintField(&mss, 7, c.displayType)
+        var sc = Data(); putVarintField(&sc, 1, UInt64(c.channel)); putLenField(&sc, 3, mss)
+        return sc
     }
 
     /// One audio-playback MediaSinkService ServiceConfiguration (PCM).
@@ -561,4 +641,11 @@ enum AAWire {
         let id = (UInt16(a) << 8) | UInt16(b)
         return (id, p.subdata(in: (p.startIndex + 2)..<p.endIndex))
     }
+}
+
+/// One touch pointer in the advertised touchscreen space.
+struct AATouchPointer: Equatable, Sendable {
+    var x: UInt32
+    var y: UInt32
+    var id: UInt32
 }

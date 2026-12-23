@@ -419,7 +419,16 @@ sed -i "s/192\.168\.[0-9]*\.100/${base}.100/; s/192\.168\.[0-9]*\.200/${base}.20
 grep -q '^interface' /etc/udhcpd.conf 2>/dev/null && sed -i "s/^interface.*/interface	$IF/" /etc/udhcpd.conf
 rm -f /var/lib/udhcpd.leases
 
-echo 1 > "/proc/sys/net/ipv6/conf/$IF/disable_ipv6" 2>/dev/null
+# IPv6 is off on the AP interface, except while /tmp/carplay_ap_ipv6 exists: btd creates that marker
+# when the app-pushed `carplay_start_session.wireless` lever is on (box_common::net::set_ap_ipv6),
+# because CarPlayStartSession (0x4301) hands the phone this interface's fe80:: link-local address.
+# No marker (the default) = disabled as before.
+if [ -e /tmp/carplay_ap_ipv6 ]; then
+  echo 0 > "/proc/sys/net/ipv6/conf/$IF/disable_ipv6" 2>/dev/null
+  echo "$L IPv6 link-local kept on $IF (carplay_start_session.wireless)"
+else
+  echo 1 > "/proc/sys/net/ipv6/conf/$IF/disable_ipv6" 2>/dev/null
+fi
 ifconfig "$IF" "$WLANIP" netmask 255.255.255.0 mtu 1500 up || {
   echo "$L could not configure $IF"; exit 1; }
 

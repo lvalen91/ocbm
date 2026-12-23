@@ -394,3 +394,145 @@ enum PhoneRequestUI {
         return "iPhone requested the car UI (requestUI)"
     }
 }
+
+// MARK: - CarPlay Ultra probe (steps D1 + D2)
+
+/// The phone's proposed SETUP `features` list and the line the app logs for it (the box logs the
+/// list alone, `session::proposed_log_line`).
+enum SetupProposal {
+    static let vehicleStateProtocol = "vehicleStateProtocol"
+    static let uiSync = "uiSync"
+    static let videoPlayback = "videoPlayback"
+
+    /// The request's `features` array as strings; nil when the request has no `features` array.
+    static func features(inRequest request: [String: Any]) -> [String]? {
+        guard let raw = request["features"] as? [Any] else { return nil }
+        return raw.map { ($0 as? String) ?? "<non-string \($0)>" }
+    }
+
+    /// `SETUP proposed features: ["a", "b"] (vsp=yes|no uiSync=yes|no videoPlayback=yes|no)`.
+    static func logLine(_ proposed: [String]?) -> String {
+        func yn(_ token: String) -> String { (proposed ?? []).contains(token) ? "yes" : "no" }
+        let list = "[" + (proposed ?? []).map { "\"\($0)\"" }.joined(separator: ", ") + "]"
+        return "SETUP proposed features: \(list) (vsp=\(yn(vehicleStateProtocol)) uiSync=\(yn(uiSync)) "
+            + "videoPlayback=\(yn(videoPlayback)))" + (proposed == nil ? " [request has no features array]" : "")
+    }
+}
+
+/// One event on a relayed VDP DataStream, built by this app from the DataStream relay
+/// (`DataStreamRelay`): `streamUp` / `streamDown` (DS_OPEN / DS_CLOSE) and `frame` (one message
+/// from the phone, with the keys `VDPResponder.summaryKeys` read from it).
+struct VDPProbeRecord: Equatable, Sendable {
+    static let vdpClientType = "3E2F3C61-AAD0-42CB-A8AA-BF22186DA62E"
+    static let vdpHighClientType = "FF4A6720-F2BE-4F56-A3E1-DB3B4E37D634"
+
+    enum Event: String, Sendable { case streamUp, frame, streamDown }
+
+    let rawEvent: String
+    let clientType: String
+    let bytes: Int
+    let keys: [String]
+    var event: Event? { Event(rawValue: rawEvent) }
+
+    /// `vdp-high`, `vdp`, or the UUID as received for a client type this build does not know.
+    var lane: String {
+        switch clientType.uppercased() {
+        case Self.vdpHighClientType: return "vdp-high"
+        case Self.vdpClientType: return "vdp"
+        default: return clientType
+        }
+    }
+
+    /// The `command=<name>` entry of `keys`, if one was decoded.
+    var command: String? {
+        keys.first { $0.hasPrefix("command=") }.map { String($0.dropFirst("command=".count)) }
+    }
+
+    var logLine: String {
+        "vdpProbe \(rawEvent) lane=\(lane) bytes=\(bytes) keys=\(keys)"
+    }
+}
+
+/// What the probe has observed since the OCBM link came up. Pure value; `UltraProbeTracker` guards it.
+struct UltraProbeState: Equatable, Sendable {
+    /// The last phase-1 SETUP request's proposed list; nil = none relayed yet (box-driven SETUP
+    /// relays nothing — read the box log line instead), or the request had no `features` array.
+    private(set) var proposedFeatures: [String]?
+    /// Phase-1 SETUP requests seen by the app-driven SETUP path.
+    private(set) var setupRequests = 0
+    private(set) var streamUps = 0
+    private(set) var streamDowns = 0
+    private(set) var frames = 0
+    private(set) var frameBytes = 0
+    /// Frame count per lane (`vdp-high` / `vdp`).
+    private(set) var framesByLane: [String: Int] = [:]
+    /// Frame count per decoded command name.
+    private(set) var commands: [String: Int] = [:]
+    private(set) var lastKeys: [String] = []
+    private(set) var unknownEvents = 0
+
+    mutating func noteProposed(_ features: [String]?) {
+        setupRequests += 1
+        proposedFeatures = features
+    }
+
+    mutating func apply(_ r: VDPProbeRecord) {
+        switch r.event {
+        case .streamUp: streamUps += 1
+        case .streamDown: streamDowns += 1
+        case .frame:
+            frames += 1
+            frameBytes += r.bytes
+            framesByLane[r.lane, default: 0] += 1
+            if let c = r.command { commands[c, default: 0] += 1 }
+            lastKeys = r.keys
+        case nil: unknownEvents += 1
+        }
+    }
+
+    /// `get session` fields: `setupProposedFeatures` (null = not seen) and `vdpProbe`.
+    var snapshot: [String: Any] {
+        let p = proposedFeatures
+        func has(_ t: String) -> Bool { (p ?? []).contains(t) }
+        return [
+            "setupProposedFeatures": p.map { $0 as Any } ?? NSNull(),
+            "setupProposed": ["requests": setupRequests,
+                              "vehicleStateProtocol": has(SetupProposal.vehicleStateProtocol),
+                              "uiSync": has(SetupProposal.uiSync),
+                              "videoPlayback": has(SetupProposal.videoPlayback)],
+            "vdpProbe": ["streamUp": streamUps, "streamDown": streamDowns, "frames": frames,
+                         "frameBytes": frameBytes, "framesByLane": framesByLane, "commands": commands,
+                         "lastKeys": lastKeys, "unknownEvents": unknownEvents],
+        ]
+    }
+}
+
+/// Shared, lock-guarded probe state. Written from the OCBM read queue (SETUP relay, DataStream
+/// relay); read from any thread (ControlServer `get session`).
+final class UltraProbeTracker: @unchecked Sendable {
+    static let shared = UltraProbeTracker()
+
+    private let lock = NSLock()
+    private var value = UltraProbeState()
+
+    func noteProposed(_ features: [String]?) {
+        lock.lock(); defer { lock.unlock() }
+        value.noteProposed(features)
+    }
+
+    func apply(_ r: VDPProbeRecord) {
+        lock.lock(); defer { lock.unlock() }
+        value.apply(r)
+    }
+
+    /// The OCBM link ended: forget everything.
+    func linkReset() {
+        lock.lock(); defer { lock.unlock() }
+        value = UltraProbeState()
+    }
+
+    var state: UltraProbeState {
+        lock.lock(); defer { lock.unlock() }
+        return value
+    }
+}

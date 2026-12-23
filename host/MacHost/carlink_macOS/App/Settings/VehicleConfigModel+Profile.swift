@@ -193,7 +193,15 @@ extension VehicleConfigModel {
         v.carPlay = carPlayExtensions
         v.androidAuto = AndroidAutoExtensions(fitPanelWithMargins: aaFitPanelWithMargins, preferHEVC: aaPreferHEVC,
                                               marginAnchor: AAMarginAnchor(rawValue: aaMarginAnchor) ?? .auto,
-                                              provideLocation: aaProvideLocation)
+                                              provideLocation: aaProvideLocation,
+                                              shareEVData: aaShareEVData,
+                                              contentInsetsSource: AAContentInsetsSource(rawValue: aaContentInsetsSource) ?? .off,
+                                              contentInsets: AAEdgeInsets(top: aaInsetTop, left: aaInsetLeft,
+                                                                          bottom: aaInsetBottom, right: aaInsetRight),
+                                              stableContentInsetsEnabled: aaStableInsetsEnabled,
+                                              stableContentInsets: AAEdgeInsets(top: aaStableInsetTop, left: aaStableInsetLeft,
+                                                                                bottom: aaStableInsetBottom, right: aaStableInsetRight),
+                                              clusterDisplay: aaClusterDisplay)
         return v
     }
 
@@ -215,6 +223,14 @@ extension VehicleConfigModel {
         cp.vehicleStatusCaps = vehicleStatusCaps.sorted()
         cp.provideGPS = provideGPS
         cp.gpsSentences = YamlEmit.locationSentenceNames.filter { gpsSentences.contains($0) }
+        cp.seekFromApp = seekFromApp
+        cp.powerSourceEnabled = powerSourceEnabled
+        cp.powerCurrentMa = powerCurrentMa
+        cp.powerShouldCharge = powerShouldCharge
+        cp.routeGuidanceLimitsEnabled = routeGuidanceLimitsEnabled
+        cp.routeGuidanceLimits = Dictionary(uniqueKeysWithValues: YamlEmit.routeGuidanceLimitKeys.compactMap { k in
+            routeGuidanceLimits[k.sub].map { (k.key, $0) }
+        })
         for row in Self.accessoryFlagFields {
             cp.accessoryFlags[keyPath: row.flag] = self[keyPath: row.field]
         }
@@ -401,7 +417,7 @@ extension VehicleConfigModel {
         // default row value rather than reaching the emitter.
         // Opus tokens are refused first (not supported; PCM/AAC only); the notes surface through
         // `clampInPlace()` below into `clampNotes`.
-        let opus = CarPlayExtensions.AudioFormat.refusingOpus(cp.audioFormats)
+        let opus = CarPlayExtensions.AudioFormat.refusingUnserved(cp.audioFormats)
         pendingAudioNotes = opus.notes
         audioFormats = opus.rows.map { row in
             let v = row.validated()   // see AudioFormat.validated() — guards the YAML emitter
@@ -415,6 +431,16 @@ extension VehicleConfigModel {
         provideGPS = cp.provideGPS
         // Filtered to the emitter's vocabulary: the names are interpolated into a YAML flow sequence.
         gpsSentences = Set(cp.gpsSentences.map { $0.lowercased() }.filter { YamlEmit.locationSentenceNames.contains($0) })
+        seekFromApp = cp.seekFromApp
+        powerSourceEnabled = cp.powerSourceEnabled
+        powerCurrentMa = IAP2Encode.availableCurrentValuesMa.contains(where: { Int($0) == cp.powerCurrentMa }) ? cp.powerCurrentMa : 0
+        powerShouldCharge = cp.powerShouldCharge
+        routeGuidanceLimitsEnabled = cp.routeGuidanceLimitsEnabled
+        var rgl: [Int: Int] = [:]
+        for k in YamlEmit.routeGuidanceLimitKeys {
+            if let v = cp.routeGuidanceLimits[k.key], (0...0xFFFF).contains(v) { rgl[k.sub] = v }
+        }
+        routeGuidanceLimits = rgl
         for row in Self.accessoryFlagFields {
             self[keyPath: row.field] = cp.accessoryFlags[keyPath: row.flag]
         }
@@ -430,6 +456,14 @@ extension VehicleConfigModel {
         aaPreferHEVC = v.androidAuto.preferHEVC
         aaMarginAnchor = v.androidAuto.marginAnchor.rawValue
         aaProvideLocation = v.androidAuto.provideLocation
+        aaShareEVData = v.androidAuto.shareEVData
+        aaContentInsetsSource = v.androidAuto.contentInsetsSource.rawValue
+        aaInsetTop = v.androidAuto.contentInsets.top; aaInsetLeft = v.androidAuto.contentInsets.left
+        aaInsetBottom = v.androidAuto.contentInsets.bottom; aaInsetRight = v.androidAuto.contentInsets.right
+        aaStableInsetsEnabled = v.androidAuto.stableContentInsetsEnabled
+        aaStableInsetTop = v.androidAuto.stableContentInsets.top; aaStableInsetLeft = v.androidAuto.stableContentInsets.left
+        aaStableInsetBottom = v.androidAuto.stableContentInsets.bottom; aaStableInsetRight = v.androidAuto.stableContentInsets.right
+        aaClusterDisplay = v.androidAuto.clusterDisplay
 
         // Same guard `init` and `save()` apply: resolution bounds, the 30/60 fps vocabulary, and the
         // ≥16 px safe box. Runs AFTER every write so the inset check sees the new width/height.

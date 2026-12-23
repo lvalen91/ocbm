@@ -9,6 +9,9 @@
 // and it plays scripted box->host frames: CH_CTRL, CH_METADATA (including the accessory-feed records
 // iapStart / iapStop / iapTxResult), CH_RTSP (RS_OPEN carrying the CRC of the stored config file, as
 // carplayd reports it). CH_IAP_TX messages are recorded and, with `iapTxVerdict` set, answered.
+// CH_DATASTREAM is modelled as carplayd's DataStream relay: `openDataStream` / `phoneSends` /
+// `closeDataStream` play DS_OPEN / DS_DATA / DS_CLOSE; host DS_DATA messages are reassembled from
+// the seam bytes and either recorded as written to the phone (stream open) or refused with DS_ERR.
 //
 // Box->host bytes are delivered on a private serial queue, the analogue of the transport read queue;
 // never on the caller's thread and never from inside `writeBulk`.
@@ -34,6 +37,15 @@ final class SyntheticOCBMBox: RawBulkTransport, @unchecked Sendable {
     private let state = Mutex<State>(State())
     private let readQueue = DispatchQueue(label: "synthetic-ocbm-box.read")
     private let reassembler = OCBMReassembler()   // touched only inside `writeLock`
+    private var dsFrames = DSFrameBuf()           // touched only inside `writeLock`
+    private let dataStreams = Mutex<DataStreams>(DataStreams())
+
+    struct DataStreams {
+        var open: Set<UInt32> = []
+        /// Host DS_DATA messages written "to the phone", in order.
+        var toPhone: [DSData] = []
+        var refused: [(stream: UInt32, code: UInt8)] = []
+    }
     private let writeLock = NSLock()
     private var handler: (([UInt8]) -> Void)?
 
@@ -53,7 +65,15 @@ final class SyntheticOCBMBox: RawBulkTransport, @unchecked Sendable {
         var frames: [OCBMFrame] = []
         while let f = reassembler.next() { frames.append(f) }
         writeLock.unlock()
+        var relayed: [[UInt8]] = []
+        writeLock.lock()
+        for f in frames where f.channel == OCBM.chDatastream {
+            dsFrames.push(f.payload)
+            while let m = dsFrames.next() { relayed.append(m) }
+        }
+        writeLock.unlock()
         for f in frames { handle(f) }
+        for m in relayed { handleDataStream(m) }
         return true
     }
 
@@ -128,6 +148,68 @@ final class SyntheticOCBMBox: RawBulkTransport, @unchecked Sendable {
     /// CH_IAP_TX payloads received, in order (`[msg id u16 BE][TLV body]`).
     var iapTxPayloads: [[UInt8]] {
         state.withLock { $0.received.filter { $0.channel == OCBM.chIapTx }.map(\.payload) }
+    }
+
+    // MARK: DataStream relay (CH_DATASTREAM)
+
+    private func playDS(_ msg: [UInt8], chunk: Int = OCBM.maxPayload) {
+        // ocbmd chunks the seam bytes; chunk boundaries are arbitrary.
+        let framed = DSFrameBuf.frame(msg)
+        var i = 0
+        while i < framed.count {
+            let end = min(i + chunk, framed.count)
+            play(channel: OCBM.chDatastream, Array(framed[i..<end]))
+            i = end
+        }
+    }
+
+    /// The phone opened a relayed type-130 stream: DS_OPEN.
+    func openDataStream(_ stream: UInt32, session: UInt32 = 1, clientType: String) {
+        dataStreams.withLock { _ = $0.open.insert(stream) }
+        var m: [UInt8] = [OCBM.dsOpen]
+        for v in [stream, session] { for s in [24, 16, 8, 0] { m.append(UInt8(truncatingIfNeeded: v >> UInt32(s))) } }
+        m.append(contentsOf: Array(clientType.uppercased().utf8))
+        playDS(m)
+    }
+
+    /// One RCS message from the phone on `stream` (`asyn` / `comm`, as the phone sends): DS_DATA.
+    func phoneSends(_ stream: UInt32, _ payload: [UInt8], kind: [UInt8] = DSData.kindAsyn, chunk: Int = OCBM.maxPayload) {
+        playDS(DSData(stream: stream, kind: kind, type: DSData.typeComm, payload: payload).message, chunk: chunk)
+    }
+
+    func closeDataStream(_ stream: UInt32) {
+        dataStreams.withLock { _ = $0.open.remove(stream) }
+        var m: [UInt8] = [OCBM.dsClose]
+        for s in [24, 16, 8, 0] { m.append(UInt8(truncatingIfNeeded: stream >> UInt32(s))) }
+        m.append(0)
+        playDS(m)
+    }
+
+    /// What the host has sent on the relay so far.
+    var dataStreamState: DataStreams { dataStreams.withLock { $0 } }
+
+    private func handleDataStream(_ msg: [UInt8]) {
+        var code: UInt8?
+        var stream: UInt32 = 0
+        if case .data(let d)? = DSMessage.parse(msg) {
+            stream = d.stream
+            let known = [DSData.kindAsyn, DSData.kindSync, DSData.kindRply].contains(d.kind)
+            code = dataStreams.withLock { s -> UInt8? in
+                if !known { return OCBM.dsErrMalformed }
+                if !s.open.contains(d.stream) { return OCBM.dsErrNoStream }
+                s.toPhone.append(d)
+                return nil
+            }
+        } else {
+            code = OCBM.dsErrMalformed
+        }
+        if let code {
+            dataStreams.withLock { $0.refused.append((stream, code)) }
+            var m: [UInt8] = [OCBM.dsErr]
+            for s in [24, 16, 8, 0] { m.append(UInt8(truncatingIfNeeded: stream >> UInt32(s))) }
+            m.append(code)
+            playDS(m)
+        }
     }
 
     /// Block until every frame played so far has been handed to the host's read handler.

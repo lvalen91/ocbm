@@ -89,6 +89,11 @@ impl TxGate {
         }
     }
 
+    /// The param-6 ids of the Identify this gate was built from, in wire order.
+    pub fn declared(&self) -> &[u16] {
+        &self.declared
+    }
+
     /// Is a Start active for this governed data id?
     pub fn is_started(&self, data_id: u16) -> bool {
         self.started.contains(&data_id)
@@ -137,6 +142,15 @@ pub fn result_json(id: u16, result: Result<(), Refusal>) -> String {
             r.why()
         ),
     }
+}
+
+/// `{"kind":"iapIdentified","arm":"<usb|tunnel>","sent":[<param-6 ids>]}` — emitted once per
+/// iAP2 link when the device accepts the Identify (`0x1D02`). `sent` = the ids `CH_IAP_TX` may carry
+/// on this link (rule 1). The host uses it to send messages that have no device-side Start
+/// (e.g. `0xAE03 PowerSourceUpdate` after a wired Identify accept, plan L09).
+pub fn identified_json(arm: &str, declared: &[u16]) -> String {
+    let ids = declared.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    format!("{{\"kind\":\"iapIdentified\",\"arm\":\"{arm}\",\"sent\":[{ids}]}}")
 }
 
 /// Incremental reader for the loopback seam framing `[len u16 LE][CH_IAP_TX payload]` (the `:9110`
@@ -268,6 +282,18 @@ mod tests {
         ] {
             assert!(!r.why().is_empty());
         }
+    }
+
+    #[test]
+    fn identified_record_lists_the_declared_ids() {
+        let g = TxGate::new(&ident(&["location"]), 0xFFFF);
+        assert!(g.declared().contains(&0xFFFB));
+        assert_eq!(g.declared(), crate::message::declared_sent_ids(&ident(&["location"])).as_slice());
+        assert_eq!(
+            identified_json("usb", &[0x5000, 0xAE03]),
+            r#"{"kind":"iapIdentified","arm":"usb","sent":[20480,44547]}"#
+        );
+        assert_eq!(identified_json("tunnel", &[]), r#"{"kind":"iapIdentified","arm":"tunnel","sent":[]}"#);
     }
 
     #[test]

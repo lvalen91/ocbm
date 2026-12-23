@@ -16,6 +16,13 @@
 //! device-proven on all three current carriers (USB char device, AirPlay tunnel, RFCOMM). If a sent
 //! packet is lost, the caller's state machine stalls until its own timeout/retry budget fires; see
 //! the callers' `Action::RetryIdentify`/handshake-budget handling for that layer.
+//!
+//! ACCESSORY-SIDE LIVENESS (P-15, opt-in per link): [`AckWatch`] observes the peer's `ack` field
+//! against the data packets we sent. It changes nothing on the wire. It reports a stall (one log
+//! line per stall) and declares the link dead only when (a) the peer has acknowledged at least one of
+//! our data packets on this link, so it is known to ack at all, and (b) our oldest unacknowledged
+//! packet has then waited the whole retransmission budget we declare in `SYN_PARAMS` (30 x 2000 ms).
+//! The wired (`iap2d`) and RFCOMM (`btd`) drivers enable it; the AirPlay tunnel (Zero-Ack) does not.
 
 pub const SOP1: u8 = 0xFF;
 pub const SOP2: u8 = 0x5A;
@@ -182,6 +189,92 @@ impl Rx {
 pub struct Link {
     pub my_seq: u8,
     pub peer_seq: u8,
+    /// Optional ack-progress observer (P-15). `None` (default) = no observation at all.
+    pub watch: Option<AckWatch>,
+}
+
+/// Is link seq `a` at or after `b` (8-bit serial arithmetic, half-window 128)?
+fn seq_at_or_after(a: u8, b: u8) -> bool {
+    a.wrapping_sub(b) < 128
+}
+
+/// What [`AckWatch::check`] reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Liveness {
+    /// Nothing outstanding, or within budget.
+    Ok,
+    /// First report of a stall: our oldest unacknowledged packet has waited this many ms.
+    Stalled(u64),
+    /// The peer acks on this link but left a packet unacknowledged for the whole budget.
+    Dead,
+}
+
+/// Ack-progress observer for one link (P-15). Pure apart from the `Instant`s it is handed.
+#[derive(Debug, Clone)]
+pub struct AckWatch {
+    /// Oldest data seq not yet covered by a peer ack, and since when no ack progress was seen.
+    first_unacked: Option<(u8, std::time::Instant)>,
+    last_sent: u8,
+    peer_acked_data: bool,
+    stall_reported: bool,
+    stall_after: std::time::Duration,
+    dead_after: std::time::Duration,
+}
+
+impl AckWatch {
+    /// Budgets from a 16-byte SYN parameter block: stall at 2 x RetransmitTimeout, dead at
+    /// RetransmitTimeout x MaxRetransmissions. `None` for a Zero-Ack block (no timers to honour).
+    pub fn from_syn_params(params: &[u8; 16]) -> Option<Self> {
+        if is_zero_ack(params) {
+            return None;
+        }
+        let rto_ms = u64::from(u16::from_be_bytes([params[4], params[5]]));
+        let max_retx = u64::from(params[8]).max(1);
+        Some(Self {
+            first_unacked: None,
+            last_sent: 0,
+            peer_acked_data: false,
+            stall_reported: false,
+            stall_after: std::time::Duration::from_millis(2 * rto_ms),
+            dead_after: std::time::Duration::from_millis(rto_ms * max_retx),
+        })
+    }
+
+    /// A data packet with link seq `seq` was built for sending.
+    pub fn on_sent(&mut self, seq: u8, now: std::time::Instant) {
+        if self.first_unacked.is_none() {
+            self.first_unacked = Some((seq, now));
+        }
+        self.last_sent = seq;
+    }
+
+    /// The peer's `ack` field from any packet with the ACK control bit.
+    pub fn on_ack(&mut self, ack: u8, now: std::time::Instant) {
+        let Some((first, _)) = self.first_unacked else { return };
+        if !seq_at_or_after(ack, first) {
+            return; // acks something older: no progress
+        }
+        self.peer_acked_data = true;
+        self.stall_reported = false;
+        if seq_at_or_after(ack, self.last_sent) {
+            self.first_unacked = None;
+        } else {
+            self.first_unacked = Some((ack.wrapping_add(1), now));
+        }
+    }
+
+    pub fn check(&mut self, now: std::time::Instant) -> Liveness {
+        let Some((_, since)) = self.first_unacked else { return Liveness::Ok };
+        let waited = now.saturating_duration_since(since);
+        if self.peer_acked_data && waited >= self.dead_after {
+            return Liveness::Dead;
+        }
+        if waited >= self.stall_after && !self.stall_reported {
+            self.stall_reported = true;
+            return Liveness::Stalled(waited.as_millis() as u64);
+        }
+        Liveness::Ok
+    }
 }
 
 impl Link {
@@ -212,6 +305,9 @@ impl Link {
             CTL_ACK, self.my_seq, self.peer_seq, sess,
         ];
         self.my_seq = self.my_seq.wrapping_add(1);
+        if let Some(w) = self.watch.as_mut() {
+            w.on_sent(self.my_seq.wrapping_sub(1), std::time::Instant::now());
+        }
         pkt.push(cks(&pkt[..8]));
         pkt.extend_from_slice(&payload);
         pkt.push(cks(&payload));
@@ -230,6 +326,9 @@ impl Link {
             CTL_ACK, self.my_seq, self.peer_seq, sess,
         ];
         self.my_seq = self.my_seq.wrapping_add(1);
+        if let Some(w) = self.watch.as_mut() {
+            w.on_sent(self.my_seq.wrapping_sub(1), std::time::Instant::now());
+        }
         pkt.push(cks(&pkt[..8]));
         pkt.extend_from_slice(payload);
         pkt.push(cks(payload));
@@ -286,7 +385,36 @@ impl Link {
         };
         let rx = Rx { ctl: pkt[4], seq: pkt[5], ack: pkt[6], sess: pkt[7], payload };
         self.peer_seq = rx.seq;
+        if rx.ctl & CTL_ACK != 0 {
+            if let Some(w) = self.watch.as_mut() {
+                w.on_ack(rx.ack, std::time::Instant::now());
+            }
+        }
         Some(rx)
+    }
+
+    /// Apply the `ack` field of EVERY header-valid packet in a (possibly coalesced) read to the
+    /// [`AckWatch`], without touching `peer_seq` or the payloads. The drivers process only the first
+    /// packet of a read before Identify; the acks in the rest still count for liveness.
+    pub fn note_acks(&mut self, b: &[u8]) {
+        let Some(w) = self.watch.as_mut() else { return };
+        let now = std::time::Instant::now();
+        let mut off = 0;
+        while let Some(len) = packet_len(&b[off..]) {
+            let pkt = &b[off..off + len];
+            if cks(&pkt[..8]) == pkt[8] && pkt[4] & CTL_ACK != 0 {
+                w.on_ack(pkt[6], now);
+            }
+            off += len;
+        }
+    }
+
+    /// Liveness of this link per its [`AckWatch`]; `Ok` when no watch is installed.
+    pub fn liveness(&mut self) -> Liveness {
+        match self.watch.as_mut() {
+            Some(w) => w.check(std::time::Instant::now()),
+            None => Liveness::Ok,
+        }
     }
 }
 
@@ -465,5 +593,79 @@ mod tests {
         // the trailing coalesced packet is independently parseable (driver/retransmit handles it)
         let rx2 = rx_link.parse(&buf[p1.len()..]).expect("second packet parses");
         assert_eq!(parse_msg_id(&rx2.payload), Some(0x1D00));
+    }
+
+    /// P-15: the observer changes nothing on the wire and is off by default.
+    #[test]
+    fn ack_watch_is_off_by_default_and_off_for_zero_ack() {
+        assert!(Link::new().watch.is_none());
+        assert!(AckWatch::from_syn_params(&SYN_PARAMS_ZERO_ACK).is_none());
+        assert!(AckWatch::from_syn_params(&SYN_PARAMS_ZERO_ACK_TUNNEL).is_none());
+        let mut a = Link::new();
+        let mut b = Link::new();
+        b.watch = AckWatch::from_syn_params(&SYN_PARAMS);
+        assert_eq!(a.build_msg(1, 0x1D01, &[1, 2]), b.build_msg(1, 0x1D01, &[1, 2]));
+        assert_eq!(a.build_raw(2, &[3]), b.build_raw(2, &[3]));
+        assert_eq!(a.liveness(), Liveness::Ok);
+    }
+
+    #[test]
+    fn ack_watch_budgets_come_from_syn_params() {
+        let w = AckWatch::from_syn_params(&SYN_PARAMS).unwrap();
+        assert_eq!(w.stall_after, std::time::Duration::from_millis(4000));
+        assert_eq!(w.dead_after, std::time::Duration::from_millis(60_000));
+    }
+
+    /// Stall is reported once; dead only after the peer has proven it acks; cumulative acks with
+    /// seq wrap clear the window.
+    #[test]
+    fn ack_watch_stall_dead_and_wrap() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let s = |ms| t0 + Duration::from_millis(ms);
+        let mut w = AckWatch::from_syn_params(&SYN_PARAMS).unwrap();
+
+        // A peer that never acks: stall reported once, never dead.
+        w.on_sent(5, t0);
+        assert_eq!(w.check(s(3999)), Liveness::Ok);
+        assert_eq!(w.check(s(4000)), Liveness::Stalled(4000));
+        assert_eq!(w.check(s(5000)), Liveness::Ok, "one report per stall");
+        assert_eq!(w.check(s(120_000)), Liveness::Ok, "never acked: not declared dead");
+
+        // The peer acks seq 5 (and an older ack does nothing).
+        w.on_ack(4, s(100));
+        assert_eq!(w.check(s(120_000)), Liveness::Ok);
+        w.on_ack(5, s(100));
+        assert_eq!(w.check(s(200_000)), Liveness::Ok, "nothing outstanding");
+
+        // Wrap: 254, 255, 0 sent; partial ack 255 moves the window; then silence for the budget.
+        w.on_sent(254, s(1000));
+        w.on_sent(255, s(1000));
+        w.on_sent(0, s(1000));
+        w.on_ack(255, s(2000));
+        assert_eq!(w.check(s(61_999)), Liveness::Stalled(59_999));
+        assert_eq!(w.check(s(62_000)), Liveness::Dead);
+        w.on_ack(0, s(62_001));
+        assert_eq!(w.check(s(200_000)), Liveness::Ok);
+    }
+
+    /// Acks in coalesced trailing packets count; peer_seq is untouched by `note_acks`.
+    #[test]
+    fn note_acks_walks_coalesced_packets_without_touching_peer_seq() {
+        let mut me = Link::new();
+        me.watch = AckWatch::from_syn_params(&SYN_PARAMS);
+        me.build_msg(1, 0x1D01, &[]); // seq 0
+        me.build_msg(1, 0x1D01, &[]); // seq 1
+        let mut phone = Link::new();
+        phone.peer_seq = 0;
+        let first = phone.build_ack(); // acks 0
+        phone.peer_seq = 1;
+        let second = phone.build_ack(); // acks 1
+        let mut both = first.clone();
+        both.extend_from_slice(&second);
+        let before = me.peer_seq;
+        me.note_acks(&both);
+        assert_eq!(me.peer_seq, before);
+        assert!(me.watch.as_ref().unwrap().first_unacked.is_none(), "both packets acked");
     }
 }

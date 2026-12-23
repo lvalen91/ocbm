@@ -85,8 +85,44 @@ pub const CH_MIC: u16 = 0x0031; // host->box: mic uplink PCM (S16LE, negotiated 
 // when (a) the id is in the param-6 list its Identify declared, (b) the framed length fits the link's
 // maximum packet length, (c) for a Start/Stop-governed id a device Start is active. Every message
 // gets one CH_METADATA META_JSON record {"kind":"iapTxResult","id":n,"ok":bool,"why":"..."}; the
-// device's feed Start/Stop arrive as {"kind":"iapStart",...} / {"kind":"iapStop",...}.
+// device's feed Start/Stop arrive as {"kind":"iapStart",...} / {"kind":"iapStop",...}. On each
+// Identify accept the link owner emits {"kind":"iapIdentified","arm":"usb"|"tunnel","sent":[ids]}
+// (the param-6 ids this link may carry).
 pub const CH_IAP_TX: u16 = 0x0032; // host->box: iAP2 accessory message [msg id u16 BE][TLV body]
+// CH_DATASTREAM — box↔host: relayed CarPlay DataStreams (SETUP stream type 130, plan item G3).
+// For each type-130 stream whose `clientTypeUUID` the app listed in the pushed
+// `data_streams: {relay: [...]}`, the box decrypts the phone's RemoteControlSession messages and
+// hands them to the host unparsed; it frames, encrypts and writes what the host sends back. The
+// box reads no payload. ocbmd is a DUMB BYTE PIPE on this channel (the CH_RTSP pattern): it chunks
+// the box seam's bytes (carplayd, 127.0.0.1:9118) into ≤64 KiB OCBM frames both ways. Rides out_hi.
+//
+// Seam framing, endpoint to endpoint (carplayd ↔ host app):
+//   [u32 BE DS_SEAM_MAGIC "DSTR"][u32 BE len][msg],  len ≤ 512 KiB (DS_SEAM_MAX)
+// Messages (all fields BIG-endian):
+//   0x01 DS_OPEN   box→host  [stream u32][session u32][clientTypeUUID, 36 ASCII, upper case]
+//   0x02 DS_CLOSE  box→host  [stream u32][reason u8: 0 = the stream ended]
+//   0x03 DS_DATA   both      [stream u32][kind 4CC][type 4CC][messageID u64][status u32][payload]
+//                            box→host: the phone's envelope fields and payload as received.
+//                            host→box: the box builds the 32-byte envelope from exactly these
+//                            fields (kind 'asyn' | 'sync' | 'rply'), encrypts and writes.
+//   0x04 DS_ERR    box→host  [stream u32][code u8: DS_ERR_*] — a host DS_DATA that was not sent.
+// `stream` is the `streamID` the box answered in SETUP. A host that attaches while streams are
+// open receives one DS_OPEN per open stream. The constants are defined in `receiver::ds_relay` and
+// MIRRORED here (that crate does not link ocbm-proto; `box/carplayd` asserts they agree).
+pub const CH_DATASTREAM: u16 = 0x0033; // box↔host: relayed type-130 DataStreams (DS_* over the "DSTR"-magic seam; box seam :9118)
+pub const DS_SEAM_MAGIC: u32 = 0x4453_5452;
+pub const DS_SEAM_MAX: usize = 524288;
+pub const DS_OPEN: u8 = 0x01;
+pub const DS_CLOSE: u8 = 0x02;
+pub const DS_DATA: u8 = 0x03;
+pub const DS_ERR: u8 = 0x04;
+pub const DS_ERR_NO_STREAM: u8 = 1; // no open stream with that id, or its key schedule is not known yet
+pub const DS_ERR_MALFORMED: u8 = 2; // not a DS_DATA, too short, or a kind other than asyn/sync/rply
+pub const DS_ERR_WRITE_FAILED: u8 = 3; // the write to the phone failed; the stream is closed
+pub const DS_ERR_QUEUE_FULL: u8 = 4; // more than 1 MiB unsent on the stream
+pub const DS_ERR_TOO_LARGE: u8 = 5; // envelope + payload above 256 KiB
+/// `DS_DATA` bytes before the payload: op, stream, kind, type, message id, status.
+pub const DS_DATA_HEADER_LEN: usize = 25;
 pub const CH_LOG: u16 = 0x0042; // box->host ONLY: the box's universal log (/tmp/box.log), streamed live.
                                 // Payload = one or more back-to-back entries, each
                                 // [source u8][flags u8][seq u16 LE][unix_ms u64 LE][len u16 LE][text len B]
@@ -712,6 +748,10 @@ pub const INPUT_NAV: u8 = 0x05; // [INPUT_NAV][nav u8] -> box taps the D-Pad HID
 pub const INPUT_TELEPHONY: u8 = 0x08; // [INPUT_TELEPHONY][buttonIndex u8] -> box sends the 1-byte HID
                                       // Telephony report (index) then a release (0). 1=Answer(HookSwitch)
                                       // 2=Flash 3=End(Drop) 4=Mute 5..14=DTMF 0..9 15=* 16=# 17=Delete.
+pub const INPUT_PLAYOUT: u8 = 0x09; // [INPUT_PLAYOUT][scid u64 LE][sampleTime u32 LE] -> host audio playout
+                                    // position (L14): the RTP sample of stream `scid` sounding at the host
+                                    // when sent. carplayd records it for the POST /feedback reply; a box
+                                    // with no report keeps the empty 200 (receiver::playout).
 pub const INPUT_KNOB: u8 = 0x07; // [INPUT_KNOB][flags u8][nudge_x i8][nudge_y i8][rotation i8] -> box sends
                                  // one report on the Knob HID (uid 4): flags bit0 Select/bit1 Home/bit2 Back,
                                  // signed X/Y nudge (±127 = a 4-way arrow), signed relative rotation (±1/detent).
@@ -1264,9 +1304,114 @@ pub fn iap_tx_decode(payload: &[u8]) -> Option<(u16, &[u8])> {
     Some((u16::from_be_bytes([payload[0], payload[1]]), &payload[2..]))
 }
 
+/// One `CH_DATASTREAM` seam message, framed: `[u32 BE "DSTR"][u32 BE len][msg]`.
+pub fn ds_frame(msg: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(8 + msg.len());
+    v.extend_from_slice(&DS_SEAM_MAGIC.to_be_bytes());
+    v.extend_from_slice(&(msg.len() as u32).to_be_bytes());
+    v.extend_from_slice(msg);
+    v
+}
+
+/// Build a `DS_DATA` message.
+pub fn ds_data_encode(stream: u32, kind: [u8; 4], msg_type: [u8; 4], message_id: u64, status: u32, payload: &[u8]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(DS_DATA_HEADER_LEN + payload.len());
+    v.push(DS_DATA);
+    v.extend_from_slice(&stream.to_be_bytes());
+    v.extend_from_slice(&kind);
+    v.extend_from_slice(&msg_type);
+    v.extend_from_slice(&message_id.to_be_bytes());
+    v.extend_from_slice(&status.to_be_bytes());
+    v.extend_from_slice(payload);
+    v
+}
+
+/// A `DS_DATA` message, split.
+#[derive(Debug, PartialEq, Eq)]
+pub struct DsData<'a> {
+    pub stream: u32,
+    pub kind: [u8; 4],
+    pub msg_type: [u8; 4],
+    pub message_id: u64,
+    pub status: u32,
+    pub payload: &'a [u8],
+}
+
+/// Split a `DS_DATA` message. `None` when it is another op or shorter than the header.
+pub fn ds_data_decode(msg: &[u8]) -> Option<DsData<'_>> {
+    if msg.len() < DS_DATA_HEADER_LEN || msg[0] != DS_DATA {
+        return None;
+    }
+    let four = |at: usize| [msg[at], msg[at + 1], msg[at + 2], msg[at + 3]];
+    let mut id = [0u8; 8];
+    id.copy_from_slice(&msg[13..21]);
+    Some(DsData {
+        stream: u32::from_be_bytes(four(1)),
+        kind: four(5),
+        msg_type: four(9),
+        message_id: u64::from_be_bytes(id),
+        status: u32::from_be_bytes(four(21)),
+        payload: &msg[DS_DATA_HEADER_LEN..],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ch_datastream_value_and_codec() {
+        assert_eq!(CH_DATASTREAM, 0x0033);
+        for ch in [
+            CH_CTRL, CH_MFI, CH_CONSOLE, CH_IP, CH_FILE, CH_ETH, CH_VIDEO, CH_MEDIA_AUDIO,
+            CH_ALT_AUDIO, CH_METADATA, CH_ALT_VIDEO, CH_INPUT, CH_MIC, CH_IAP_TX, CH_MGMT, CH_RTSP,
+            CH_LOG, CH_ECHO, CH_DISCARD,
+        ] {
+            assert_ne!(CH_DATASTREAM, ch);
+        }
+        assert_eq!(DS_SEAM_MAGIC.to_be_bytes(), *b"DSTR");
+        assert_eq!(DS_SEAM_MAX, 512 * 1024);
+        let ops = [DS_OPEN, DS_CLOSE, DS_DATA, DS_ERR];
+        for (i, a) in ops.iter().enumerate() {
+            for b in &ops[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+        let m = ds_data_encode(0x0102_0304, *b"asyn", *b"cmnd", 0x1122_3344_5566_7788, 0xFFFF_E5C9, &[0xE1, 0x31]);
+        assert_eq!(m.len(), DS_DATA_HEADER_LEN + 2);
+        assert_eq!(
+            m,
+            [
+                0x03, 1, 2, 3, 4, b'a', b's', b'y', b'n', b'c', b'm', b'n', b'd', 0x11, 0x22, 0x33, 0x44,
+                0x55, 0x66, 0x77, 0x88, 0xFF, 0xFF, 0xE5, 0xC9, 0xE1, 0x31
+            ]
+        );
+        let d = ds_data_decode(&m).expect("decodes");
+        assert_eq!(
+            d,
+            DsData {
+                stream: 0x0102_0304,
+                kind: *b"asyn",
+                msg_type: *b"cmnd",
+                message_id: 0x1122_3344_5566_7788,
+                status: 0xFFFF_E5C9,
+                payload: &[0xE1, 0x31]
+            }
+        );
+        assert_eq!(ds_data_decode(&m[..24]), None);
+        assert_eq!(ds_data_decode(&[DS_OPEN; 40]), None);
+        assert_eq!(ds_frame(&[0xAA]), [b'D', b'S', b'T', b'R', 0, 0, 0, 1, 0xAA]);
+        // A seam message larger than one OCBM frame is carried as consecutive CH_DATASTREAM frames.
+        let framed = ds_frame(&m);
+        let mut buf = vec![0u8; HDR_LEN + framed.len()];
+        let n = frame(&mut buf, CH_DATASTREAM, F_SOM | F_EOM, 9, &framed);
+        let mut r = Reassembler::new();
+        r.push(&buf[..n]);
+        let mut out = vec![0u8; MAX_PAYLOAD];
+        let (ch, _flags, len) = r.next(&mut out).expect("one frame");
+        assert_eq!(ch, CH_DATASTREAM);
+        assert_eq!(&out[..len], &framed[..]);
+    }
 
     #[test]
     fn subscribe_payload_always_states_mic_host_eld_once() {

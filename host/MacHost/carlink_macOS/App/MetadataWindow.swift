@@ -42,6 +42,7 @@ enum MetaCategory: String, CaseIterable, Identifiable {
     case uiAppearance = "UI / Appearance"
     case siriSpeech = "Siri / Speech"
     case sessionLifecycle = "Session"
+    case phones = "Phones"
     case carUI = "Car UI Requests"
     case vehicle = "Vehicle / Logs"
     case vehicleData = "Vehicle data"
@@ -66,6 +67,7 @@ enum MetaCategory: String, CaseIterable, Identifiable {
         case .uiAppearance: return "paintbrush.fill"
         case .siriSpeech: return "waveform"
         case .sessionLifecycle: return "bolt.horizontal.fill"
+        case .phones: return "iphone.gen3.radiowaves.left.and.right"
         case .carUI: return "car.side.fill"
         case .vehicle: return "car.fill"
         case .vehicleData: return "location.fill"
@@ -132,6 +134,8 @@ struct MediaSnapshot {
     var durationMs: Int?, elapsedMs: Int?
     var trackNumber: Int?, trackCount: Int?, queueIndex: Int?, queueCount: Int?
     var shuffleMode: Int?, repeatMode: Int?, playbackStatus: Int?
+    /// 0x5001 PlaybackSetElapsedTimeAvailable (selected only with `metadata.add: [now_playing_set]`).
+    var setElapsedAvailable: Bool?
     var artworkId: Int?
     var artwork: NSImage?
     /// 0x4C04 MediaLibraryUpdate revision — the library's version, not its contents.
@@ -162,16 +166,7 @@ struct MediaSnapshot {
 
 /// Apple's DistanceUnit enum (0x5201 params 9/12, 0x5202 param 7). The accompanying *DisplayString
 /// must be shown verbatim in these units — no conversion.
-private func unitSuffix(_ v: Int?) -> String {
-    switch v {
-    case 0: return " km"
-    case 1: return " mi"
-    case 2: return " m"
-    case 3: return " yd"
-    case 4: return " ft"
-    default: return ""
-    }
-}
+private func unitSuffix(_ v: Int?) -> String { RouteGuidanceModel.unitSuffix(v) }
 
 /// One maneuver from the route's list (0x5202). Keyed by the `maneuvers` dictionary index; 0x5201 says which is current.
 /// One lane out of a 0x5204 LaneGuidanceInformation message.
@@ -185,18 +180,7 @@ struct Lane {
     var highlightAngle: Int?
 }
 
-struct Maneuver {
-    var description: String?
-    var afterRoadName: String?
-    var distanceText: String?
-    var distanceUnits: Int?
-    var exitInfo: String?
-
-    var distanceDisplay: String? {
-        guard let d = distanceText, !d.isEmpty else { return nil }
-        return d + unitSuffix(distanceUnits)
-    }
-}
+typealias Maneuver = RouteGuidanceModel.Maneuver
 
 struct NavSnapshot {
     var destinationName: String?, currentRoadName: String?
@@ -229,11 +213,15 @@ struct NavSnapshot {
     /// Android Auto: the phone's own arrival-time string ("8:24 AM").
     var etaText: String?
 
-    /// The live turn: the maneuver 0x5201 names as current (falls back to the lowest index seen).
-    var currentManeuver: Maneuver? {
-        if let i = currentManeuverIndex, let m = maneuvers[i] { return m }
-        return maneuvers.keys.min().flatMap { maneuvers[$0] }
-    }
+    /// What the turn card shows; nil = nothing to present. CarPlay: `RouteGuidanceModel.card`.
+    var turnCard: RouteGuidanceModel.TurnCard?
+    /// CarPlay `maneuverTotalCount` (0x5201 param 14).
+    var maneuverTotalCount: Int?
+    /// Time of the last CarPlay `routeGuidance` record; nil for Android Auto.
+    var lastGuidanceUpdate: Date?
+
+    /// The maneuver 0x5201 names as current; nil when none is named or its record is not held.
+    var currentManeuver: Maneuver? { currentManeuverIndex.flatMap { maneuvers[$0] } }
     /// Distance to the next turn — 0x5201's live value wins (it updates ~1/s as you drive).
     var distanceToTurn: String? {
         if let t = distanceToManeuverText, !t.isEmpty { return t + unitSuffix(distanceToManeuverUnits) }
@@ -256,7 +244,7 @@ struct NavSnapshot {
     /// `lanes` counts: a 0x5204 can arrive before any 0x5201/destination has populated the rest, and
     /// without this such an update renders as EmptyPane — data received and then hidden.
     var isEmpty: Bool {
-        destinationName == nil && currentRoadName == nil && maneuvers.isEmpty && lanes.isEmpty
+        destinationName == nil && currentRoadName == nil && maneuvers.isEmpty && lanes.isEmpty && turnCard == nil
     }
 }
 
@@ -289,13 +277,24 @@ final class MetadataStore: ObservableObject {
     @Published private(set) var events: [MetaCategory: [MetaEvent]] = [:]
 
     private let log = Logger(subsystem: "com.carlink.ocbm", category: "metadata")
-    private var artworkCache: [Int: NSImage] = [:]
+    /// F-23: which cover belongs to the current CarPlay track (rules in NowPlayingArtwork.swift).
+    private var artworkModel = NowPlayingArtwork<NSImage>()
+    /// F-12/F-13: CarPlay route guidance state; `nav` is its projection plus lanes/destination.
+    private var routeModel = RouteGuidanceModel()
+    private var routeEndCheckScheduled = false
+    /// `routeGuidance` records applied this session (log sampling).
+    private var routeRecordCount = 0
     private var jsonCount = 0
     /// Kinds already logged, so each is reported once regardless of where it falls in the sampler.
     private var seenKinds = Set<String>()
     /// 0x5202 id 13 ExitInfo seen this session (logged once). ExitInfo only arrives because the box
     /// now sends 0x5200 selector 3 SupportsExitInfo (2026-10-19 test, docs/carplay/05_METADATA_AND_CONTROLS.md).
     private var exitInfoSeen = false
+    /// 0x5200 sent (inferred from `iapIdentified`) without a `routeGuidance` record (HostDiagnostics.swift).
+    /// Survives `resetSession`: whether the previous session had guidance is part of its condition.
+    private(set) var routeWatchdog = RouteGuidanceWatchdog()
+    /// Invalidates a pending watchdog poll when a new request or a reset supersedes it.
+    private var routeWatchdogGen = 0
 
     /// Seam reassembly runs off the OCBM read queue; only complete messages hop to the main actor.
     nonisolated private let seamLock = NSLock()
@@ -357,12 +356,12 @@ final class MetadataStore: ObservableObject {
         if let v = u.shuffleMode { media.shuffleMode = v }
         if let v = u.repeatMode { media.repeatMode = v }
         if let v = u.artwork { media.artwork = v; media.artworkId = nil }
-        if media.isStopped { media = MediaSnapshot() }   // CLEAR ON MEDIA END, as iAP2 does
+        if media.isStopped { media = MediaSnapshot(); artworkModel.reset() }   // CLEAR ON MEDIA END, as iAP2 does
     }
 
     @MainActor
     func applyAANav(_ u: AANavUpdate) {
-        if u.active == false { nav = NavSnapshot(); return }
+        if u.active == false { nav = NavSnapshot(); routeModel = RouteGuidanceModel(); return }
         if u.active == true, nav.routeGuidanceState == nil { nav.routeGuidanceState = 1 }
         if let v = u.destinationName { nav.destinationName = v }
         var m = nav.maneuvers[0] ?? Maneuver()
@@ -388,6 +387,9 @@ final class MetadataStore: ObservableObject {
         if let v = u.etaText { nav.etaText = v }
         nav.maneuvers[0] = m
         nav.currentManeuverIndex = 0
+        nav.turnCard = RouteGuidanceModel.TurnCard(
+            kind: .turn, headline: m.description.flatMap { $0.isEmpty ? nil : $0 } ?? "—",
+            distance: nav.distanceToTurn, afterRoad: m.afterRoadName, exitInfo: m.exitInfo)
     }
 
     /// Adapter from the AA engine's decoded events to the store's own update shapes.
@@ -473,6 +475,8 @@ final class MetadataStore: ObservableObject {
     func clearAndroidAuto() {
         media = MediaSnapshot()
         nav = NavSnapshot()
+        artworkModel.reset()
+        routeModel = RouteGuidanceModel()
         activeCall = nil
     }
 
@@ -487,6 +491,7 @@ final class MetadataStore: ObservableObject {
         case .device: return device.count
         case .apps: return apps.count
         case .favorites: return favorites.count
+        case .phones: return PhonesStore.shared.model.phones.count
         default: return events[cat]?.count ?? 0
         }
     }
@@ -497,10 +502,11 @@ final class MetadataStore: ObservableObject {
     /// session's corner mask may already have arrived.
     func resetSession(phoneSessionOnly: Bool = false, clearCornerMask: Bool = true) {
         media = MediaSnapshot(); nav = NavSnapshot(); activeCall = nil
-        telephony.removeAll(); events.removeAll(); artworkCache.removeAll()
+        telephony.removeAll(); events.removeAll(); artworkModel.reset(); routeModel = RouteGuidanceModel()
         power.removeAll(); device.removeAll(); apps.removeAll(); favorites.removeAll()
         callLists.removeAll(); seenKinds.removeAll(); exitInfoSeen = false
         lastRequestUI = nil
+        routeWatchdog.reset(); routeWatchdogGen += 1
         jsonCount = 0 // per-session numbering, so `#N` and the `<= 3` branch mean what they say
         if !phoneSessionOnly { seamLock.lock(); seam.removeAll(); seamLock.unlock() }
         if clearCornerMask { CarPlayCornerMask.clearSessionCorner() } // next session starts from the bundled fallback until its mask arrives
@@ -552,12 +558,69 @@ final class MetadataStore: ObservableObject {
 
     private func handleArtwork(_ bytes: [UInt8]) {
         guard let id = bytes.first, bytes.count > 1, let img = NSImage(data: Data(bytes[1...])) else { return }
-        artworkCache[Int(id)] = img
-        // The wire id is ONE byte; media.artworkId is the full iAP2 integer. Compare its truncated
-        // low byte (the cache-key convention used everywhere else) — a full-int compare never matched
-        // for ids ≥ 256, so late-arriving art for the current track was silently dropped.
-        if media.artworkId.map({ $0 & 0xFF }) == Int(id) || media.artwork == nil { media.artwork = img }
-        log.info("album artwork received id=\(id, privacy: .public) (\(bytes.count - 1) B)")
+        // F-23: shown only when its id is the announced one, or none is announced.
+        artworkModel.received(id: Int(id), image: img)
+        media.artwork = artworkModel.image
+        let shown = artworkModel.imageId == Int(id)
+        log.info("album artwork received id=\(id, privacy: .public) (\(bytes.count - 1) B) \(shown ? "shown" : "held: announced id differs", privacy: .public)")
+    }
+
+    /// Copy the CarPlay route model into `nav`. Lanes and the 0x10DB destination fields are not
+    /// part of the model and are left as they are.
+    private func projectRouteModel() {
+        let m = routeModel
+        nav.routeGuidanceState = m.rawState
+        nav.destinationName = m.destinationName ?? nav.destinationName
+        nav.currentRoadName = m.currentRoadName
+        nav.timeRemainingSec = m.timeRemainingSec
+        nav.distanceRemainingM = m.distanceRemainingM
+        nav.distanceRemainingText = m.distanceRemainingText
+        nav.distanceRemainingUnits = m.distanceRemainingUnits
+        nav.distanceToManeuverText = m.distanceToManeuverText
+        nav.distanceToManeuverUnits = m.distanceToManeuverUnits
+        nav.maneuvers = m.maneuvers
+        nav.currentManeuverIndex = m.currentIndex
+        nav.maneuverTotalCount = m.totalCount
+        nav.turnCard = m.card
+        nav.lastGuidanceUpdate = m.lastUpdate
+    }
+
+    /// A `NoRouteSet(0)` is held by the model (`RouteGuidanceModel.endHold`): apply it when the
+    /// hold has passed and no other state arrived.
+    private func scheduleRouteEndCheck() {
+        guard !routeEndCheckScheduled else { return }
+        routeEndCheckScheduled = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + RouteGuidanceModel.endHold + 0.05) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.routeEndCheckScheduled = false
+                let lines = self.routeModel.expire()
+                for line in lines { self.log.info("routeGuidance: \(line, privacy: .public)") }
+                if !lines.isEmpty {
+                    self.nav = NavSnapshot()
+                    self.projectRouteModel()
+                } else if self.routeModel.pendingEndSince != nil {
+                    self.scheduleRouteEndCheck()
+                }
+            }
+        }
+    }
+
+    /// Check the route-guidance watchdog once a second while a request waits for its first record.
+    /// Logging and `get session` only; nothing is sent.
+    private func pollRouteWatchdog(gen: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, gen == self.routeWatchdogGen, self.routeWatchdog.armed else { return }
+                let signal = RouteGuidanceWatchdog.routeSignalSince(VDPService.shared.state.phoneWrites,
+                                                                    notBefore: self.routeWatchdog.epoch)
+                if let line = self.routeWatchdog.evaluate(routeSignalSince: signal) {
+                    self.log.info("\(line, privacy: .public)")
+                    return
+                }
+                self.pollRouteWatchdog(gen: gen)
+            }
+        }
     }
 
     private func handleJSON(_ data: Data) {
@@ -574,6 +637,7 @@ final class MetadataStore: ObservableObject {
             }
             log.info("sessionState session=\(record.session, privacy: .public) event=\(record.rawEvent, privacy: .public)")
             onSessionState?(record)
+            PhonesStore.shared.apply(record)
             append(.sessionLifecycle, MetaEvent(date: Date(), title: "sessionState \(record.rawEvent)",
                                                 body: "session: \(record.session)\nevent: \(record.rawEvent)"))
             return
@@ -587,9 +651,21 @@ final class MetadataStore: ObservableObject {
                 return
             }
             LocationFeedService.shared.apply(record)
+            AccessoryFeedsService.shared.apply(record)
+            if case let .identified(_, sent) = record, routeWatchdog.identified(sent: sent) {
+                routeWatchdogGen += 1
+                pollRouteWatchdog(gen: routeWatchdogGen)
+            }
             if case .txResult(_, true, _) = record { return }
             log.info("iAP feed record: \(String(decoding: data, as: UTF8.self), privacy: .public)")
             append(.vehicleData, MetaEvent(date: Date(), title: kind, body: pretty(obj)))
+            return
+        }
+        // iAP2 0x4300 received / 0x4301 sent or not sent (`carplay_start_session` lever): always
+        // logged, listed under Session.
+        if let record = StartSessionRecord(object: obj) {
+            log.info("\(record.line, privacy: .public)")
+            append(.sessionLifecycle, MetaEvent(date: Date(), title: record.title, body: record.line + "\n" + pretty(obj)))
             return
         }
         jsonCount += 1
@@ -618,6 +694,8 @@ final class MetadataStore: ObservableObject {
         case "nowPlaying":
             // DELTA merge — an elapsed-only frame must not blank the title
             // (docs/carplay/05_METADATA_AND_CONTROLS.md).
+            // F-23: a title different from the one shown is a track change.
+            let titleChanged = str("title").map { media.title != nil && $0 != media.title } ?? false
             if let v = str("title") { media.title = v }
             if let v = str("artist") { media.artist = v }
             if let v = str("album") { media.album = v }
@@ -633,38 +711,54 @@ final class MetadataStore: ObservableObject {
             if let v = int("shuffleMode") { media.shuffleMode = v }
             if let v = int("repeatMode") { media.repeatMode = v }
             if let v = int("playbackStatus") { media.playbackStatus = v }
-            if let v = int("artworkId") {
-                media.artworkId = v
-                if let cached = artworkCache[v & 0xFF] { media.artwork = cached }
+            if let v = obj["setElapsedAvailable"] as? Bool {
+                media.setElapsedAvailable = v
+                AccessoryFeedsService.shared.noteSetElapsedAvailable(v)
             }
-            if media.isStopped { media = MediaSnapshot() }   // CLEAR ON MEDIA END
+            let hadArtwork = artworkModel.imageId
+            artworkModel.nowPlaying(titleChanged: titleChanged, artworkId: int("artworkId"))
+            if hadArtwork != nil, artworkModel.imageId == nil {
+                log.info("album artwork id=\(hadArtwork ?? -1, privacy: .public) removed (\(int("artworkId") == nil ? "track change without artworkId" : "another id announced", privacy: .public))")
+            }
+            media.artwork = artworkModel.image
+            media.artworkId = artworkModel.announcedId ?? artworkModel.imageId
+            if media.isStopped { media = MediaSnapshot(); artworkModel.reset() }   // CLEAR ON MEDIA END
 
         case "artworkReady":
-            if let v = int("artworkId"), let img = artworkCache[v & 0xFF] { media.artworkId = v; media.artwork = img }
+            // The image itself (META_ARTWORK) precedes this record and decides what is shown.
+            media.artworkId = artworkModel.announcedId ?? artworkModel.imageId
 
         case "routeGuidance":
-            if let v = str("destinationName") { nav.destinationName = v }
-            if let v = str("currentRoadName") { nav.currentRoadName = v }
-            if let v = int("timeRemainingSec") { nav.timeRemainingSec = v }
-            if let v = int("distanceRemainingM") { nav.distanceRemainingM = v }
-            if let v = str("distanceRemainingText") { nav.distanceRemainingText = v }
-            if let v = int("distanceRemainingUnits") { nav.distanceRemainingUnits = v }
-            if let v = str("distanceToManeuverText") { nav.distanceToManeuverText = v }
-            if let v = int("distanceToManeuverUnits") { nav.distanceToManeuverUnits = v }
-            if let v = int("currentManeuverIndex") { nav.currentManeuverIndex = v }
-            if let v = int("routeGuidanceState") { nav.routeGuidanceState = v }
-            if nav.isEnded { nav = NavSnapshot() }           // CLEAR ON NAV END
+            let before = routeModel.rawState
+            let update = RouteGuidanceModel.Update(object: obj)
+            let lines = routeModel.apply(update)
+            for line in lines { log.info("routeGuidance: \(line, privacy: .public)") }
+            if let line = routeWatchdog.routeGuidanceRecord() { log.info("\(line, privacy: .public)") }
+            // One compact line per record that changed the model's state or selection, and every
+            // 30th otherwise (0x5201 arrives about once a second).
+            routeRecordCount += 1
+            if !lines.isEmpty || routeRecordCount % 30 == 1 {
+                log.info("routeGuidance: \(self.routeModel.logLine(for: update), privacy: .public)")
+            }
+            if routeModel.pendingEndSince != nil { scheduleRouteEndCheck() }
+            if routeModel.rawState == RouteGuidanceModel.Phase.noRoute.rawValue {
+                nav = NavSnapshot()                          // CLEAR ON NAV END
+            } else if routeModel.rawState == RouteGuidanceModel.Phase.arrived.rawValue, before != routeModel.rawState {
+                nav.lanes.removeAll(); nav.lanesGuidanceIndex = nil   // lanes belong to a maneuver
+            }
+            projectRouteModel()
 
         case "maneuver":
-            // One entry of the route's maneuver list — REPLACE that index (never merge across
-            // maneuvers, or a stale "then onto X" from an earlier turn survives into the next).
-            let idx = int("index") ?? 0
-            nav.maneuvers[idx] = Maneuver(
-                description: str("description"),
-                afterRoadName: str("afterManeuverRoadName"),
-                distanceText: str("distanceText"),
-                distanceUnits: int("distanceUnits"),
-                exitInfo: str("exitInfo"))
+            // One entry of the route's maneuver list; the model replaces that index.
+            guard let parsed = RouteGuidanceModel.parseManeuver(object: obj) else {
+                log.error("maneuver record without index")
+                break
+            }
+            let idx = parsed.index
+            if !routeModel.apply(maneuver: parsed.maneuver, index: idx) {
+                log.info("routeGuidance: maneuver #\(idx, privacy: .public) not stored (rejected \(self.routeModel.rejectedManeuvers, privacy: .public), evicted \(self.routeModel.evictedManeuvers, privacy: .public))")
+            }
+            projectRouteModel()
             if let exit = str("exitInfo"), !exit.isEmpty {
                 // Kept raw too (shown in the Navigation pane's "Exit Info (raw)" card) — whether iOS
                 // sends ExitInfo at all is the open question, so the record itself is the evidence.
@@ -673,10 +767,6 @@ final class MetadataStore: ObservableObject {
                     exitInfoSeen = true
                     log.info("iAP2 metadata: exitInfo seen on maneuver idx \(idx, privacy: .public)")
                 }
-            }
-            // Bound the list (a long route streams many maneuvers).
-            if nav.maneuvers.count > 64, let oldest = nav.maneuvers.keys.min() {
-                nav.maneuvers.removeValue(forKey: oldest)
             }
 
         case "callState":
@@ -876,6 +966,7 @@ final class MetadataStore: ObservableObject {
         let type = dict["type"] as? String ?? "?"
         append(Self.category(forCommand: type), MetaEvent(date: Date(), title: type, body: pretty(dict)))
         if let command = PhoneAudioCommand.parse(dict) { onPhoneAudioCommand?(command) }
+        if let point = RTPFlushGate.flushPoint(dict) { onPhoneFlushPoint?(point) }
         if let text = PhoneRequestUI.statusText(forCommand: dict) {
             lastRequestUI = (Date(), text)
             log.info("phone requestUI: \(text, privacy: .public)")
@@ -886,6 +977,20 @@ final class MetadataStore: ObservableObject {
     /// Phone duckAudio / unduckAudio / flushAudio / setVolume, parsed. Set by the session owner; the
     /// handler runs on the main actor and must not block.
     var onPhoneAudioCommand: ((PhoneAudioCommand) -> Void)?
+    /// The RTP flush point of a forwarded RTSP FLUSH (`flushUntilTS` / `rtpInfoRtptime`), if it had one.
+    var onPhoneFlushPoint: ((UInt32) -> Void)?
+
+    /// A relayed DataStream came up or went down (`DataStreamRelay`): listed under Session.
+    func noteDataStream(_ title: String, body: String) {
+        append(.sessionLifecycle, MetaEvent(date: Date(), title: title, body: body))
+    }
+
+    /// A VehicleDataProtocol record from this app's responder (`VDPService.onRecord`): listed
+    /// under "Vehicle data", except a value change that notified nobody and refused nothing.
+    func noteVDP(_ record: VDPRecord, line: String) {
+        if case .hostValues(_, _, _, 0, let refused) = record, refused.isEmpty { return }
+        append(.vehicleData, MetaEvent(date: Date(), title: "vdp", body: line))
+    }
 
     private func append(_ cat: MetaCategory, _ ev: MetaEvent) {
         events[cat, default: []].append(ev)
@@ -972,6 +1077,46 @@ private struct EmptyPane: View {
     }
 }
 
+/// Plan L08: scrubber that sends 0x5003 SetNowPlayingInformation (ElapsedTime) on release. Shown
+/// only with the "Seek from this app" setting saved; enabled only while this link declared 0x5003
+/// and the iPhone's last 0x5001 said PlaybackSetElapsedTimeAvailable = true.
+private struct SeekControl: View {
+    let durationMs: Int
+    @State private var state = AccessoryFeedsService.shared.snapshot().nowPlaying
+    @State private var target: Double = 0
+    @State private var editing = false
+
+    var body: some View {
+        Group {
+            if state.settingEnabled {
+                VStack(alignment: .leading, spacing: 2) {
+                    Slider(value: $target, in: 0...Double(max(durationMs, 1))) { e in
+                        editing = e
+                        if !e { AccessoryFeedsService.shared.seek(elapsedMs: Int(target)) }
+                    }
+                    .disabled(!state.canSeek)
+                    Text(statusText).font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AccessoryFeedsService.didChange)) { _ in
+            let s = AccessoryFeedsService.shared.snapshot().nowPlaying
+            DispatchQueue.main.async { state = s }
+        }
+    }
+
+    private var statusText: String {
+        if !state.declaredOnLink { return "Seek: 0x5003 not declared on this link (applies at the next iAP2 link)" }
+        switch state.setElapsedAvailable {
+        case nil: return "Seek: the iPhone has not reported PlaybackSetElapsedTimeAvailable"
+        case false?: return "Seek: the iPhone reports seeking unavailable for this item"
+        case true?:
+            let last = state.lastElapsedMs.map { " — last sent \(hms(Int($0) / 1000))" } ?? ""
+            return editing ? "Seek to \(hms(Int(target) / 1000)) on release" : "Seek: drag and release\(last)"
+        }
+    }
+}
+
 private struct MediaPane: View {
     let m: MediaSnapshot
     var body: some View {
@@ -1005,6 +1150,7 @@ private struct MediaPane: View {
                                     HStack {
                                         Text(hms(e / 1000)); Spacer(); Text(hms(d / 1000))
                                     }.font(.caption2).foregroundStyle(.secondary)
+                                    SeekControl(durationMs: d)
                                 }.padding(.top, 4)
                             }
                         }
@@ -1046,6 +1192,65 @@ private struct MediaPane: View {
     }
 }
 
+/// The turn card (plan O07): glyph, instruction, distance, road. One fixed layout for CarPlay
+/// (`RouteGuidanceModel.card`) and Android Auto (built in `applyAANav`).
+private struct TurnCardView: View {
+    let card: RouteGuidanceModel.TurnCard
+    /// Android Auto: the phone's own maneuver image / the symbol chosen for its maneuver type.
+    var image: NSImage?
+    var symbol: String?
+    /// CarPlay: time of the last 0x5201; nil = not tracked.
+    var lastUpdate: Date?
+
+    private var glyph: String {
+        switch card.kind {
+        case .arrived: return "mappin.and.ellipse"
+        case .status: return "location.north.line"
+        case .turn: return symbol ?? RouteGuidanceModel.symbol(forManeuverType: card.maneuverType) ?? "arrow.up"
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 16) {
+            Group {
+                if card.kind == .turn, let image {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fit)
+                } else {
+                    Image(systemName: glyph).font(.system(size: 38, weight: .semibold))
+                }
+            }
+            .frame(width: 60, height: 60)
+            .accessibilityLabel(card.headline)
+            VStack(alignment: .leading, spacing: 4) {
+                if let d = card.distance, !d.isEmpty {
+                    Text(d).font(.title).fontWeight(.bold).monospacedDigit()
+                }
+                Text(card.headline).font(.title3).fontWeight(.semibold)
+                    .foregroundStyle(card.kind == .status ? .secondary : .primary)
+                if let exit = card.exitInfo, !exit.isEmpty {
+                    Label(exit, systemImage: "arrow.triangle.branch").font(.callout).foregroundStyle(.secondary)
+                }
+                if let road = card.afterRoad, !road.isEmpty {
+                    Text(card.kind == .arrived ? road : "onto \(road)").font(.callout).foregroundStyle(.secondary)
+                }
+                if let lastUpdate {
+                    TimelineView(.periodic(from: .now, by: 5)) { ctx in
+                        let age = Int(ctx.date.timeIntervalSince(lastUpdate))
+                        if card.kind != .arrived, TimeInterval(age) > RouteGuidanceModel.staleAfter {
+                            Text("no guidance update for \(age) s").font(.caption).foregroundStyle(.orange)
+                        }
+                    }
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(.separator))
+    }
+}
+
 private struct NavPane: View {
     let n: NavSnapshot
     /// The `.navigation` raw records; only the `maneuver #N exitInfo` ones are shown here.
@@ -1072,34 +1277,9 @@ private struct NavPane: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Card(title: "Next Maneuver") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        let m = n.currentManeuver
-                        HStack(alignment: .center, spacing: 12) {
-                            if let img = n.maneuverImage {
-                                Image(nsImage: img).resizable().aspectRatio(contentMode: .fit)
-                                    .frame(width: 56, height: 56)
-                                    .accessibilityLabel(m?.description ?? "Maneuver")
-                            }
-                            else if let sym = n.maneuverSymbol {
-                                Image(systemName: sym).font(.system(size: 40, weight: .semibold))
-                                    .frame(width: 56, height: 56)
-                                    .accessibilityLabel(m?.description ?? "Maneuver")
-                            }
-                            Text(m?.description ?? "—").font(.title2).fontWeight(.semibold)
-                        }
-                        if let d = n.distanceToTurn {
-                            Text("in \(d)").font(.title3).foregroundStyle(.secondary)
-                        }
-                        if let exit = m?.exitInfo, !exit.isEmpty {
-                            Label(exit, systemImage: "arrow.triangle.branch")
-                                .font(.callout).foregroundStyle(.secondary)
-                        }
-                        if let after = m?.afterRoadName, !after.isEmpty {
-                            Label("then onto \(after)", systemImage: "arrow.turn.up.right")
-                                .font(.callout).foregroundStyle(.tertiary)
-                        }
-                    }
+                if let card = n.turnCard {
+                    TurnCardView(card: card, image: n.maneuverImage, symbol: n.maneuverSymbol,
+                                 lastUpdate: n.lastGuidanceUpdate)
                 }
                 // 0x5204 arrives on hardware TODAY (16 messages in one live session, bodies 75-138 B)
                 // and was parsed into `nav.lanes` for months while NOTHING read the property, so the
@@ -1139,8 +1319,14 @@ private struct NavPane: View {
                         } else if let e = n.eta {
                             Row(label: "Arrival", value: e.formatted(date: .omitted, time: .shortened))
                         }
+                        if let s = n.routeGuidanceState {
+                            Row(label: "State", value: RouteGuidanceModel.stateName(s))
+                        }
                         if let i = n.currentManeuverIndex {
-                            Row(label: "Maneuver", value: "#\(i) of \(n.maneuvers.count) received")
+                            let total = n.maneuverTotalCount.map { " of \($0)" } ?? ""
+                            Row(label: "Maneuver", value: "#\(i)\(total) · \(n.maneuvers.count) received")
+                        } else if !n.maneuvers.isEmpty {
+                            Row(label: "Maneuver", value: "none current · \(n.maneuvers.count) received")
                         }
                     }
                 }
@@ -1234,8 +1420,140 @@ private struct EventsPane: View {
     }
 }
 
+// MARK: - Phones (plan L12 stage 1)
+
+/// Main-actor owner of `PhonesModel`. Fed by `CCPABridge` (bonded list, phone identity) and by
+/// `MetadataStore` (`sessionState` records); `AppDelegate` calls `linkReset` with the OCBM link.
+@MainActor
+final class PhonesStore: ObservableObject {
+    static let shared = PhonesStore()
+    private static let namesKey = "phones.knownNames"
+
+    @Published private(set) var model: PhonesModel
+    private var subs: Set<AnyCancellable> = []
+    private let log = Logger(subsystem: "com.carlink.ocbm", category: "phones")
+
+    private init() {
+        let names = UserDefaults.standard.dictionary(forKey: Self.namesKey) as? [String: String] ?? [:]
+        model = PhonesModel(knownNames: names)
+        CCPABridge.shared.$info.sink { [weak self] info in
+            guard let self, let info else { return }
+            self.model.setBonded(info.devices)
+        }.store(in: &subs)
+        CCPABridge.shared.$phoneIdent.sink { [weak self] ident in
+            self?.mutate { $0.setIdent(ident) }
+        }.store(in: &subs)
+    }
+
+    func apply(_ r: SessionStateRecord) { mutate { $0.apply(r) } }
+    func linkReset() { mutate { $0.linkReset() } }
+    func forget(_ mac: String) {
+        CCPABridge.shared.forgetDevice(mac)
+        mutate { $0.drop(mac) }
+    }
+
+    private func mutate(_ f: (inout PhonesModel) -> Void) {
+        let before = (model.notice, model.knownNames, model.sessionsSeen)
+        f(&model)
+        if model.notice != before.0, let n = model.notice { log.info("phones: \(n, privacy: .public)") }
+        if model.sessionsSeen != before.2 {
+            log.info("phones: phone session #\(self.model.sessionsSeen, privacy: .public) (box session \(self.model.boxSession ?? -1, privacy: .public))")
+        }
+        if model.knownNames != before.1 { UserDefaults.standard.set(model.knownNames, forKey: Self.namesKey) }
+    }
+}
+
+private struct PhonesPane: View {
+    @ObservedObject private var store = PhonesStore.shared
+    @ObservedObject private var bridge = CCPABridge.shared
+    @State private var forgetMac: String?
+
+    private static func time(_ d: Date?) -> String {
+        d.map { $0.formatted(date: .omitted, time: .standard) } ?? "—"
+    }
+
+    var body: some View {
+        let m = store.model
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Card(title: "Session") {
+                    VStack(spacing: 6) {
+                        Row(label: "Phone", value: m.connected.map { $0.name ?? $0.id } ?? "none identified")
+                        Row(label: "State", value: m.sessionActive ? "in session" : "no session")
+                        Row(label: "Box session number", value: m.boxSession.map(String.init) ?? "—")
+                        Row(label: "Sessions this app run", value: String(m.sessionsSeen))
+                        Row(label: "Transport", value: bridge.info?.transport)
+                        if let n = m.notice { Row(label: "Last change", value: n) }
+                    }
+                }
+                Card(title: "Phones") {
+                    if m.phones.isEmpty {
+                        Text("No bonded or identified phone. The bonded list comes from the adapter snapshot (Refresh).")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else {
+                        VStack(spacing: 8) {
+                            ForEach(m.phones) { p in
+                                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                                    Image(systemName: p.connected ? "circle.fill" : "circle")
+                                        .font(.caption2).foregroundStyle(p.connected ? .green : .secondary)
+                                        .accessibilityLabel(p.connected ? "Connected" : "Not connected")
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(p.name ?? "Unnamed").fontWeight(.medium)
+                                        Text([p.id, p.model, p.os, p.bonded ? "bonded" : "not bonded",
+                                              p.sessions > 0 ? "\(p.sessions) session(s)" : nil,
+                                              p.lastSeen.map { "seen \(Self.time($0))" }]
+                                            .compactMap { $0 }.joined(separator: " · "))
+                                            .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                                    }
+                                    Spacer()
+                                    if p.bonded {
+                                        Button("Forget") { forgetMac = p.id }
+                                            .buttonStyle(.borderless).foregroundStyle(.red)
+                                            .disabled(bridge.client == nil || bridge.busy)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Text("Selecting a phone from here is not available: the box has no phone-select request. A phone that connects takes the session.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    HStack {
+                        Button("Refresh") { bridge.refresh() }
+                        Button("Restart wireless") { bridge.restartWireless() }
+                    }
+                    .disabled(bridge.client == nil || bridge.busy)
+                }
+                if !m.history.isEmpty {
+                    Card(title: "Session history") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            ForEach(m.history.reversed()) { e in
+                                Text("#\(e.id)  box \(e.boxSession)  \(Self.time(e.started)) – \(e.ended == nil ? "now" : Self.time(e.ended))  "
+                                     + "\(e.phoneName ?? e.phoneId ?? "phone not identified")"
+                                     + (e.end.map { "  (\($0.rawValue))" } ?? ""))
+                                    .font(.system(.caption, design: .monospaced))
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .confirmationDialog("Forget \(forgetMac ?? "")?", isPresented: Binding(
+            get: { forgetMac != nil }, set: { if !$0 { forgetMac = nil } })) {
+            Button("Forget", role: .destructive) {
+                if let mac = forgetMac { store.forget(mac) }
+                forgetMac = nil
+            }
+        } message: {
+            Text("Removes the Bluetooth bond on the adapter. The phone must pair again.")
+        }
+    }
+}
+
 struct MetadataRootView: View {
     @ObservedObject var store = MetadataStore.shared
+    /// Observed for the Phones sidebar badge.
+    @ObservedObject private var phones = PhonesStore.shared
     @State private var selection: MetaCategory? = .media
 
     var body: some View {
@@ -1310,6 +1628,8 @@ struct MetadataRootView: View {
                                          raw: store.events[.favorites] ?? [])
                         }.padding(20)
                     }
+                case .phones:
+                    PhonesPane()
                 case .vehicleData:
                     VStack(spacing: 0) {
                         VehicleDataPanel(showsSourceEditor: false)

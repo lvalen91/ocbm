@@ -148,6 +148,18 @@ Flow: **BT connect → iAP2 identify → `CarPlayStartSession` + `WirelessCarPla
 `RequestAccessoryWiFiConfigurationInformation`/`AccessoryWiFiConfigurationInformation` (creds) →
 phone joins the AP → AirPlay runs over WiFi.**
 
+OCBM default: `0x5702` → `0x5703`, then Bonjour; the phone reaches `carplayd` over IPv4 on the AP subnet. With the
+pushed `carplay_start_session.wireless` lever the Bluetooth Identify declares `0x4301`/`0x4300` and `0x4300` is
+answered with `0x4301` carrying the AP interface's `fe80::` address (../carplay/02_SESSION_LIFECYCLE.md §4.5; AP IPv6:
+01_BT_AND_RADIO.md §4).
+
+**Transport classification** (`box_common::net::peer_is_on_ap`, used by `carplayd` `peer_is_wireless` for
+`/tmp/carplay_transport` and the RS_OPEN transport bit): a control peer is wireless when it is IPv4 (or
+IPv4-mapped) in 192.168.43.0/24, or an `fe80::/10` peer whose scope id is the Wi-Fi interface index
+(`wlan_ifindex()`); every other peer (an `fe80::` peer scoped to the NCM interface) is wired. Device: before the
+scope-id rule, a `0x4301` session whose control peer was `fe80::…%2` was classified wired (§4.5 there); the rule itself is not
+tested on device.
+
 #### 2.3 Discovery after WiFi association
 - **Older iOS:** accessory advertises Bonjour `_airplay._tcp` (+ `_carplay-ctrl._tcp`) on `wlan0`;
   phone discovers and connects.

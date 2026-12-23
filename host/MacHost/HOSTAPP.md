@@ -106,8 +106,10 @@ iPhone → box (airplayd fwd-enc) → OCBM CH_VIDEO/CH_ALT_VIDEO/CH_MEDIA_AUDIO/
    OCBM…". CryptoKit is a system framework (no linking needed).
    **Done:** the `OCBM/` group and every file in it are in `carlink_macOS.xcodeproj/project.pbxproj` —
    PBXGroup `OCBM` (`OCBMFraming`, `OCBMAVDecrypt`, `OCBMClient`, `OCBMSessionCoordinator`,
-   `OCBMControlRelay`, `OCBMAVBridge`, plus `AirPlaySetupSession`, `StreamMetrics`, `ConfigIntegrity`
-   and `SessionFailureTracker` added since), each with its own Sources build-phase entry.
+   `OCBMControlRelay`, `OCBMAVBridge`, `AirPlaySetupSession`, `StreamMetrics`, `ConfigIntegrity`,
+   `SessionFailureTracker`, `SessionState`, `InputSequencing`, `DataStreamRelay`, `RouteGuidanceModel`,
+   `NowPlayingArtwork`, `PhonesModel`), each with its own Sources build-phase entry. Current app features
+   (Phones pane, bench control socket, settings): `docs/host/00_MACOS_HOST_APP.md`.
 2. **Build + run** with the box powered (boots to IDLE, supervisor waiting) + iPhone connected. On launch
    the app claims `0x1314:0x2d00`, and `client.connect()` SUBSCRIBEs → the box projects → frames render.
    **Done:** see Verify.

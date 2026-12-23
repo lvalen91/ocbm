@@ -27,7 +27,7 @@ pub mod message;
 /// and the wireless driver (`btd`'s `bt_driver`) so both flow identical metadata frames.
 pub mod metadata;
 /// CarPlay session-start handshake: `CarPlayStartSession` (0x4301) builder + `CarPlayAvailability`
-/// (0x4300) parser. Additive over `message`; see the module header for the wired-path constraint.
+/// (0x4300) parser, and the lever-driven RX 0x4300 -> TX 0x4301 flow both daemons run.
 pub mod session;
 /// Authoritative iAP2/MFi4 message catalog generated from Apple's internal `.i2mspecarchive`
 /// files (Xcode 27 CarPlaySimulator.devicekitplugin). The single source of protocol truth.

@@ -64,7 +64,30 @@ pub fn params_from_env() -> wpp::ApParams {
         // stock capture above (`ip: 192.168.43.1`). NOT 192.168.4.1, which an earlier cut used.
         ip_address: env_or("AAW_IP", box_common::net::AP_IP),
         port: env_or("AAW_PORT", "").parse().unwrap_or(DEFAULT_PORT),
+        version_request: version_request_from_env(None),
     }
+}
+
+/// P-14 bench lever: `AAW_VERSION_REQUEST=<major>.<minor>` fills the `WifiVersionRequest` that opens
+/// the bootstrap, plus the AP channel's centre frequency when `ap_channel` is known. Unset, empty or
+/// malformed = `None` = the device-proven field-less request (byte-identical default).
+pub fn version_request_from_env(ap_channel: Option<u8>) -> Option<proto::VersionRequest> {
+    parse_version_request(std::env::var("AAW_VERSION_REQUEST").ok().as_deref(), ap_channel)
+}
+
+/// The pure half of [`version_request_from_env`].
+pub fn parse_version_request(
+    lever: Option<&str>,
+    ap_channel: Option<u8>,
+) -> Option<proto::VersionRequest> {
+    let (major, minor) = lever?.trim().split_once('.')?;
+    let major: u32 = major.parse().ok()?;
+    let minor: u32 = minor.parse().ok()?;
+    Some(proto::VersionRequest {
+        major,
+        minor,
+        frequencies_mhz: ap_channel.and_then(proto::channel_to_mhz).into_iter().collect(),
+    })
 }
 
 /// Are these credentials actually sendable?
@@ -282,7 +305,22 @@ mod tests {
             access_point_type: proto::AccessPointType::STATIC,
             ip_address: "192.168.43.1".into(),
             port: DEFAULT_PORT,
+            version_request: None,
         }
+    }
+
+    #[test]
+    fn version_request_lever_is_off_unless_well_formed() {
+        assert_eq!(parse_version_request(None, Some(36)), None);
+        assert_eq!(parse_version_request(Some(""), Some(36)), None);
+        assert_eq!(parse_version_request(Some("6"), Some(36)), None);
+        assert_eq!(parse_version_request(Some("x.1"), Some(36)), None);
+        let v = parse_version_request(Some("6.0"), Some(36)).unwrap();
+        assert_eq!((v.major, v.minor, v.frequencies_mhz), (6, 0, vec![5180]));
+        // An unknown/ACS channel carries no frequency rather than an invented one.
+        let v = parse_version_request(Some("4.1"), None).unwrap();
+        assert_eq!((v.major, v.minor), (4, 1));
+        assert!(v.frequencies_mhz.is_empty());
     }
 
     /// Pinned at 8 (`WPA2_PERSONAL`) — the field-proven wire value. Field 4, varint:
