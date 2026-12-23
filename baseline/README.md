@@ -17,7 +17,7 @@ with the musb OUT fix `patches-ours/0016`, rootfs `c2air-baseline nousb`, no USB
 wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/README.md`,
 `../docs/boards/05_C2AIR_BASELINE.md`.
 
-**Status (revisions 1-12).**
+**Status (revisions 1-13).**
 - **Revision 1 (commit `333b5a4`) ran on hardware.** Observed in-session, 2026-10-20: its kernel (`default`
   variant of that revision, no USB) was staged for the IW416 bench unit and flashed: `flashcp` rc=0
   ("Verifying 3328/3328"), `/dev/mtd2` sha256 = the staged image, env (`/dev/mtd1`) erased with
@@ -114,13 +114,30 @@ wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/R
     (`../docs/wireless/01_BT_AND_RADIO.md`).
   - Re-staging a unit after its first revision-12 boot needs a fresh `mtd2` dump: U-Boot's conversion changes the
     partition's first 192 KiB, and `flash-kernel` refuses an image staged from the older dump.
+- **IW416 unit build of 2026-12-06 (between revisions 12 and 13, IW416 unit only).** Linux 7.2.15 kernel and rootfs
+  rebuilt from source `ffa5b3e` (recovery `init` ignores UART input unless the board sets `UART_ENTER_RECOVERY`; the
+  CCPA sets it, below), rootfs release `20261206T1144Z`, overlay `20261206T1140Z ffa5b3e` (`9a4118a4…ef09a`), boot
+  default NCM. Kernel partition after U-Boot's conversion `cf9008db…7aba`. Not flashed on the RTL8822CS unit.
+- **Revision 13 (2026-12-22): Linux 7.3.10 (the 7.3 LTS).** Kernel + rootfs; the overlay stays `20261206T1140Z` in
+  flash and loads on 7.3 (bundle `ok`). Port: rebased `arm-imx6ul/patches/0004`, `CONFIG_SYSCTL` in place of
+  `PROC_SYSCTL`; `.config` otherwise differs only in the new `CRYPTO_LIB_AES_{CCM,CTR,ECB,GCM}=m`, same 41 modules.
+  `ccpa-baseline-iw416.zimg` `e508a64a…8dca` (2,163,649 of 3,157,976 B), rootfs `f9e3d2cb…5217`,
+  release `20261222T2243Z`, 3,874,816 B. **FLASHED and VERIFIED on the IW416 unit** (programmer dump of the whole
+  NOR taken first): U-Boot converted the head (`mtd2` `edd549fc…1e09`; `mtd0` and the env unchanged), 0 WARN/BUG,
+  SPI NOR `mx25l12805d` without SFDP, `mfi-probe`, `radio up`/`down` x5, `wifi-scan`, `bt-scan`, `hostapd` AP-ENABLED,
+  OCBM echo at every 512-byte multiple ±1 up to 64 KiB (383 runs, 0 failures), 10 min echo soak (0 mismatches),
+  RTT, MFi sign, NCM transfers with hash checks, memory churn, 3 reboot cycles. One unexplained reboot early in the
+  OCBM tests (no log; not reproduced in later runs). Wireless CarPlay and Android Auto were not re-run on 7.3.10.
+  Still built with `UART_ENTER_RECOVERY=1`. The RTL8822CS unit and the C2Air stay on 7.2.15.
 - **Unit overlay rule.** The overlay recorded for the unit is the newest complete-set overlay with positive test
   results: Apple CarPlay and Android Auto, wired and wireless where the hardware allows. A newer image replaces it only
   after it tests positive. 2026-12-01: the IW416 unit (`OCBM-8db8bb9d0561`) and the RTL8822CS unit
   (`OCBM-588218392321`) run overlay `20261201T0329Z 258055f` (`9cde70e3…b095`, armv7, the complete set; loaded,
   bundle `ok`, caps `0x1ff`) on revision 12. **Overlay of record**: on both units, wireless Apple CarPlay and wireless
   Android Auto tested positive from the macOS host app. Wired was not tested. Previous record:
-  `20261130T1216Z` (`696b16aa…8ded`) on rootfs revision 11 (§7.0i).
+  `20261130T1216Z` (`696b16aa…8ded`) on rootfs revision 11 (§7.0i). Since 2026-12-06 the IW416 unit carries
+  `20261206T1140Z ffa5b3e` (above); no CarPlay or Android Auto result is recorded for it, so the record stays
+  `20261201T0329Z`.
 - **Radios on hardware (2026-10-20, IW416 only)**: revision 2: `radio up` powered `reg_wlan`, found SDIO
   0x02df:0x9159, loaded `mwifiex_sdio` (`phy0`, `mlan0` admin-up) and `btnxpuart` (`hci0` UP); `radio down`
   returned to radios off (§7.4). Revision 3 (§7.5): the same with **0 `Unknown symbol` lines** (B10) and the
@@ -139,8 +156,8 @@ wireless CarPlay and wireless Android Auto tested. Board details: `riscv-v821b/R
   across a reboot (the persist archive itself is read back across reboots, §7.5); the MACs of revision 2;
   the 1 s UART-Enter window into recovery. (`reboot-recovery` from the rootfs WORKED 2026-10-20, §7.5.)
 
-**Handoff (2026-10-20/21).** What is done, the unit's current state and how to continue are in CPC200-CCPA_resources
-`custom/kernel_rootfs/README.md` § Handoff (not repeated here). Procedures stay where they are: rootfs-only flash §5 step 6,
+**Handoff (2026-10-20/21).** The units' current state is in this Status (revision 13, unit overlay rule). The
+2026-10-21 handoff in CPC200-CCPA_resources `custom/kernel_rootfs/README.md` § Handoff records that date only. Procedures stay where they are: rootfs-only flash §5 step 6,
 kernel flash §5 steps 2-3 plus the bootstate trap §7.0b, artefact map §7. Remaining work, same list as there:
 - Untested on hardware: `wifi-connect` association + DHCP, Bluetooth pairing/traffic, AP mode, LEDs, key-only SSH and host-key reuse across a reboot, the 1 s UART-Enter window, RTL8822CS/BS units (and BT attach without a DT node), GPT with an ESP, GPT backup at the true disk end, unpartitioned stick, exFAT hot-plug, `usb-update` from a stick.
   (superseded in part: bonded Bluetooth reconnect and traffic VERIFIED, §7.0f; the `hostapd` AP up in §7.0g; an RTL8822CS
@@ -235,7 +252,7 @@ power on -> vendor HAB U-Boot (untouched) -> reads 0x302fd8 B @0x40000, decrypts
 
 - **Pending CCPA boot-image change (2026-12-01).** The shared recovery initramfs ignores UART input during boot
   by default. C2Air uses that default. The i.MX6UL CCPA variants share the explicit `UART_ENTER_RECOVERY=1`
-  setting in `arm-imx6ul/board.env`. For their next rollout, remove that setting, rebuild the affected boot
+  setting in `arm-imx6ul/board.env` (still set for revision 13, 2026-12-22). For their next rollout, remove that setting, rebuild the affected boot
   images, and verify that a newline during a normal boot reaches the rootfs and that `reboot-recovery` still
   enters recovery.
 - **Console**: UART pads, `ttymxc0` 115200. UART shell in both recovery and rootfs, unauthenticated
@@ -945,8 +962,8 @@ kernel images, `logs`, `test-harness`). The top-level `default/`, `recovery-usb/
 and `logs/` beside them are earlier or variant trial builds and are not mapped to a revision here. Unit state as of
 §7.0f: rootfs revision 8 `a5435446…96c1` + the OCBM overlay `c416d0e3…f350` at rootfs+0x800000, kernel revision 6
 written as `5d982485…70ba`, reads `3462874a…7efb` after U-Boot's conversion. The rootfs was since replaced by revision 9
-(§7.0g) and revision 10 (§7.0h), and the overlay by later images (its `airplayd` runs from a cold boot in §7.0g); on 2026-11-30 the unit carries
-`20261130T1216Z` (`696b16aa…`, the complete set; see Status, unit overlay rule). Earlier unit states: rootfs revision 4 `cbfd4d39…513d` + kernel revision 5
+(§7.0g) and revision 10 (§7.0h), and the overlay by later images (its `airplayd` runs from a cold boot in §7.0g). The
+current unit state is in Status (revision 13, unit overlay rule). Earlier unit states: rootfs revision 4 `cbfd4d39…513d` + kernel revision 5
 `35dfb1a5…c871e` until the revision-6 flash; rootfs revision 7 `ecdfcd13…bbd6` until the revision-8 flash; overlay
 `63c36a68…2bef` until the §7.0f write.
 Revision 6 (2026-10-30): `<BUILD_ARCHIVE>/20261030/rev6/` (the four `.zimg` + `.sha256`,
@@ -990,7 +1007,7 @@ rootfs (`ocbm-overlay write`) and loaded after a reboot (MANIFEST 22/22, state `
 `persist add-key` so recovery accepts it over NCM. Then `reboot-recovery` from the OCBM console, `scp -O` and
 `flash-rootfs` over recovery NCM → "wrote and verified mtd3", `reboot`. Verified: hands-off boot to the OCBM accessory in
 about 26 s, release `20261130T1225Z`, `mtd3` prefix `98399428…5d00`, seven `/usr/sbin` links, overlay `20261130T1242Z`
-state `ok`, MANIFEST 22/22, `ocbmd`, the supervisor and `usb-primer` running. Both CCPAs now carry the same rootfs and
+state `ok`, MANIFEST 22/22, `ocbmd`, the supervisor and `usb-primer` running. On 2026-11-30 both CCPAs carried the same rootfs and
 overlay; the kernel is the same build with each unit's radio DTB. Tested positive from the macOS host app
 (2026-11-30): wireless Android Auto (TLS 1.2, first video frame, channel held 31 s) and wireless CarPlay
 (pair-verify, RECORD, video 30 fps), no BD-address placeholder. Wired was not tested. `CAP_MIC_HOST_ELD` is a per-unit

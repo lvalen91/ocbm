@@ -140,7 +140,7 @@ Properties:
 ADB is the better *management* channel — it survives the UDC rebinds that OCBM bring-up causes on
 every iteration, where NCM and ACM both drop — and it matches the rest of the bench, where the Pi 4
 AAOS and Pi 5 AAOS are adb (the C2Air used ADB over functionfs on its stock-derived 5.4.220 image; its
-bench unit now runs mainline Linux 7.2.13 with USB-NCM maintenance/rescue and UART). NCM still justifies its 3 endpoints:
+bench unit now runs mainline Linux 7.2.15 with USB-NCM maintenance/rescue and UART). NCM still justifies its 3 endpoints:
 
 - An outbound `CARPLAY_MFI_ADDR` needs a real IP link, as do `scp` and port-forwards.
 - The repo's NCM conventions (`tools/ncm_base_install.sh`, `tools/boxsh.py`) transfer directly.

@@ -85,7 +85,7 @@ Two boards are targeted. The same box-side code serves three roles.
 | Flash | three parts: U-Boot, kernel, rootfs | SPI NOR |
 | Recovery | none: no FEL, no U-Boot console. A firmware brick is permanent unless an SPI programmer is used, or a kernel-initramfs recovery boot is installed (`baseline/`) | a power-on button enters FEL, which can rewrite the whole SPI NOR over USB |
 | Units | primary OCBM target; most OCBM work done here | the owner has one unit; risky work is acceptable |
-| OCBM status | shipped path | ran on the mainline Linux 7.2.13 bench unit on 2026-11-28/29 with staged parts only (an incomplete install, not a supported configuration); C2Air install/run paths refuse until a complete OCBM set exists for it (owner decision 2026-11-30). An earlier stock-firmware-based bench trial (2026-08-17; staged parts only, an incomplete install, not a supported configuration) is recorded in `boards/c2air-v821b/README.md` |
+| OCBM status | shipped path | runs the complete OCBM set on the mainline baseline (Linux 7.2.15) since 2026-12-01; wireless CarPlay and wireless Android Auto tested (`docs/boards/05_C2AIR_BASELINE.md`). Before it: a staged-parts-only run on Linux 7.2.13 (2026-11-28/29). An earlier stock-firmware-based bench trial (2026-08-17; staged parts only, an incomplete install, not a supported configuration) is recorded in `boards/c2air-v821b/README.md` |
 
 Roles:
 
@@ -431,7 +431,7 @@ OCBM. As an alternative it adds little:
 
 The independent recovery channels are UART and the SPI programmer. On the C2Air's stock-derived 5.4.220
 image, ADB was the primary channel and coexisted with ACM, because that platform has real **configfs**,
-not this legacy monolithic gadget. The current mainline 7.2.13 C2Air unit uses USB-NCM
+not this legacy monolithic gadget. The C2Air unit on the mainline baseline (Linux 7.2.15) uses USB-NCM
 maintenance/rescue and UART instead.
 
 #### Why the PID differs from stock, and what hosts must do about it
