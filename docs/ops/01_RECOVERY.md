@@ -48,7 +48,7 @@ The mainline kernel carries a recovery initramfs.
 - **Limit:** recovery cannot repair an interrupted write of its own kernel. Power loss between the kernel write
   and the env erase leaves no bootable kernel; a SPI programmer is then needed (README section 2.2). U-Boot is
   never written; only its 64 KB env block is erased.
-- **Hardware status:** proven on the IW416 unit since 2026-10-20; it runs revision 13 (Linux 7.3.10) since 2026-12-22
+- **Hardware status:** proven on the IW416 unit since 2026-10-20; it runs revision 14 (Linux 7.3.10, the complete set from one commit) since 2026-12-22
   (README Status, which keeps each unit's current state, and sections 7.4, 7.5, 7.0c, 7.0h). An RTL8822CS unit booted the baseline on 2026-11-28
   (`docs/wireless/01_BT_AND_RADIO.md`).
 - **Install flow from vendor firmware** (README section 5):
